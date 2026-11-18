@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>meet popover, making notes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,-apple-system,system-ui,sans-serif;color:#1C1C1E;-webkit-font-smoothing:antialiased}
+a{color:#1C1C1E}a:hover{color:#000}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 360px; height: 560px; box-sizing: border-box; padding: 12px; background: #E9E9EC; display: flex; flex-direction: column">
+<div style="flex-grow: 1; background: #FFFFFF; border-radius: 14px; border: 1px solid #D4D4D8; box-shadow: 0 12px 32px rgba(0,0,0,0.14); display: flex; flex-direction: column; overflow: hidden">
+
+<div style="padding: 16px 16px 4px 16px; display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 12px; color: #5C5C63">Rivian prep · 38 min</span>
+<h1 style="margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.3px">Making your notes</h1>
+</div>
+
+<ol style="list-style: none; margin: 16px 0 0 0; padding: 0 16px; display: flex; flex-direction: column; gap: 4px">
+<li style="display: flex; align-items: center; gap: 12px; min-height: 44px">
+<span style="width: 24px; height: 24px; border-radius: 50%; background: #1C1C1E; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg></span>
+<span style="flex-grow: 1; font-size: 14px">Audio saved</span>
+<span style="font-size: 12px; color: #5C5C63">2 tracks</span>
+</li>
+<li style="display: flex; flex-direction: column; gap: 8px; padding: 6px 0">
+<div style="display: flex; align-items: center; gap: 12px">
+<span style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid #1C1C1E; box-sizing: border-box; display: flex; align-items: center; justify-content: center"><span style="width: 8px; height: 8px; border-radius: 50%; background: #1C1C1E"></span></span>
+<span style="flex-grow: 1; font-size: 14px; font-weight: 600">Transcribing on this Mac</span>
+<span style="font-size: 12px; color: #5C5C63; font-variant-numeric: tabular-nums">62%</span>
+</div>
+<div role="progressbar" aria-label="Transcription progress" aria-valuenow="62" aria-valuemin="0" aria-valuemax="100" style="margin-left: 36px; height: 6px; background: #ECECEF; border-radius: 3px; overflow: hidden">
+<div style="width: 62%; height: 6px; background: #1C1C1E; border-radius: 3px"></div>
+</div>
+<span style="margin-left: 36px; font-size: 12px; color: #5C5C63">Whisper large-v3-turbo · Me, then Others</span>
+</li>
+<li style="display: flex; align-items: center; gap: 12px; min-height: 44px">
+<span style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid #C7C7CC; box-sizing: border-box"></span>
+<span style="flex-grow: 1; font-size: 14px; color: #5C5C63">Summarizing with Claude</span>
+</li>
+<li style="display: flex; align-items: center; gap: 12px; min-height: 44px">
+<span style="width: 24px; height: 24px; border-radius: 50%; border: 2px solid #C7C7CC; box-sizing: border-box"></span>
+<span style="flex-grow: 1; font-size: 14px; color: #5C5C63">Writing note to Obsidian</span>
+</li>
+</ol>
+
+<div style="margin: 16px 16px 0 16px; padding: 12px; background: #F7F7F8; border-radius: 10px; display: flex; gap: 10px; align-items: flex-start">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5C5C63" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink: 0; margin-top: 1px"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg>
+<p style="margin: 0; font-size: 12px; line-height: 1.45; color: #3A3A3F">You can close this. You'll get a notification when the note is ready, about a minute from now.</p>
+</div>
+
+<div style="margin-top: auto; padding: 16px; display: flex; gap: 8px">
+<button style="flex-grow: 1; height: 40px; border: 1px solid #D4D4D8; border-radius: 10px; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1C1C1E">Start new recording</button>
+<button style="height: 40px; padding: 0 14px; border: 1px solid #D4D4D8; border-radius: 10px; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1C1C1E">Cancel</button>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":360,"height":560}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

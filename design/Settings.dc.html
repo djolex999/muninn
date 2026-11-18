@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>meet settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,-apple-system,system-ui,sans-serif;color:#1C1C1E;background:#F5F5F7;-webkit-font-smoothing:antialiased}
+a{color:#1C1C1E}a:hover{color:#000}
+input,button,select{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 780px; box-sizing: border-box; background: #F5F5F7; padding: 28px 24px 40px 24px">
+<div style="max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px">
+
+<div style="display: flex; align-items: center; justify-content: space-between">
+<h1 style="margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.4px">Settings</h1>
+<a href="Meetings.dc.html" style="font-size: 13px; font-weight: 500; text-decoration: none">Done</a>
+</div>
+
+<section aria-labelledby="s-notes" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; display: flex; flex-direction: column">
+<h2 id="s-notes" style="margin: 0; padding: 14px 16px 6px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Notes</h2>
+<div style="padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; box-sizing: border-box">
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Notes folder</span><span style="font-size: 12px; color: #5C5C63; font-family: ui-monospace, Menlo, monospace">~/Obsidian/Meetings</span></div>
+<button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Change…</button>
+</div>
+<div style="padding: 10px 16px 14px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="font-size: 14px; font-weight: 500">Default language</span>
+<div role="group" aria-label="Default language" style="display: flex; background: #F0F0F2; border-radius: 8px; padding: 2px; gap: 2px">
+<button aria-pressed="true" style="height: 30px; padding: 0 14px; border: none; border-radius: 6px; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.12); font-size: 13px; font-weight: 600">Serbian</button>
+<button aria-pressed="false" style="height: 30px; padding: 0 14px; border: none; border-radius: 6px; background: transparent; font-size: 13px; color: #5C5C63">English</button>
+<button aria-pressed="false" style="height: 30px; padding: 0 14px; border: none; border-radius: 6px; background: transparent; font-size: 13px; color: #5C5C63">Auto</button>
+</div>
+</div>
+</section>
+
+<section aria-labelledby="s-sum" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; display: flex; flex-direction: column">
+<h2 id="s-sum" style="margin: 0; padding: 14px 16px 6px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Summary</h2>
+<fieldset style="margin: 0; padding: 6px 16px 10px 16px; border: none; display: flex; flex-direction: column; gap: 4px">
+<legend style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Summary engine</legend>
+<label style="display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding-top: 6px; box-sizing: border-box"><input type="radio" name="engine" checked style="width: 16px; height: 16px; margin: 2px 0 0 0; accent-color: #1C1C1E"><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Claude</span><span style="font-size: 12px; color: #5C5C63">Best quality. The transcript text is sent to Anthropic, audio never leaves this Mac.</span></span></label>
+<label style="display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding-top: 6px; box-sizing: border-box"><input type="radio" name="engine" style="width: 16px; height: 16px; margin: 2px 0 0 0; accent-color: #1C1C1E"><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Local (Ollama)</span><span style="font-size: 12px; color: #5C5C63">Nothing leaves this Mac. Use for client and NDA calls.</span></span></label>
+</fieldset>
+<div style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Claude API key</span><span style="font-size: 12px; color: #5C5C63">Stored in Keychain</span></div>
+<div style="display: flex; align-items: center; gap: 8px"><span style="font-size: 13px; font-family: ui-monospace, Menlo, monospace; color: #3A3A3F">sk-ant-••••••••</span><button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Replace</button></div>
+</div>
+<div style="padding: 10px 16px 14px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<label for="ollama" style="font-size: 14px; font-weight: 500">Ollama model</label>
+<input id="ollama" type="text" value="qwen3:14b" style="width: 200px; height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid #D4D4D8; border-radius: 8px; font-size: 13px; font-family: ui-monospace, Menlo, monospace">
+</div>
+</section>
+
+<section aria-labelledby="s-rec" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; display: flex; flex-direction: column">
+<h2 id="s-rec" style="margin: 0; padding: 14px 16px 6px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Recording</h2>
+<div style="padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<label for="mic" style="font-size: 14px; font-weight: 500">Microphone</label>
+<select id="mic" style="height: 32px; padding: 0 10px; border: 1px solid #D4D4D8; border-radius: 8px; font-size: 13px; background: #FFFFFF"><option>MacBook Pro Microphone</option><option>AirPods Pro</option></select>
+</div>
+<div style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="font-size: 14px; font-weight: 500">Start / stop shortcut</span>
+<button aria-label="Change shortcut, currently Command Shift M" style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #F7F7F8; font-size: 13px; font-weight: 600">⌘ ⇧ M</button>
+</div>
+<label style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; box-sizing: border-box">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Delete audio after the note is saved</span><span style="font-size: 12px; color: #5C5C63">Keeps only the transcript and summary</span></span>
+<input type="checkbox" role="switch" checked style="width: 18px; height: 18px; accent-color: #1C1C1E">
+</label>
+<label style="padding: 10px 16px 14px 16px; border-top: 1px solid #F0F0F2; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; box-sizing: border-box">
+<span style="font-size: 14px; font-weight: 500">Open at login</span>
+<input type="checkbox" role="switch" style="width: 18px; height: 18px; accent-color: #1C1C1E">
+</label>
+</section>
+
+<section aria-labelledby="s-model" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 2px">
+<h2 id="s-model" style="margin: 0; font-size: 14px; font-weight: 500">Transcription model</h2>
+<span style="font-size: 12px; color: #5C5C63">Whisper large-v3-turbo · downloaded · runs on this Mac</span>
+</div>
+<button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Manage</button>
+</section>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":720,"height":780}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

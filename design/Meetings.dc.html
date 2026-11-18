@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>meet, meetings and note view</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,-apple-system,system-ui,sans-serif;color:#1C1C1E;background:#FFFFFF;-webkit-font-smoothing:antialiased}
+a{color:#1C1C1E}a:hover{color:#000}
+input,button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 780px; box-sizing: border-box; display: flex; flex-wrap: wrap; background: #FFFFFF">
+
+<aside style="flex: 1 1 280px; max-width: 320px; background: #F5F5F7; border-right: 1px solid #E4E4E7; display: flex; flex-direction: column; box-sizing: border-box">
+<div style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; justify-content: space-between">
+<span style="font-size: 17px; font-weight: 700; letter-spacing: -0.2px">Meetings</span>
+<a href="Main.dc.html" style="height: 32px; padding: 0 12px; border-radius: 8px; background: #D92D20; color: #FFFFFF; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; text-decoration: none"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #FFFFFF"></span>Record</a>
+</div>
+<div style="position: relative">
+<label for="search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Search meetings</label>
+<input id="search" type="search" placeholder="Search notes and transcripts" style="width: 100%; height: 34px; box-sizing: border-box; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; font-size: 13px; background: #FFFFFF">
+</div>
+</div>
+
+<nav aria-label="Meetings" style="padding: 0 8px 16px 8px; display: flex; flex-direction: column; gap: 2px">
+<span style="font-size: 11px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63; padding: 8px 8px 4px 8px">Today</span>
+<a href="#" aria-current="page" style="padding: 10px; border-radius: 8px; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.08); text-decoration: none; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 600">Rivian prep</span>
+<span style="font-size: 12px; color: #5C5C63">14:05 · 38 min · 4 action items</span>
+</a>
+<a href="#" style="padding: 10px; border-radius: 8px; text-decoration: none; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 500">Studio weekly</span>
+<span style="font-size: 12px; color: #5C5C63">11:30 · 42 min · 6 action items</span>
+</a>
+<span style="font-size: 11px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63; padding: 12px 8px 4px 8px">Yesterday</span>
+<a href="#" style="padding: 10px; border-radius: 8px; text-decoration: none; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 500">Client call, intake</span>
+<span style="font-size: 12px; color: #5C5C63">16:00 · 28 min · 3 action items</span>
+</a>
+<a href="#" style="padding: 10px; border-radius: 8px; text-decoration: none; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 500">Voice memo</span>
+<span style="font-size: 12px; color: #5C5C63">09:12 · 6 min · imported</span>
+</a>
+<span style="font-size: 11px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63; padding: 12px 8px 4px 8px">Earlier</span>
+<a href="#" style="padding: 10px; border-radius: 8px; text-decoration: none; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 14px; font-weight: 500">Mentor call</span>
+<span style="font-size: 12px; color: #5C5C63">Fri · 51 min · local summary</span>
+</a>
+</nav>
+<a href="Settings.dc.html" style="margin-top: auto; padding: 14px 16px; border-top: 1px solid #E4E4E7; font-size: 13px; text-decoration: none; display: flex; align-items: center; gap: 8px; color: #3A3A3F">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
+Settings
+</a>
+</aside>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+<header style="padding: 20px 32px 16px 32px; border-bottom: 1px solid #ECECEF; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.5px">Rivian prep</h1>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: #5C5C63">
+<span>Tue 17 Nov 2026, 14:05</span><span aria-hidden="true">·</span><span>38 min</span><span aria-hidden="true">·</span><span>Serbian</span><span aria-hidden="true">·</span><span>Summary by Claude</span>
+</div>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button style="height: 34px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Rerun summary</button>
+<button style="height: 34px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Reveal in Finder</button>
+<button style="height: 34px; padding: 0 12px; border: none; border-radius: 8px; background: #1C1C1E; color: #FFFFFF; font-size: 13px; font-weight: 600">Open in Obsidian</button>
+</div>
+</header>
+
+<div lang="sr" style="padding: 24px 32px 40px 32px; max-width: 760px; display: flex; flex-direction: column; gap: 24px; box-sizing: border-box">
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Sažetak</h2>
+<p style="margin: 0; font-size: 15px; line-height: 1.6">Prošli smo format tehničkog intervjua i šta tim najviše ceni: sistemski dizajn i rad sa realnim podacima. Dogovoreno je da prvo uradim probni zadatak sa backend fokusom, pa tek onda razgovor sa timom. Referal ide ove nedelje.</p>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Odluke</h2>
+<ul style="margin: 0; padding-left: 20px; font-size: 15px; line-height: 1.6">
+<li>Probni zadatak pre razgovora sa timom.</li>
+<li>Fokus pripreme: sistemski dizajn, PostgreSQL, Docker.</li>
+</ul>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Akcije</h2>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<label style="display: flex; align-items: flex-start; gap: 10px; font-size: 15px; line-height: 1.5; min-height: 32px"><input type="checkbox" style="width: 18px; height: 18px; margin: 2px 0 0 0; accent-color: #1C1C1E">Ja: pošaljem CV i link na repo (do petka)</label>
+<label style="display: flex; align-items: flex-start; gap: 10px; font-size: 15px; line-height: 1.5; min-height: 32px"><input type="checkbox" style="width: 18px; height: 18px; margin: 2px 0 0 0; accent-color: #1C1C1E">Oni: pošalju primer probnog zadatka</label>
+<label style="display: flex; align-items: flex-start; gap: 10px; font-size: 15px; line-height: 1.5; min-height: 32px"><input type="checkbox" checked style="width: 18px; height: 18px; margin: 2px 0 0 0; accent-color: #1C1C1E"><span style="color: #5C5C63; text-decoration: line-through">Ja: zakažem termin za mock intervju</span></label>
+<label style="display: flex; align-items: flex-start; gap: 10px; font-size: 15px; line-height: 1.5; min-height: 32px"><input type="checkbox" style="width: 18px; height: 18px; margin: 2px 0 0 0; accent-color: #1C1C1E">Ja: pređem indeksiranje i transakcije u PostgreSQL-u</label>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Otvorena pitanja</h2>
+<ul style="margin: 0; padding-left: 20px; font-size: 15px; line-height: 1.6">
+<li>Da li je pozicija hibridna ili u kancelariji?</li>
+</ul>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid #E4E4E7; border-radius: 12px">
+<div style="display: flex; align-items: center; justify-content: space-between">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Follow-up mejl</h2>
+<button style="height: 30px; padding: 0 10px; border: 1px solid #D4D4D8; border-radius: 7px; background: #FFFFFF; font-size: 12px; font-weight: 500">Copy</button>
+</div>
+<p style="margin: 0; font-size: 14px; line-height: 1.6; color: #3A3A3F; white-space: pre-line">Zdravo,
+
+hvala na vremenu danas. Kao što smo se dogovorili, do petka šaljem CV i link na repo. Radujem se probnom zadatku.
+
+Pozdrav,
+Djole</p>
+</section>
+
+<details style="border-top: 1px solid #ECECEF; padding-top: 16px">
+<summary style="font-size: 14px; font-weight: 600; cursor: pointer; min-height: 32px">Transkript · 38 min</summary>
+<div style="margin-top: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 1.55">
+<p style="margin: 0"><span style="color: #5C5C63; font-variant-numeric: tabular-nums">[00:12]</span> <strong>Oni:</strong> Hajde da krenemo od formata intervjua.</p>
+<p style="margin: 0"><span style="color: #5C5C63; font-variant-numeric: tabular-nums">[00:31]</span> <strong>Ja:</strong> Super, najviše me zanima koliko je sistemskog dizajna.</p>
+</div>
+</details>
+
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":780}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
