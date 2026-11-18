@@ -1,0 +1,18 @@
+:root {
+  --ink: #1c1c1e;
+  --ink-2: #5c5c63;
+  --line: #d4d4d8;
+  --bg: #ffffff;
+  --recording: #d92d20;
+  font-family: -apple-system, system-ui, sans-serif;
+  color: var(--ink);
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+}

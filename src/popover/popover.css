@@ -1,0 +1,64 @@
+.popover {
+  box-sizing: border-box;
+  height: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.popover__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.popover__logo {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--ink);
+  position: relative;
+}
+
+.popover__logo::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: var(--recording);
+}
+
+.popover__name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+}
+
+.popover__reply {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.popover__probe {
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.popover__report {
+  margin: 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+  color: var(--ink);
+}

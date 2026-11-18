@@ -7,3 +7,7 @@ src-tauri/gen/
 .env.*
 !.env.example
 .DS_Store
+.klin/task.md
+.klin/tmp/
+.klin/reports/
+!tasks/lessons.md
