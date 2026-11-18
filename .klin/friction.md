@@ -1,0 +1,1 @@
+- 2026-11-18 klin 0.4.3 /task: accepted a Done-when item that could not be verified here (TCC.db needs Full Disk Access), no prompt to check verifiability first (task: M0 scaffold)
