@@ -41,11 +41,14 @@ while IFS= read -r a; do
   deps+=("$name")
 done < <(grep '^Allow:' "$spec" | sed 's/^Allow:[[:space:]]*//')
 
+model="$(grep -m1 '^Model:' "$spec" | sed 's/^Model:[[:space:]]*//')"; model="${model:-sonnet}"
+[[ "$model" =~ ^(sonnet|opus|haiku)$ ]] || { echo "bad Model in $spec: $model" >&2; exit 4; }
+
 mkdir -p .klin/tmp .klin/reports
 ledger=".klin/tmp/jobs-cost.csv"; cap="${JOBS_TOTAL_CAP:-90}"
 spent="$( [ -f "$ledger" ] && awk -F, '{s+=$3} END{printf "%.2f", s+0}' "$ledger" || echo 0 )"
 awk -v s="$spent" -v b="$budget" -v c="$cap" 'BEGIN{exit !(s+b>c)}' && { echo "refusing: spent $spent + budget $budget would pass the total cap $cap" >&2; exit 2; }
-echo ">> $job: budget $budget USD, spent so far $spent of $cap"
+echo ">> $job: model $model, budget $budget USD, spent so far $spent of $cap"
 
 # ---- the runner installs approved dependencies itself, with fixed flags (the model never runs cargo add / pnpm add) ----
 install_dep() {
@@ -98,7 +101,7 @@ fi
 out=".klin/tmp/job-$job.json"
 ANTHROPIC_API_KEY="$(cat "$HOME/.anthropic-api-key")" ${sb[@]+"${sb[@]}"} claude -p \
   "Follow tasks/jobs/_rules.md and $spec. Do the whole job, then give the final report." \
-  --model sonnet --max-budget-usd "$budget" --permission-mode acceptEdits --output-format json \
+  --model "$model" --max-budget-usd "$budget" --permission-mode acceptEdits --output-format json \
   --allowedTools "${tools[@]}" \
   --disallowedTools "${deny[@]}" \
   > "$out" || true
