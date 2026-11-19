@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, FixedOffset};
 use chrono_tz::Europe::Belgrade;
@@ -501,25 +503,83 @@ pub fn write_note_with_notes(
         .map_err(|e| AppError::io(format!("{}: {e}", dir.display())))?;
     let name = note_file_name(&meta.title, started);
     let stem = name.strip_suffix(".md").unwrap_or(&name);
-    let text = render_note_with_notes(meta, summary_md, my_lines, transcript);
+    let _guard = lock_note_writes();
     for n in 1u32.. {
-        let file = if n == 1 {
-            format!("{stem}.md")
+        // The id is rendered per candidate: `X 2.md` is a different note from `X.md` and must not
+        // share its `id` (the contract calls the id unique). Ids use hyphens, so the suffix is `-2`.
+        let (file, text) = if n == 1 {
+            (format!("{stem}.md"), render_note_with_notes(meta, summary_md, my_lines, transcript))
         } else {
-            format!("{stem} {n}.md")
+            let numbered = NoteMeta { id: format!("{}-{n}", meta.id), ..meta.clone() };
+            (
+                format!("{stem} {n}.md"),
+                render_note_with_notes(&numbered, summary_md, my_lines, transcript),
+            )
         };
         let path = dir.join(file);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut f) => {
-                f.write_all(text.as_bytes())
-                    .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(AppError::io(format!("{}: {e}", path.display()))),
+        if write_new(&path, &text)? {
+            return Ok(path);
         }
     }
     unreachable!("the loop only ends by returning")
+}
+
+// ---------- writing files safely ----------
+
+/// Every read-modify-write of a note, and every creation of one, runs under this lock, so a tick
+/// racing a rerun cannot publish the older text. Held for the whole read-to-rename span.
+static NOTE_WRITE: Mutex<()> = Mutex::new(());
+
+pub fn lock_note_writes() -> MutexGuard<'static, ()> {
+    NOTE_WRITE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A temp name no other write can share: `.<name>.<pid>-<n>.muninn-tmp` next to `path`.
+fn temp_path(path: &Path) -> Result<PathBuf, AppError> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .ok_or_else(|| note_err(format!("{} has no file name", path.display())))?
+        .to_string_lossy();
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    Ok(path.with_file_name(format!(".{name}.{}-{n}.muninn-tmp", std::process::id())))
+}
+
+/// Creates `tmp` (never an existing file), writes `text` and syncs it to disk.
+fn write_temp(tmp: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = OpenOptions::new().write(true).create_new(true).open(tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()
+}
+
+/// Temp file in the same folder (synced), then rename over `path`; the permissions of an existing
+/// `path` carry over. On any error `path` is untouched and the temp file is removed.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), AppError> {
+    let tmp = temp_path(path)?;
+    let result = write_temp(&tmp, text)
+        .and_then(|()| match std::fs::metadata(path) {
+            Ok(meta) => std::fs::set_permissions(&tmp, meta.permissions()),
+            Err(_) => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        AppError::io(format!("{}: {e}", path.display()))
+    })
+}
+
+/// Publishes a new file without ever overwriting one: the text is written and synced to a temp
+/// file, then hard-linked to `path` (fails when `path` exists), then the temp is removed. A failed
+/// write therefore never leaves a partial note under the final name. `Ok(false)`: `path` exists.
+fn write_new(path: &Path, text: &str) -> Result<bool, AppError> {
+    let tmp = temp_path(path)?;
+    let linked = write_temp(&tmp, text).and_then(|()| std::fs::hard_link(&tmp, path));
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(AppError::io(format!("{}: {e}", path.display()))),
+    }
 }
 
 // ---------- reading ----------
@@ -838,27 +898,13 @@ pub fn backup_path(path: &Path) -> Result<PathBuf, AppError> {
 /// Atomic: the new text goes to a temp file in the same folder, then is renamed over the note. On
 /// any error the note is untouched.
 pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Result<(), AppError> {
+    let _guard = lock_note_writes();
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     let updated = replace_summary_text(&text, new_summary_md, engine)?;
     let backup = backup_path(path)?;
-    std::fs::write(&backup, text.as_bytes())
-        .map_err(|e| AppError::io(format!("{}: {e}", backup.display())))?;
+    write_atomic(&backup, &text)?;
     write_atomic(path, &updated)
-}
-
-/// Temp file in the same folder, then rename over `path`. On any error `path` is untouched.
-fn write_atomic(path: &Path, text: &str) -> Result<(), AppError> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| note_err(format!("{} has no file name", path.display())))?
-        .to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.muninn-tmp"));
-    let result = std::fs::write(&tmp, text.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
-    result.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        AppError::io(format!("{}: {e}", path.display()))
-    })
 }
 
 /// `text` with `## <heading>\n\n<body>\n\n` inserted right before the transcript callout; every
@@ -877,6 +923,7 @@ pub fn append_section_text(text: &str, heading: &str, body: &str) -> Result<Stri
 
 /// Adds a section to the note at `path` before its transcript (see `append_section_text`).
 pub fn append_section(path: &Path, heading: &str, body: &str) -> Result<(), AppError> {
+    let _guard = lock_note_writes();
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     write_atomic(path, &append_section_text(&text, heading, body)?)
@@ -986,6 +1033,7 @@ pub fn rename_speaker_text(text: &str, from: &str, to: &str) -> Result<String, A
 /// Renames a speaker in the note at `path` (see `rename_speaker_text`). Atomic: a temp file
 /// renamed over the note; on any error the note is untouched.
 pub fn rename_speaker(path: &Path, from: &str, to: &str) -> Result<(), AppError> {
+    let _guard = lock_note_writes();
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     write_atomic(path, &rename_speaker_text(&text, from, to)?)
@@ -1163,6 +1211,103 @@ Tekst.\n\
         assert!(b.to_str().unwrap().ends_with("Dup 2.md"));
         assert_eq!(read_note(&a).unwrap().summary_md, "A");
         assert_eq!(read_note(&b).unwrap().summary_md, "B");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".muninn-tmp"))
+            .collect()
+    }
+
+    // A6: `X 2.md` used to carry the id of `X.md`.
+    #[test]
+    fn a_second_note_gets_its_own_id() {
+        let dir = temp_dir("ids");
+        let meta = NoteMeta::meeting("Dup", started(), 1, "sr", None, false);
+        let a = write_note(&dir, started(), &meta, "A", "").unwrap();
+        let b = write_note(&dir, started(), &meta, "B", "").unwrap();
+        let c = write_note(&dir, started(), &meta, "C", "").unwrap();
+        let ids: Vec<String> = [&a, &b, &c].iter().map(|p| read_note(p).unwrap().meta.id).collect();
+        assert_eq!(ids, ["2026-11-17-1405-dup", "2026-11-17-1405-dup-2", "2026-11-17-1405-dup-3"]);
+        assert!(leftovers(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A5: eight notes created at once never clobber each other and each is complete.
+    #[test]
+    fn concurrent_creation_gives_distinct_complete_notes() {
+        let dir = temp_dir("race");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let meta = NoteMeta::meeting("Race", started(), 1, "sr", None, false);
+                    write_note(&dir, started(), &meta, &format!("S{i}"), "").unwrap()
+                })
+            })
+            .collect();
+        let paths: Vec<PathBuf> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let mut ids: Vec<String> = paths.iter().map(|p| read_note(p).unwrap().meta.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 8);
+        assert!(leftovers(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A5: a note that cannot be written leaves nothing under its final name.
+    #[test]
+    fn a_failed_create_leaves_no_partial_note() {
+        let dir = temp_dir("fail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, "x").unwrap();
+        let meta = NoteMeta::meeting("X", started(), 1, "sr", None, false);
+        assert!(write_note(&blocker, started(), &meta, "S", "").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_new_never_overwrites() {
+        let dir = temp_dir("new");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.md");
+        assert!(write_new(&p, "first").unwrap());
+        assert!(!write_new(&p, "second").unwrap());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "first");
+        assert!(leftovers(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // B8: two writers of the same file used to share one temp name.
+    #[test]
+    fn temp_names_are_unique_and_concurrent_atomic_writes_succeed() {
+        let p = Path::new("/x/a.md");
+        assert_ne!(temp_path(p).unwrap(), temp_path(p).unwrap());
+
+        let dir = temp_dir("atomic");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.md");
+        std::fs::write(&path, "old").unwrap();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for j in 0..20 {
+                        write_atomic(&path, &format!("writer {i} round {j}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("writer "));
+        assert!(leftovers(&dir).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

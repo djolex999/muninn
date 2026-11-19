@@ -6,6 +6,7 @@ use std::path::Path;
 use chrono::NaiveDate;
 
 use crate::error::AppError;
+use crate::notes::{lock_note_writes, write_atomic};
 use crate::summarize::note_inside;
 
 const SECTION: &str = "## Akcije";
@@ -181,14 +182,40 @@ pub fn with_action_done(
     expected_text: &str,
     done: bool,
 ) -> Result<String, AppError> {
+    with_action_done_exact(text, line_no, &Expected { text: expected_text, owner: None, due: None }, done)
+}
+
+/// What the caller saw of the action it wants to change. `owner` and `due` (`Some(None)` = no due
+/// date) are compared when given, so twins that differ only in owner or due date are never mixed up.
+pub struct Expected<'a> {
+    pub text: &'a str,
+    pub owner: Option<Owner>,
+    pub due: Option<Option<NaiveDate>>,
+}
+
+impl Expected<'_> {
+    fn matches(&self, a: &Action) -> bool {
+        a.text == self.text
+            && self.owner.is_none_or(|o| o == a.owner)
+            && self.due.is_none_or(|d| d == a.due)
+    }
+}
+
+/// `with_action_done` comparing the whole action line (owner and due date as well as the text).
+pub fn with_action_done_exact(
+    text: &str,
+    line_no: u32,
+    expected: &Expected<'_>,
+    done: bool,
+) -> Result<String, AppError> {
     let found = scan(text);
     let at_line = found
         .iter()
-        .find(|f| f.action.line_no == line_no && f.action.text == expected_text);
+        .find(|f| f.action.line_no == line_no && expected.matches(&f.action));
     let target = match at_line {
         Some(f) => f,
         None => {
-            let mut same = found.iter().filter(|f| f.action.text == expected_text);
+            let mut same = found.iter().filter(|f| expected.matches(&f.action));
             match (same.next(), same.next()) {
                 (Some(only), None) => only,
                 _ => return Err(AppError::StaleAction),
@@ -218,6 +245,7 @@ pub fn set_action_done(
     done: bool,
 ) -> Result<std::path::PathBuf, AppError> {
     let path = note_inside(notes_dir, note_path)?;
+    let _guard = lock_note_writes();
     let bytes = std::fs::read(&path).map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     let text = String::from_utf8(bytes).map_err(|_| AppError::Note {
         message: format!("{} is not valid UTF-8", path.display()),
@@ -226,20 +254,7 @@ pub fn set_action_done(
     if updated == text {
         return Ok(path);
     }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.muninn-tmp"));
-    let write = || -> std::io::Result<()> {
-        std::fs::write(&tmp, updated.as_bytes())?;
-        std::fs::set_permissions(&tmp, std::fs::metadata(&path)?.permissions())?;
-        std::fs::rename(&tmp, &path)
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        AppError::io(format!("{}: {e}", path.display()))
-    })?;
+    write_atomic(&path, &updated)?;
     Ok(path)
 }
 
@@ -388,6 +403,53 @@ plain line\n\
         let md = "## Akcije\n- [X] Ja: a\n";
         assert_eq!(tick(md, 2, "a", true).unwrap(), md);
         assert_eq!(tick(md, 2, "a", false).unwrap(), "## Akcije\n- [ ] Ja: a\n");
+    }
+
+    // C4: twins with the same words but another owner or due date. The line number is shifted by
+    // one, so the line at `line_no` is the OTHER twin: matching on text alone ticks the wrong box.
+    const TWINS: &str = "## Akcije\n- [ ] Oni: Pošalji ponudu\n- [ ] Ja: Pošalji ponudu\n- [ ] Ja: Pošalji ponudu (rok: 2026-12-01)\n";
+
+    #[test]
+    fn exact_tick_compares_owner_and_due_not_only_text() {
+        // The UI still says line 2 (now the Oni twin) but means the Ja twin that moved to line 3.
+        let ja = Expected { text: "Pošalji ponudu", owner: Some(Owner::Me), due: Some(None) };
+        let out = with_action_done_exact(TWINS, 2, &ja, true).unwrap();
+        assert_eq!(
+            out,
+            "## Akcije\n- [ ] Oni: Pošalji ponudu\n- [x] Ja: Pošalji ponudu\n- [ ] Ja: Pošalji ponudu (rok: 2026-12-01)\n"
+        );
+        let dated = Expected { text: "Pošalji ponudu", owner: Some(Owner::Me), due: Some(Some(d(2026, 12, 1))) };
+        let out = with_action_done_exact(TWINS, 2, &dated, true).unwrap();
+        assert!(out.ends_with("- [x] Ja: Pošalji ponudu (rok: 2026-12-01)\n"));
+        assert!(out.contains("- [ ] Oni: Pošalji ponudu\n- [ ] Ja: Pošalji ponudu\n"));
+        // Text only still finds three candidates: ambiguous, never a guess.
+        assert!(matches!(tick(TWINS, 9, "Pošalji ponudu", true), Err(AppError::StaleAction)));
+    }
+
+    #[test]
+    fn exact_tick_is_stale_when_the_owner_no_longer_matches() {
+        let md = "## Akcije\n- [ ] Oni: Pošalji ponudu\n";
+        let ja = Expected { text: "Pošalji ponudu", owner: Some(Owner::Me), due: None };
+        assert!(matches!(with_action_done_exact(md, 2, &ja, true), Err(AppError::StaleAction)));
+    }
+
+    // B8: a tick racing a rerun used to share one temp name and no lock.
+    #[test]
+    fn a_tick_waits_for_the_note_write_lock() {
+        let dir = temp_dir("lock");
+        let path = dir.join("2026-11-19 0900 T.md");
+        std::fs::write(&path, LF).unwrap();
+        let guard = lock_note_writes();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (d2, p2) = (dir.clone(), path.clone());
+        let t = std::thread::spawn(move || {
+            let r = set_action_done(&d2, &p2, 7, "Pošalji ponudu", true);
+            tx.send(r.is_ok()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "ran under the lock");
+        drop(guard);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
+        t.join().unwrap();
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

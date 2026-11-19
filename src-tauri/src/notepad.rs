@@ -166,14 +166,7 @@ impl Notepad {
     /// crash leaves either the previous or the new complete file.
     fn save(&self) -> Result<(), AppError> {
         let json = serde_json::to_string(&self.lines).map_err(AppError::io)?;
-        let name = self.sidecar.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let tmp = self.sidecar.with_file_name(format!(".{name}.tmp"));
-        std::fs::write(&tmp, json)
-            .and_then(|()| std::fs::rename(&tmp, &self.sidecar))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                AppError::io(format!("{}: {e}", self.sidecar.display()))
-            })
+        crate::notes::write_atomic(&self.sidecar, &json)
     }
 
     /// Deletes the sidecar (a discarded recording leaves nothing behind).
