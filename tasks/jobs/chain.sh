@@ -4,6 +4,12 @@
 # Any failure stops the chain; nothing is reverted.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# The chain runs check.sh and cargo test itself (run.sh sets PATH only for its own process): same toolchain PATH here.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+if node_bin="$(command -v node)"; then export PATH="$(dirname "$node_bin"):$PATH"; fi
+for tool in cargo pnpm node; do
+  command -v "$tool" >/dev/null || { echo "missing $tool on PATH" >&2; exit 1; }
+done
 . tasks/jobs/sandbox.sh
 # git with a fixed config: no hooks, no fsmonitor, no system config (a job cannot reach code through git config)
 g() { GIT_CONFIG_NOSYSTEM=1 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
