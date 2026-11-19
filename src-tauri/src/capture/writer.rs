@@ -317,7 +317,7 @@ mod tests {
         let path = dir.join("t.wav");
         let clock = SessionClock::new();
         let base = 5_000_000_000_u64; // arbitrary stream-clock origin
-        clock.anchor_at(base);
+        clock.anchor_exact(base, 0);
         let mut w = TrackWriter::new(&path, rate).unwrap();
         feed_tone(&mut w, &clock, rate, base, 0, 1, jitter_ns);
         feed_tone(&mut w, &clock, rate, base, 6_000_000_000, 1, jitter_ns);
@@ -352,7 +352,7 @@ mod tests {
         let path = dir.join("t.wav");
         let clock = SessionClock::new();
         let base = 2_000_000_000_u64;
-        clock.anchor_at(base);
+        clock.anchor_exact(base, 0);
         let mut w = TrackWriter::new(&path, 48_000).unwrap();
         feed_tone(&mut w, &clock, 48_000, base, 0, 2, 0); // 0..2 s at 48 kHz
         w.set_rate(24_000).unwrap(); // output switches to a 24 kHz device
@@ -371,7 +371,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.wav");
         let clock = SessionClock::new();
-        clock.anchor_at(1_000_000_000);
+        clock.anchor_exact(1_000_000_000, 0);
         let mut w = TrackWriter::new(&path, 48_000).unwrap();
         // 3 s continuous, chunks wobbling by +-4 ms.
         feed_tone(&mut w, &clock, 48_000, 1_000_000_000, 0, 3, 4_000_000);

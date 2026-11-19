@@ -36,6 +36,16 @@ impl SessionClock {
         });
     }
 
+    /// Test helper: fix the anchor exactly, so tests do not depend on real elapsed time
+    /// (a loaded machine delayed `anchor_at` and made the timeline tests flaky).
+    #[cfg(test)]
+    pub fn anchor_exact(&self, stream_ns: u64, since_start_ns: u64) {
+        let _ = self.anchor.set(Anchor {
+            stream_ns,
+            since_start_ns,
+        });
+    }
+
     /// Nanoseconds since session start for a stream-clock instant, clamped at 0
     /// (capture time can precede the first callback by the device latency).
     pub fn rel_ns(&self, stream_ns: u64) -> u64 {
