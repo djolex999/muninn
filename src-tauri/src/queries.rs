@@ -120,20 +120,23 @@ fn open_order(r: &Row) -> (u8, Option<NaiveDate>, std::cmp::Reverse<i64>, u32) {
     (group, r.due, std::cmp::Reverse(r.date_ts), r.c.line_no)
 }
 
+/// Which tab shows a row. "They owe" takes every open item that is not mine: `Oni:` and also a
+/// line the model wrote with a name (`Marko: ...`), so no open action is in no tab.
+fn in_tab(r: &Row, tab: CommitmentTab) -> bool {
+    match tab {
+        CommitmentTab::IOwe => !r.c.done && r.owner == Owner::Me,
+        CommitmentTab::TheyOwe => !r.c.done && r.owner != Owner::Me,
+        CommitmentTab::Done => r.c.done,
+    }
+}
+
 pub fn list_commitments_in(
     conn: &Connection,
     tab: CommitmentTab,
     today: NaiveDate,
 ) -> Result<Vec<Commitment>, AppError> {
     let rows = load_rows(conn, today)?;
-    let mut picked: Vec<Row> = rows
-        .into_iter()
-        .filter(|r| match tab {
-            CommitmentTab::IOwe => !r.c.done && r.owner == Owner::Me,
-            CommitmentTab::TheyOwe => !r.c.done && r.owner == Owner::Oni,
-            CommitmentTab::Done => r.c.done,
-        })
-        .collect();
+    let mut picked: Vec<Row> = rows.into_iter().filter(|r| in_tab(r, tab)).collect();
     match tab {
         CommitmentTab::Done => picked.sort_by(|a, b| {
             b.date_ts
@@ -311,9 +314,12 @@ pub fn weekly_digest_in(
             _ => meetings.push(m),
         }
     }
-    let open: i64 = conn
-        .query_row("SELECT count(*) FROM actions WHERE done = 0", [], |r| r.get(0))
-        .map_err(db_err)?;
+    // The digest tile counts what the two open tabs show, by the same rule, so the number and the
+    // lists cannot disagree.
+    let open = load_rows(conn, today)?
+        .iter()
+        .filter(|r| in_tab(r, CommitmentTab::IOwe) || in_tab(r, CommitmentTab::TheyOwe))
+        .count();
     Ok(Digest {
         week_start_iso: start.format("%Y-%m-%d").to_string(),
         week_end_iso: end.format("%Y-%m-%d").to_string(),
@@ -321,7 +327,7 @@ pub fn weekly_digest_in(
         meeting_count: count_u32(meetings.len()),
         idea_count: count_u32(ideas.len()),
         moment_count: count_u32(moments.len()),
-        open_commitments: u32::try_from(open).unwrap_or(u32::MAX),
+        open_commitments: count_u32(open),
         meetings,
         ideas,
         moments,
@@ -466,18 +472,24 @@ mod tests {
     fn they_owe_and_done_tabs() {
         let (conn, _dir) = fixture();
         let they = list_commitments_in(&conn, CommitmentTab::TheyOwe, d(2026, 11, 19)).unwrap();
-        assert_eq!(texts(&they), vec!["they late", "they later"]);
+        // An owner that is neither `Ja:` nor `Oni:` is somebody else's: it shows under "They owe",
+        // with the name kept in the text (C2).
+        assert_eq!(texts(&they), vec!["they late", "they later", "Someone: other owner"]);
         assert_eq!(they[0].overdue_days, Some(7));
-        // Other owners are in neither open tab, and show in Done only when ticked.
-        let all_open: Vec<String> = [CommitmentTab::IOwe, CommitmentTab::TheyOwe]
-            .into_iter()
-            .flat_map(|t| list_commitments_in(&conn, t, d(2026, 11, 19)).unwrap())
-            .map(|c| c.text)
-            .collect();
-        assert!(!all_open.iter().any(|t| t == "Someone: other owner"));
         let done = list_commitments_in(&conn, CommitmentTab::Done, d(2026, 11, 19)).unwrap();
         assert_eq!(texts(&done), vec!["finished", "Someone: other done"]);
         assert!(done.iter().all(|c| c.done && c.overdue_days.is_none()));
+    }
+
+    #[test]
+    fn the_digest_counts_exactly_what_the_open_tabs_show() {
+        let (conn, _dir) = fixture();
+        let today = d(2026, 11, 19);
+        let shown = list_commitments_in(&conn, CommitmentTab::IOwe, today).unwrap().len()
+            + list_commitments_in(&conn, CommitmentTab::TheyOwe, today).unwrap().len();
+        let dg = weekly_digest_in(&conn, None, today).unwrap();
+        assert_eq!(shown, 10, "7 mine, 2 Oni, 1 other owner");
+        assert_eq!(dg.open_commitments as usize, shown);
     }
 
     #[test]

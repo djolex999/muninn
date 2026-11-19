@@ -90,7 +90,7 @@ fn take_due(text: &str) -> (String, Option<NaiveDate>) {
 }
 
 /// Drops a trailing `<!--L:n-->` comment (the notepad line link from M6a).
-fn strip_line_comment(text: &str) -> &str {
+pub(crate) fn strip_line_comment(text: &str) -> &str {
     let t = text.trim_end();
     if let Some(inner) = t.strip_suffix("-->") {
         if let Some(open) = inner.rfind("<!--") {

@@ -67,10 +67,13 @@ fn summary_err(message: impl std::fmt::Display) -> AppError {
 /// weeks later still resolves "do petka" against the meeting date.
 ///
 /// `notepad` are the user's own lines from the meeting. When there are any, a block in Serbian
-/// goes after everything else: the summary is built around them, and every item that comes from
-/// one of them ends with `<!--L:n-->` (n counts the lines from 1). The system prompt is not
-/// touched, so the block stays inside its five sections. Without lines the message is
-/// byte-identical to the one before the notepad existed.
+/// goes after everything else: the summary is built around them, every line is numbered
+/// (`L1: ...`), and every item that comes from one of them ends with `<!--L:n-->` (n is the
+/// number in front of the line, counted from 1, so the model copies it instead of counting).
+/// The system prompt is not touched, so the block stays inside its five sections.
+///
+/// Every meeting message (with or without lines) says the action owner is `Ja:` or `Oni:`,
+/// never a name: the Commitments index only tells those two apart.
 pub fn build_user_message(
     title: &str,
     transcript: &str,
@@ -78,6 +81,22 @@ pub fn build_user_message(
     today: NaiveDate,
     notepad: &[ParsedNoteLine],
 ) -> String {
+    let mut msg = base_message(title, transcript, vocabulary, today);
+    msg.push_str(OWNER_HINT);
+    if !notepad.is_empty() {
+        msg.push_str(NOTEPAD_INTRO);
+        for (i, line) in notepad.iter().enumerate() {
+            msg.push_str(&format!("\nL{}: {}", i + 1, line.display()));
+        }
+        msg.push_str("\n\n");
+        msg.push_str(NOTEPAD_RULES);
+    }
+    msg
+}
+
+/// Title, transcript, vocabulary and the date/deadline sentence: what every meeting-shaped
+/// message starts with.
+fn base_message(title: &str, transcript: &str, vocabulary: &[String], today: NaiveDate) -> String {
     let mut msg = format!("Naslov: {title}\n\nTranskript:\n{transcript}");
     if let Some(line) = vocabulary_line(vocabulary) {
         msg.push_str("\n\n");
@@ -87,21 +106,14 @@ pub fn build_user_message(
         "\n\nDanas je {}. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.",
         today.format("%Y-%m-%d")
     ));
-    if !notepad.is_empty() {
-        msg.push_str(NOTEPAD_INTRO);
-        for line in notepad {
-            msg.push('\n');
-            msg.push_str(&line.display());
-        }
-        msg.push_str("\n\n");
-        msg.push_str(NOTEPAD_RULES);
-    }
     msg
 }
 
-const NOTEPAD_INTRO: &str = "\n\nMoje beleške tokom sastanka (vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.";
+const OWNER_HINT: &str = " Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe.";
 
-const NOTEPAD_RULES: &str = "{action} linije idu u Akcije kao \"- [ ] Ja: ...\" ili \"- [ ] Oni: ...\" sa (rok: YYYY-MM-DD) ako je rok pomenut; {decision} u Odluke; {question} koje nije dobilo odgovor ide u Otvorena pitanja i u Follow-up mejl; {moment} zameni tačnim citatom iz transkripta u to vreme (u Sažetak, kao stavka koja počinje sa > ); na kraju svake stavke koja potiče iz moje linije dodaj komentar <!--L:n--> gde je n redni broj moje linije počevši od 1; ostalo što nisam zabeležio napiši bez komentara.";
+const NOTEPAD_INTRO: &str = "\n\nMoje beleške tokom sastanka (broj, vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.";
+
+const NOTEPAD_RULES: &str = "{action} linije idu u Akcije kao \"- [ ] Ja: ...\" ili \"- [ ] Oni: ...\" sa (rok: YYYY-MM-DD) ako je rok pomenut; {decision} u Odluke; {question} koje nije dobilo odgovor ide u Otvorena pitanja i u Follow-up mejl; {moment} zameni tačnim citatom iz transkripta u to vreme (u Sažetak, kao stavka koja počinje sa > ); na kraju svake stavke koja potiče iz moje linije dodaj komentar <!--L:n--> gde je n broj ispred te linije (L1 je 1, L2 je 2); ostalo što nisam zabeležio napiši bez komentara.";
 
 /// Removes `<think>...</think>` blocks (reasoning models like qwen3) and trims. An unclosed
 /// `<think>` (a reply cut off mid-thought) drops everything after it.
@@ -231,7 +243,20 @@ async fn claude_reply(
                 .collect()
         })
         .unwrap_or_default();
-    non_empty(text.trim().to_owned(), "Claude")
+    let text = non_empty(text.trim().to_owned(), "Claude")?;
+    Ok(mark_if_cut_off(text, reply["stop_reason"] == "max_tokens"))
+}
+
+/// Appended to a summary the model did not finish (Claude `stop_reason: max_tokens`, Ollama
+/// `done_reason: length`), so a half-written Akcije list is not mistaken for the whole one.
+pub const CUT_OFF_NOTE: &str = "(Sažetak je skraćen.)";
+
+fn mark_if_cut_off(text: String, cut_off: bool) -> String {
+    if cut_off {
+        format!("{text}\n\n{CUT_OFF_NOTE}")
+    } else {
+        text
+    }
 }
 
 /// Ollama with the meeting prompt (the tests' entry point).
@@ -261,8 +286,8 @@ async fn ollama_reply(
     });
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let reply = post_json(&client(OLLAMA_TIMEOUT)?, "Ollama", &url, &[], &body).await?;
-    let text = strip_think(reply["message"]["content"].as_str().unwrap_or_default());
-    non_empty(text, "Ollama")
+    let text = non_empty(strip_think(reply["message"]["content"].as_str().unwrap_or_default()), "Ollama")?;
+    Ok(mark_if_cut_off(text, reply["done_reason"] == "length"))
 }
 
 /// Summarizes with the engine in `settings`. Claude needs a key from `key_lookup`.
@@ -386,14 +411,15 @@ pub enum Shape {
 /// verbatim). One mic means no speaker separation, so the model is told not to guess.
 pub const IN_PERSON_PARAGRAPH: &str = "Ovo je razgovor uživo sa jednog mikrofona; govornici nisu razdvojeni, a oznaka Govornik znači bilo koga u prostoriji. Ne pretpostavljaj ko je ko. U akcijama piši \"Ja:\" samo ako iz teksta jasno proizlazi da sam to ja, a inače \"Oni:\" ili ime osobe ako je izgovoreno.";
 
-/// The meeting's user message (without notepad lines), then the in-person paragraph.
+/// The meeting's base message (no notepad lines, and no `Ja:`/`Oni:`-only owner hint: the
+/// paragraph below has its own owner rule, which allows a spoken name), then the paragraph.
 pub fn build_in_person_message(
     title: &str,
     transcript: &str,
     vocabulary: &[String],
     today: NaiveDate,
 ) -> String {
-    let mut msg = build_user_message(title, transcript, vocabulary, today, &[]);
+    let mut msg = base_message(title, transcript, vocabulary, today);
     msg.push_str("\n\n");
     msg.push_str(IN_PERSON_PARAGRAPH);
     msg
@@ -636,7 +662,7 @@ mod tests {
         let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
         assert_eq!(
             msg,
-            "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga."
+            "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga. Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."
         );
         assert!(msg.starts_with("Naslov: Rivian\n\nTranskript:\n"));
         assert!(!msg.contains("Ispravni nazivi"));
@@ -669,13 +695,75 @@ mod tests {
         let block = &msg[plain.len()..];
         assert_eq!(
             block,
-            "\n\nMoje beleške tokom sastanka (vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.\n\
-[03:12] probni zadatak pa tim\n\
-[07:40] {decision} sistemski dizajn!!\n\
-[16:48] {moment}\n\
-[1:02:05] {question} hibrid ili kancelarija?\n\n\
-{action} linije idu u Akcije kao \"- [ ] Ja: ...\" ili \"- [ ] Oni: ...\" sa (rok: YYYY-MM-DD) ako je rok pomenut; {decision} u Odluke; {question} koje nije dobilo odgovor ide u Otvorena pitanja i u Follow-up mejl; {moment} zameni tačnim citatom iz transkripta u to vreme (u Sažetak, kao stavka koja počinje sa > ); na kraju svake stavke koja potiče iz moje linije dodaj komentar <!--L:n--> gde je n redni broj moje linije počevši od 1; ostalo što nisam zabeležio napiši bez komentara."
+            "\n\nMoje beleške tokom sastanka (broj, vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.\n\
+L1: [03:12] probni zadatak pa tim\n\
+L2: [07:40] {decision} sistemski dizajn!!\n\
+L3: [16:48] {moment}\n\
+L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
+{action} linije idu u Akcije kao \"- [ ] Ja: ...\" ili \"- [ ] Oni: ...\" sa (rok: YYYY-MM-DD) ako je rok pomenut; {decision} u Odluke; {question} koje nije dobilo odgovor ide u Otvorena pitanja i u Follow-up mejl; {moment} zameni tačnim citatom iz transkripta u to vreme (u Sažetak, kao stavka koja počinje sa > ); na kraju svake stavke koja potiče iz moje linije dodaj komentar <!--L:n--> gde je n broj ispred te linije (L1 je 1, L2 je 2); ostalo što nisam zabeležio napiši bez komentara."
         );
+    }
+
+    #[test]
+    fn notepad_lines_are_numbered_so_the_model_copies_the_ordinal() {
+        // C1: the ordinal of a marker is the number printed in front of the line, in order.
+        let msg = build_user_message("T", "x", &[], day(), &pad());
+        for (i, shown) in ["[03:12] ", "[07:40] ", "[16:48] ", "[1:02:05] "].iter().enumerate() {
+            assert!(msg.contains(&format!("\nL{}: {shown}", i + 1)), "line {} is not numbered: {msg}", i + 1);
+        }
+        assert!(!msg.contains("\nL5: "));
+        // Without lines there is no numbering block at all.
+        assert!(!build_user_message("T", "x", &[], day(), &[]).contains("\nL1: "));
+    }
+
+    #[test]
+    fn every_meeting_message_says_owners_are_ja_or_oni_never_a_name() {
+        // C2: the hint used to ride along with the notepad block only.
+        for pad in [&[][..], &pad()[..]] {
+            let msg = build_user_message("T", "x", &[], day(), pad);
+            assert!(msg.contains(OWNER_HINT), "no owner hint (notepad lines: {})", pad.len());
+            assert!(OWNER_HINT.contains("\"Ja:\"") && OWNER_HINT.contains("\"Oni:\"") && OWNER_HINT.contains("nikad imenom"));
+        }
+        // The in-person message has its own owner rule (a spoken name is allowed), so it must not
+        // get a contradicting one; the system prompt stays out of it.
+        assert!(!build_in_person_message("T", "x", &[], day()).contains(OWNER_HINT));
+        assert!(!SYSTEM_PROMPT.contains("nikad imenom"));
+    }
+
+    /// SHA-256 of `SYSTEM_PROMPT`, pinned 2026-11-19. `git log -L` shows the text unchanged since
+    /// the commit that added it (c138694); it was copied from meet.py then, which this test does
+    /// not read (meet.py is reference-only and may go). A reworded prompt fails this test:
+    /// decision 2 of `_rules.md` says it stays verbatim. If the change is on purpose, the user
+    /// approves it and this value is updated in the same commit.
+    const SYSTEM_PROMPT_SHA256: &str = "d7bf167098b5e035f57e57bd8e9f6fa157a07fc824af5d21288101fdc69da09f";
+
+    #[test]
+    fn the_system_prompt_is_hash_pinned() {
+        use sha2::{Digest, Sha256};
+        let actual: String = Sha256::digest(SYSTEM_PROMPT.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(actual, SYSTEM_PROMPT_SHA256, "SYSTEM_PROMPT changed: it must stay verbatim from meet.py");
+    }
+
+    #[test]
+    fn a_max_tokens_reply_is_marked_as_cut_off() {
+        // A7: Claude says `stop_reason: max_tokens` when the 4000-token cap ends the summary.
+        let cut = r###"{"stop_reason":"max_tokens","content":[{"type":"text","text":"## Akcije\n- [ ] Ja: pos"}]}"###;
+        let (url, _rx) = fake_server(200, cut);
+        let out = block_on(summarize_claude(&url, "k", "m", "x")).unwrap();
+        assert_eq!(out, "## Akcije\n- [ ] Ja: pos\n\n(Sažetak je skraćen.)");
+
+        let done = r###"{"stop_reason":"end_turn","content":[{"type":"text","text":"## Akcije\nNema."}]}"###;
+        let (url, _rx) = fake_server(200, done);
+        assert_eq!(block_on(summarize_claude(&url, "k", "m", "x")).unwrap(), "## Akcije\nNema.");
+
+        // Ollama reports the same as `done_reason: length`.
+        let cut = "{\"done_reason\":\"length\",\"message\":{\"content\":\"## Akcije\\n- [ ] Ja: pos\"}}";
+        let (url, _rx) = fake_server(200, cut);
+        let out = block_on(summarize_ollama(&url, "m", "x")).unwrap();
+        assert!(out.ends_with("\n\n(Sažetak je skraćen.)"), "{out}");
+        let stop = "{\"done_reason\":\"stop\",\"message\":{\"content\":\"## Akcije\\nNema.\"}}";
+        let (url, _rx) = fake_server(200, stop);
+        assert_eq!(block_on(summarize_ollama(&url, "m", "x")).unwrap(), "## Akcije\nNema.");
     }
 
     #[test]
@@ -878,9 +966,14 @@ mod tests {
     }
 
     #[test]
-    fn the_in_person_message_is_the_meeting_message_unchanged_plus_the_paragraph() {
+    fn the_in_person_message_is_the_meeting_base_message_plus_the_paragraph() {
         let vocab = vec!["Muninn".to_owned()];
-        let base = build_user_message("Kafa", "[00:00] Govornik: Cao", &vocab, day(), &[]);
+        let base = base_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
+        assert_eq!(
+            format!("{base}{OWNER_HINT}"),
+            build_user_message("Kafa", "[00:00] Govornik: Cao", &vocab, day(), &[]),
+            "the meeting message is the base plus the owner hint"
+        );
         let msg = build_in_person_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
         assert_eq!(msg, format!("{base}\n\n{IN_PERSON_PARAGRAPH}"));
         assert!(msg.starts_with(&base));
@@ -936,7 +1029,7 @@ mod tests {
         block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
 
         let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
-        assert!(sent.contains("\n[03:12] {action} probni zadatak\n[06:40] {moment}\n\n{action} linije"), "{sent}");
+        assert!(sent.contains("\nL1: [03:12] {action} probni zadatak\nL2: [06:40] {moment}\n\n{action} linije"), "{sent}");
         let note = notes::read_note(&path).unwrap();
         assert_eq!(note.summary_md, "## Sažetak\nDobro.");
         assert_eq!(note.my_notes.len(), 2, "the raw section is not touched by a rerun");

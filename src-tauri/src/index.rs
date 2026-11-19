@@ -134,6 +134,26 @@ fn id_of(note: &Note, path: &Path) -> String {
     if slug.is_empty() { "note".to_owned() } else { slug }
 }
 
+/// The summary as the search should see it: without the trailing `<!--L:n-->` notepad links, which
+/// are not words the user wrote or the model said (a search for `L:2` or `--` would hit them, and
+/// the snippet would show them).
+fn without_line_markers(summary: &str) -> String {
+    summary
+        .lines()
+        .map(|line| {
+            let mut line = line;
+            loop {
+                let stripped = actions::strip_line_comment(line);
+                if stripped.len() == line.len() {
+                    break line;
+                }
+                line = stripped;
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Replaces everything stored about one note file.
 fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(), AppError> {
     let text = std::fs::read_to_string(path)
@@ -174,7 +194,7 @@ fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(
         .join("\n");
     conn.execute(
         "INSERT INTO fts(rowid, title, summary, my_notes, transcript, path) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![row_id, title, note.summary_md, my_notes, note.transcript, path_s],
+        params![row_id, title, without_line_markers(&note.summary_md), my_notes, note.transcript, path_s],
     )
     .map_err(db_err)?;
 
@@ -530,5 +550,31 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
             .unwrap();
         drop(conn);
         assert_eq!(count(&open(&db).unwrap(), "notes"), 1);
+    }
+
+    #[test]
+    fn notepad_link_markers_are_not_indexed() {
+        // C9: the summary the model wrote carries `<!--L:n-->`; the search must not.
+        let dir = temp_dir("markers");
+        write(
+            &dir,
+            "m.md",
+            &note_text(
+                "2026-11-18T09:00:00+01:00",
+                "M",
+                "meeting",
+                "## Odluke\n- Idemo sa Zebrom <!--L:2-->\n- Dve veze <!--L:1--> <!--L:3-->\n\n## Akcije\n- [ ] Ja: poslati <!--L:4-->\n",
+                "[00:01] Ja: x",
+            ),
+        );
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        let summary: String = conn.query_row("SELECT summary FROM fts", [], |r| r.get(0)).unwrap();
+        assert!(!summary.contains("<!--"), "{summary}");
+        assert!(!summary.contains("L:"), "{summary}");
+        assert!(summary.contains("- Idemo sa Zebrom\n- Dve veze\n"), "{summary}");
+        assert!(summary.contains("- [ ] Ja: poslati"), "{summary}");
+        // The words are still found.
+        assert_eq!(crate::queries::search_in(&conn, "zebrom", 10).unwrap().len(), 1);
     }
 }
