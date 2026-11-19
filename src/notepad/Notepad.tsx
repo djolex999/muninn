@@ -65,8 +65,11 @@ export function Notepad() {
     if (rec === null) return;
     if (rec.active) {
       wasActive.current = true;
+      // A recording wins: a note that was open (or asked for) must not hide the live pad.
+      setNotePath(null);
     } else if (wasActive.current) {
       wasActive.current = false;
+      setNotePath(null);
       setUpdate(null);
       setWatching(true);
     }
@@ -86,8 +89,8 @@ export function Notepad() {
     }
   });
 
-  if (notePath !== null) return <NoteDoc key={notePath} path={notePath} />;
   if (rec?.active) return <LivePad title={rec.title} />;
+  if (notePath !== null) return <NoteDoc key={notePath} path={notePath} />;
   if (watching) {
     return (
       <div className="np np--center">

@@ -191,7 +191,7 @@ export function Processing({
         </li>
         <li className="step">
           <Icon state={stepState(2, current)} />
-          <span className={labelClass(stepState(2, current))}>Summary (stub until M3)</span>
+          <span className={labelClass(stepState(2, current))}>Summary</span>
         </li>
         <li className="step">
           <Icon state={stepState(3, current)} />

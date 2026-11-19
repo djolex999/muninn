@@ -14,7 +14,8 @@ type InPerson = {
   /** The sentence to say; it comes from Rust, the UI holds no copy. */
   sentence: string;
   mailAfter: boolean;
-  setMailAfter: (on: boolean) => void;
+  /** Resolves to an error text when the switch could not be set (and was put back), else null. */
+  setMailAfter: (on: boolean) => Promise<string | null>;
   checkNow: () => Promise<string | null>;
 };
 
@@ -53,9 +54,16 @@ export function useInPerson(): InPerson {
     };
   }, []);
 
-  const setMailAfter = useCallback((on: boolean) => {
+  // Rolls the switch back when Rust refused, and returns the reason for the screen to show.
+  const setMailAfter = useCallback(async (on: boolean) => {
     setMail(on);
-    void commands.setMailAfter(on).catch(() => setMail(!on));
+    try {
+      await commands.setMailAfter(on);
+      return null;
+    } catch (e) {
+      setMail(!on);
+      return describeError(e);
+    }
   }, []);
 
   const checkNow = useCallback(async () => {
@@ -167,9 +175,14 @@ type ScreenProps = {
 /** In-person mode: the mic only, consent first. Whisper runs after Stop (and once for consent). */
 export function InPersonScreen({ levels, micDevice, clock, stopping, inPerson, onStop, onDiscard }: ScreenProps) {
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [mailError, setMailError] = useState<string | null>(null);
   const onCheckNow = () => {
     setCheckError(null);
     void inPerson.checkNow().then(setCheckError);
+  };
+  const onMailToggle = (on: boolean) => {
+    setMailError(null);
+    void inPerson.setMailAfter(on).then(setMailError);
   };
   return (
     <>
@@ -195,9 +208,10 @@ export function InPersonScreen({ levels, micDevice, clock, stopping, inPerson, o
             role="switch"
             aria-label="Send summary to attendees after"
             checked={inPerson.mailAfter}
-            onChange={(e) => inPerson.setMailAfter(e.target.checked)}
+            onChange={(e) => onMailToggle(e.target.checked)}
           />
         </label>
+        {mailError && <p className="popover__error">{mailError}</p>}
         <button className="btn btn--stop" onClick={onStop} disabled={stopping}>
           <span className="btn__square" aria-hidden="true" />
           {stopping ? "Saving…" : "Stop and make notes"}

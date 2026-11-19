@@ -281,7 +281,13 @@ impl TrackRig {
         let rate = input::mic_rate(&device)?;
         let writer = writer::spawn(&path, rate, clock.clone())?;
         let shared = Arc::new(TrackShared::default());
-        let stream = input::open_mic(&device, writer.sender(), clock.clone(), shared.clone())?;
+        let stream = match input::open_mic(&device, writer.sender(), clock.clone(), shared.clone()) {
+            Ok(stream) => stream,
+            Err(e) => {
+                discard_stub(writer, &path);
+                return Err(e);
+            }
+        };
         let rig = Self {
             capture: Capture::Mic(stream),
             shared,
@@ -299,7 +305,10 @@ impl TrackRig {
         let rate = tap.rate()?;
         let writer = writer::spawn(&path, rate, clock.clone())?;
         let shared = Arc::new(TrackShared::default());
-        tap.start(writer.sender(), clock.clone(), shared.clone())?;
+        if let Err(e) = tap.start(writer.sender(), clock.clone(), shared.clone()) {
+            discard_stub(writer, &path);
+            return Err(e);
+        }
         Ok(Self {
             capture: Capture::System(tap),
             shared,
@@ -343,9 +352,7 @@ impl Rig {
         let dir = raw_dir()?;
         std::fs::create_dir_all(&dir).map_err(AppError::io)?;
         let started = Utc::now().with_timezone(&Belgrade);
-        let stamp = unique_stamp(started, |s| {
-            dir.join(format!("{s}_me.wav")).exists() || dir.join(format!("{s}_them.wav")).exists()
-        });
+        let stamp = unique_stamp(started, |s| stamp_taken(&dir, s));
         let clock = Arc::new(SessionClock::new());
         let (me, mic_warning) = TrackRig::open_mic(dir.join(format!("{stamp}_me.wav")), &clock, mic)?;
         let them_path = dir.join(format!("{stamp}_them.wav"));
@@ -355,8 +362,7 @@ impl Rig {
                 Err(e) => {
                     // Don't leave a half-started session's file behind.
                     drop(me.capture);
-                    let _ = me.writer.finish(0);
-                    let _ = std::fs::remove_file(&me.path);
+                    discard_stub(me.writer, &me.path);
                     return Err(e);
                 }
             }
@@ -426,6 +432,17 @@ impl Rig {
             "mic '{}': {} ch, per-channel peaks {:?}",
             self.me.device_name, self.me.channels, mic_channel_peaks
         );
+        let duration_ms = u32::try_from(end_rel_ns / 1_000_000).unwrap_or(u32::MAX);
+        let mic_issue = if mode == StopMode::Keep {
+            mic_problem(
+                self.me.shared.fatal_errors.load(Ordering::Relaxed),
+                f32::from_bits(self.me.shared.mono_peak.load(Ordering::Relaxed)),
+                &mic_channel_peaks,
+                duration_ms,
+            )
+        } else {
+            None
+        };
         let mic_device = self.me.device_name.clone();
         let mic_channels = self.me.channels;
         let (me_path, them_path) = (self.me.path, self.them_path);
@@ -437,13 +454,17 @@ impl Rig {
             let _ = std::fs::remove_file(&them_path);
         }
         let (me, them, problem) = combine_tracks(me, them, &me_path, &them_path)?;
+        let problem = match (problem, mic_issue) {
+            (Some(a), Some(b)) => Some(format!("{a} {b}")),
+            (a, b) => a.or(b),
+        };
         Ok(RecordingResult {
             kind,
             title,
             started_at: self.started.to_rfc3339(),
             me_path: path_string(&me_path),
             them_path: path_string(&them_path),
-            duration_ms: u32::try_from(end_rel_ns / 1_000_000).unwrap_or(u32::MAX),
+            duration_ms,
             xruns,
             me_gaps: me.gaps,
             them_gaps: them.gaps,
@@ -455,6 +476,58 @@ impl Rig {
             problem,
         })
     }
+}
+
+/// A mono peak below this (about -30 dBFS) over a recording of normal length means the
+/// microphone track holds almost nothing: speech into a working mic peaks far above it. The M1
+/// call that exposed a quiet "Ja" track peaked at 0.024.
+const QUIET_MIC_PEAK: f32 = 0.03;
+/// Shorter recordings are not judged: a quick Start/Stop proves nothing.
+const QUIET_MIC_MIN_MS: u32 = 10_000;
+
+/// A line for the user when the microphone track cannot be trusted: stream errors that are not
+/// xruns (the device may have stopped delivering), or a track that stayed near silent. `None`
+/// when it looks fine. This only detects; it does not change how the track is mixed.
+pub(crate) fn mic_problem(
+    fatal_errors: u32,
+    mono_peak: f32,
+    channel_peaks: &[f32],
+    duration_ms: u32,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if fatal_errors > 0 {
+        parts.push(format!(
+            "The microphone reported {fatal_errors} stream error(s); parts of your track may be silence."
+        ));
+    }
+    if duration_ms >= QUIET_MIC_MIN_MS && mono_peak < QUIET_MIC_PEAK {
+        let loudest_channel = channel_peaks.iter().copied().fold(0.0_f32, f32::max);
+        let mut text = format!(
+            "Your microphone track is almost silent (peak {:.1}% of full scale).",
+            mono_peak * 100.0
+        );
+        // One channel is audible but the mix is not: the channels may be cancelling (A1).
+        if loudest_channel >= QUIET_MIC_PEAK && loudest_channel >= mono_peak * 4.0 {
+            text.push_str(" One channel is much louder than the mix, so the channels may be cancelling.");
+        }
+        text.push_str(" If you spoke, check the microphone before the next call.");
+        parts.push(text);
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" ")) }
+}
+
+/// Closes a writer whose track never started and removes its 44-byte stub file.
+fn discard_stub(writer: WriterHandle, path: &Path) {
+    let _ = writer.finish(0);
+    let _ = std::fs::remove_file(path);
+}
+
+/// A stamp is taken when any file of that recording exists: either WAV, or the notepad sidecar
+/// (a sidecar left behind by a crash would otherwise be reused by the next recording and show
+/// its lines in the wrong note).
+fn stamp_taken(dir: &Path, stamp: &str) -> bool {
+    let me = dir.join(format!("{stamp}_me.wav"));
+    me.exists() || dir.join(format!("{stamp}_them.wav")).exists() || notepad::sidecar_path(&me).exists()
 }
 
 /// Both writers' outcomes in one. A failed track never hides the other: with one healthy track
@@ -591,6 +664,55 @@ mod tests {
         assert_eq!((m.out_frames, t.out_frames, problem), (5, 6, None));
         let (_, t, problem) = combine_tracks(report(5), None, me, them).unwrap();
         assert_eq!((t.out_frames, problem), (0, None));
+    }
+
+    // A1 (detection) and A8: a near-silent or erroring mic used to leave no trace at all.
+    #[test]
+    fn a_near_silent_or_erroring_mic_is_reported() {
+        let long = 60_000;
+        // Healthy: speech-level peak, no errors.
+        assert_eq!(mic_problem(0, 0.4, &[0.5, 0.4, 0.4], long), None);
+        // The M1 recording: peak 794 of 32768, one channel loud, the mix quiet.
+        let quiet = mic_problem(0, 0.024, &[0.3, 0.02, 0.02], long).unwrap();
+        assert!(quiet.contains("almost silent") && quiet.contains("2.4%"), "{quiet}");
+        assert!(quiet.contains("cancelling"), "{quiet}");
+        // Silent on every channel: no cancelling hint.
+        let dead = mic_problem(0, 0.0, &[0.0, 0.0], long).unwrap();
+        assert!(dead.contains("almost silent") && !dead.contains("cancelling"), "{dead}");
+        // A short recording is not judged.
+        assert_eq!(mic_problem(0, 0.0, &[0.0], 3_000), None);
+        // Fatal stream errors are counted and named, even on a short recording.
+        let broken = mic_problem(2, 0.4, &[0.4], 3_000).unwrap();
+        assert!(broken.contains("2 stream error"), "{broken}");
+        // Both at once give both sentences.
+        let both = mic_problem(1, 0.0, &[0.0], long).unwrap();
+        assert!(both.contains("stream error") && both.contains("almost silent"), "{both}");
+    }
+
+    // A9: a failed second track used to leave the first track's 44-byte file behind.
+    #[test]
+    fn a_discarded_stub_leaves_no_file_behind() {
+        let dir = std::env::temp_dir().join(format!("muninn-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("2026-11-19_0905_me.wav");
+        let writer = writer::spawn(&path, 48_000, Arc::new(SessionClock::new())).unwrap();
+        assert!(path.exists(), "the writer creates the file up front");
+        discard_stub(writer, &path);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // C7: only the two WAV names were checked before.
+    #[test]
+    fn a_leftover_sidecar_makes_the_stamp_taken() {
+        let dir = std::env::temp_dir().join(format!("muninn-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!stamp_taken(&dir, "2026-11-19_0905"));
+        std::fs::write(dir.join("2026-11-19_0905_notes.json"), "[]").unwrap();
+        assert!(stamp_taken(&dir, "2026-11-19_0905"), "the sidecar alone claims the stamp");
+        assert!(!stamp_taken(&dir, "2026-11-19_0906"));
+        assert_eq!(unique_stamp(at(9, 5, 42), |s| stamp_taken(&dir, s)), "2026-11-19_090542");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

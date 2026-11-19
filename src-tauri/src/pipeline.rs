@@ -329,10 +329,8 @@ fn run_meeting(
 
     // The lines typed during the recording. An unreadable sidecar must not cost the note: it
     // stays on disk for a later look, and the note is written without them.
-    let my_lines = notepad::load(&notepad::sidecar_path(&job.me_path)).unwrap_or_else(|e| {
-        eprintln!("notepad lines not used: {e}");
-        Vec::new()
-    });
+    // (`process` tells the user through `notepad_notice` when the Done notification goes out.)
+    let my_lines = notepad::load(&notepad::sidecar_path(&job.me_path)).unwrap_or_default();
     let my_notes = ParsedNoteLine::from_lines(&my_lines);
 
     emit(Stage::Summarizing);
@@ -390,6 +388,9 @@ struct Shared {
     /// in-person recording with its consent time, and so on. In memory: the UI only offers
     /// Reprocess for a job of this session.
     kinds: Mutex<HashMap<PathBuf, JobKind>>,
+    /// One line per job id that the "Note ready" notification must carry (a quiet partial
+    /// failure, such as unreadable notepad lines). Taken when the job's `Done` is published.
+    notices: Mutex<HashMap<u32, String>>,
 }
 
 impl Shared {
@@ -399,8 +400,24 @@ impl Shared {
             next_id: AtomicU32::new(1),
             last: Mutex::new(None),
             kinds: Mutex::new(HashMap::new()),
+            notices: Mutex::new(HashMap::new()),
         }
     }
+}
+
+/// Set when a meeting's notepad lines could not be read, so the note went out without them.
+/// A missing sidecar is "nothing typed" and gives no notice.
+fn notepad_notice(job: &Job) -> Option<String> {
+    if !matches!(job.kind, JobKind::Meeting) {
+        return None;
+    }
+    let sidecar = notepad::sidecar_path(&job.me_path);
+    notepad::load(&sidecar).err().map(|e| {
+        format!(
+            "Your notepad lines could not be read, so the note was made without them ({e}). They are still at {}.",
+            sidecar.display()
+        )
+    })
 }
 
 /// Handle to the worker thread, kept in app state.
@@ -518,15 +535,20 @@ fn publish(app: &AppHandle, shared: &Shared, job: &Job, stage: Stage) {
     }
     // A UI that missed an event resyncs from `last`: ignore emit failures.
     let _ = update.emit(app);
-    if let Some(body) = notification_body(&update.title, &update.stage) {
+    let notice = shared.notices.lock().ok().and_then(|mut n| n.remove(&job.id));
+    if let Some(body) = notification_body(&update.title, &update.stage, notice.as_deref()) {
         notify(app, &body);
     }
 }
 
-/// The notification text for the stages that end a job with a note or an error.
-fn notification_body(title: &str, stage: &Stage) -> Option<String> {
+/// The notification text for the stages that end a job with a note or an error. A `notice` is
+/// one extra line on "Note ready" (something that went wrong quietly on the way).
+fn notification_body(title: &str, stage: &Stage, notice: Option<&str>) -> Option<String> {
     match stage {
-        Stage::Done { .. } => Some(format!("Note ready: {title}")),
+        Stage::Done { .. } => Some(match notice {
+            Some(line) => format!("Note ready: {title}\n{line}"),
+            None => format!("Note ready: {title}"),
+        }),
         Stage::Failed { message } => Some(format!("Could not make the note: {message}")),
         _ => None,
     }
@@ -614,6 +636,11 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
     match run_job(job, &settings, &mut transcriber, &summarizer, &shaper, &mut emit) {
         Ok(path) => {
+            if let Some(notice) = notepad_notice(job) {
+                if let Ok(mut notices) = shared.notices.lock() {
+                    notices.insert(job.id, notice);
+                }
+            }
             emit(Stage::Done {
                 note_path: path.to_string_lossy().into_owned(),
             });
@@ -982,15 +1009,45 @@ mod tests {
     #[test]
     fn only_done_and_failed_notify() {
         let done = Stage::Done { note_path: "/x.md".to_owned() };
-        assert_eq!(notification_body("Rivian prep", &done).as_deref(), Some("Note ready: Rivian prep"));
+        assert_eq!(notification_body("Rivian prep", &done, None).as_deref(), Some("Note ready: Rivian prep"));
         let failed = Stage::Failed { message: "no speech".to_owned() };
         assert_eq!(
-            notification_body("Rivian prep", &failed).as_deref(),
+            notification_body("Rivian prep", &failed, None).as_deref(),
             Some("Could not make the note: no speech")
         );
         for s in [Stage::AudioSaved, Stage::Summarizing, Stage::WritingNote, Stage::Cancelled, Stage::ModelMissing] {
-            assert_eq!(notification_body("t", &s), None);
+            assert_eq!(notification_body("t", &s, Some("x")), None);
         }
+    }
+
+    // The unreadable-sidecar case used to reach `eprintln!` only.
+    #[test]
+    fn the_done_notification_carries_the_unreadable_notepad_line() {
+        let dir = temp_dir("padnotice");
+        let job = job(&dir, false);
+        assert_eq!(notepad_notice(&job), None, "no sidecar means nothing was typed");
+
+        let sidecar = notepad::sidecar_path(&job.me_path);
+        std::fs::write(&sidecar, "{ not json").unwrap();
+        let notice = notepad_notice(&job).expect("a corrupt sidecar must be reported");
+        assert!(notice.contains("notepad lines could not be read"), "{notice}");
+        assert!(notice.contains(&*sidecar.to_string_lossy()), "says where the lines are: {notice}");
+
+        let done = Stage::Done { note_path: "/x.md".to_owned() };
+        let body = notification_body("Rivian prep", &done, Some(&notice)).unwrap();
+        assert!(body.starts_with("Note ready: Rivian prep\n") && body.contains("could not be read"), "{body}");
+
+        // The note is still made, and the sidecar stays on disk.
+        let mut stages = Vec::new();
+        let path = run_job(&job, &settings(&dir), &mut |_, _, _| Ok(vec![seg(0.0, Speaker::Me, "Zdravo")]),
+            &|_, _, _| Ok(ok_summary()), &mut |s| stages.push(s)).unwrap();
+        assert!(path.exists());
+        assert!(sidecar.exists());
+
+        // Other kinds never read the sidecar, so they never report it.
+        let idea = Job { kind: JobKind::Idea, ..job.clone() };
+        assert_eq!(notepad_notice(&idea), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

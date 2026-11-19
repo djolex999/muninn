@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use rusqlite::{params, Connection};
@@ -92,7 +93,14 @@ pub fn open_in_memory() -> Result<Connection, AppError> {
 
 /// Opens (creating it if needed) the index file. A different `user_version` or an unreadable file
 /// is deleted and created again, since nothing in it is the only copy of anything.
+///
+/// One `open` at a time per process: two first opens could otherwise race, one seeing the other's
+/// half-created file as "not current" and deleting it under that connection. The same file also
+/// holds the Vir retry queue (`vir_store`).
 pub fn open(db_path: &Path) -> Result<Connection, AppError> {
+    static OPEN_LOCK: Mutex<()> = Mutex::new(());
+    // The guard protects no data, so a poisoned lock (a panic in another `open`) is safe to reuse.
+    let _guard = OPEN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(AppError::io)?;
     }
@@ -230,7 +238,8 @@ fn delete_file(conn: &Connection, path: &str) -> Result<(), AppError> {
 /// Brings the index in line with the `*.md` files in `folder` and its `Ideas/` and `Moments/`
 /// subfolders (`notes::note_files`): new and changed files
 /// (by modification time and size) are read again, rows of deleted files are removed. Unreadable
-/// or malformed files are skipped and counted. A missing folder empties the index.
+/// or malformed files are skipped and counted. A folder that cannot be read (missing, unmounted)
+/// is an error and leaves the index as it was: it must not look like a vault with no notes.
 pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError> {
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
     let mut known: HashMap<String, (i64, i64)> = HashMap::new();
@@ -245,10 +254,12 @@ pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError
         }
     }
 
+    // Before anything is touched: an unreadable folder is an error and the rows stay.
+    let files = notes::try_note_files(&folder)?;
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     let mut skipped = 0u32;
     let mut seen: Vec<String> = Vec::new();
-    for path in notes::note_files(&folder) {
+    for path in files {
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if !meta.is_file() {
             continue;
@@ -517,13 +528,41 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         assert_eq!(count(&conn, "fts"), 1);
     }
 
+    // B10: without the lock, a second first-open sees the first one's half-made file as "not
+    // current", deletes it and creates it again under the first connection's feet.
     #[test]
-    fn a_missing_folder_empties_the_index() {
+    fn concurrent_first_opens_all_succeed_and_keep_one_database() {
+        for round in 0..5 {
+            let dir = temp_dir(&format!("race{round}"));
+            let db = dir.join("index.sqlite");
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let db = db.clone();
+                    std::thread::spawn(move || open(&db).map(|c| c.query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0))))
+                })
+                .collect();
+            for h in handles {
+                let counted = h.join().expect("no panic").expect("every open succeeds");
+                assert_eq!(counted.expect("the tables exist"), 0);
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_unreadable_folder_is_an_error_and_keeps_the_rows() {
         let dir = temp_dir("gone");
         sample(&dir);
         let conn = open_in_memory().unwrap();
         reindex(&conn, &dir).unwrap();
-        let r = reindex(&conn, &dir.join("nope")).unwrap();
+        let before = count(&conn, "notes");
+        assert!(before > 0);
+        assert!(reindex(&conn, &dir.join("nope")).is_err());
+        assert_eq!(count(&conn, "notes"), before, "an unmounted folder must not empty the index");
+        assert!(count(&conn, "actions") > 0);
+        // An empty but readable folder does empty it: those notes really are gone.
+        let empty = temp_dir("empty");
+        let r = reindex(&conn, &empty).unwrap();
         assert_eq!(r, IndexReport { notes: 0, skipped: 0 });
         assert_eq!(count(&conn, "notes"), 0);
     }

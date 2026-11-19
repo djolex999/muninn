@@ -45,6 +45,20 @@ function Row(props: { label: string; hint?: ReactNode; error?: string | undefine
   );
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** A warning (not an error) when Ollama is not on this Mac: transcripts would leave it. */
+function ollamaRemoteWarning(url: string): string | undefined {
+  try {
+    const { hostname } = new URL(url);
+    return LOOPBACK_HOSTS.has(hostname)
+      ? undefined
+      : `${hostname} is not this Mac: your transcripts will be sent there.`;
+  } catch {
+    return undefined; // the backend rejects a URL that does not parse and the error shows below
+  }
+}
+
 function Segmented<T extends string>(props: {
   label: string;
   value: T;
@@ -696,7 +710,11 @@ export function Settings() {
                 onCommit={(ollama_model) => commit("ollama_model", { ollama_model })}
               />
             </Row>
-            <Row label="Ollama URL" error={errors["ollama_url"]}>
+            <Row
+              label="Ollama URL"
+              hint={ollamaRemoteWarning(s.ollama_url)}
+              error={errors["ollama_url"]}
+            >
               <DebouncedText
                 value={s.ollama_url}
                 label="Ollama URL"

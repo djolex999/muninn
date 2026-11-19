@@ -118,9 +118,33 @@ fn expand_home(folder: &str) -> Result<PathBuf, AppError> {
     }
 }
 
+/// `expand_home`, and the result must be absolute: a bundled app runs with `/` as its working
+/// directory, so a relative folder would put the notes somewhere nobody looks.
+fn absolute_folder(folder: &str) -> Result<PathBuf, AppError> {
+    let path = expand_home(folder)?;
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(settings_err(
+            "the notes folder must be an absolute path (start with / or ~/)",
+        ))
+    }
+}
+
+/// The Ollama base URL must be `http(s)://host[:port]`. A host that is not this Mac is allowed
+/// (the user may run Ollama on another machine of their own); Settings warns about it.
+fn check_ollama_url(url: &str) -> Result<(), AppError> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| settings_err(&format!("the Ollama URL is not a valid URL ({e})")))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(settings_err("the Ollama URL must look like http://localhost:11434"));
+    }
+    Ok(())
+}
+
 impl Settings {
     pub fn notes_dir(&self) -> Result<PathBuf, AppError> {
-        expand_home(&self.notes_folder)
+        absolute_folder(&self.notes_folder)
     }
 
     /// Validates and cleans a settings value coming from the UI. Language and summarizer are
@@ -130,7 +154,9 @@ impl Settings {
         if folder.is_empty() {
             return Err(settings_err("the notes folder must not be empty"));
         }
-        self.notes_folder = expand_home(folder)?.to_string_lossy().into_owned();
+        self.notes_folder = absolute_folder(folder)?.to_string_lossy().into_owned();
+        self.ollama_url = self.ollama_url.trim().to_owned();
+        check_ollama_url(&self.ollama_url)?;
         self.shortcut = self.shortcut.trim().to_owned();
         if self.shortcut.is_empty() {
             return Err(settings_err("the shortcut must not be empty"));
@@ -404,6 +430,29 @@ mod tests {
             // normalize stores the expanded path.
             let n = Settings::default().normalize().unwrap();
             assert_eq!(PathBuf::from(&n.notes_folder), PathBuf::from(home).join("Obsidian/Meetings"));
+        }
+    }
+
+    // A10: before the fix a relative folder passed through untouched.
+    #[test]
+    fn a_relative_notes_folder_is_rejected() {
+        for bad in ["notes", "./notes", "Meetings/2026"] {
+            let s = Settings { notes_folder: bad.to_owned(), ..Settings::default() };
+            assert!(s.notes_dir().is_err(), "{bad}");
+            assert!(matches!(s.normalize(), Err(AppError::Settings { .. })), "{bad}");
+        }
+    }
+
+    // A11+B6: before the fix `normalize` never looked at the URL.
+    #[test]
+    fn the_ollama_url_must_be_an_http_url_with_a_host() {
+        let with = |url: &str| Settings { ollama_url: url.to_owned(), ..Settings::default() }.normalize();
+        for ok in ["http://localhost:11434", "https://ollama.example.com", "http://192.168.1.20:11434", "  http://localhost:11434  "] {
+            assert!(with(ok).is_ok(), "{ok}");
+        }
+        assert_eq!(with("  http://localhost:11434  ").unwrap().ollama_url, "http://localhost:11434");
+        for bad in ["", "localhost:11434", "ftp://localhost", "file:///etc/passwd", "not a url", "http://"] {
+            assert!(matches!(with(bad), Err(AppError::Settings { .. })), "{bad:?}");
         }
     }
 

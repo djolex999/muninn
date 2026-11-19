@@ -370,18 +370,26 @@ fn take_screenshot(
 pub async fn save_from_shortcut(app: &AppHandle) {
     let task_app = app.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || save(&task_app)).await;
+    notify(app, &shortcut_notice(outcome.map(|saved| saved.map(|m| m.title))));
+}
+
+/// What the shortcut tells the user. A panic in `save` (the join fails) gets a notice too: the
+/// shortcut has no popover, so silence would look like a saved moment.
+fn shortcut_notice<E: std::fmt::Display>(outcome: Result<Result<String, AppError>, E>) -> String {
     match outcome {
-        Ok(Ok(saved)) => notify(app, &format!("Moment saved: {}", saved.title)),
+        Ok(Ok(title)) => format!("Moment saved: {title}"),
         Ok(Err(e)) => {
             eprintln!("save moment: {e}");
             // "Watch mode is off" reads better without the error class in front of it.
-            let text = match e {
+            match e {
                 AppError::Capture { message } => message,
                 other => other.to_string(),
-            };
-            notify(app, &text);
+            }
         }
-        Err(e) => eprintln!("save moment: {e}"),
+        Err(e) => {
+            eprintln!("save moment: {e}");
+            format!("The moment could not be saved: the save stopped unexpectedly ({e}).")
+        }
     }
 }
 
@@ -547,6 +555,19 @@ pub async fn moment_thumbnail(app: AppHandle, path: String) -> Result<String, Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shortcut_always_tells_the_user_what_happened() {
+        let ok: Result<Result<String, AppError>, String> = Ok(Ok("Rivian call".to_owned()));
+        assert_eq!(shortcut_notice(ok), "Moment saved: Rivian call");
+        let off: Result<Result<String, AppError>, String> =
+            Ok(Err(AppError::capture("Watch mode is off")));
+        assert_eq!(shortcut_notice(off), "Watch mode is off");
+        // The panic branch used to print to stderr only and notify nothing.
+        let panicked: Result<Result<String, AppError>, String> = Err("task 7 panicked".to_owned());
+        let text = shortcut_notice(panicked);
+        assert!(text.contains("could not be saved") && text.contains("task 7 panicked"), "{text}");
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

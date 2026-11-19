@@ -1042,10 +1042,23 @@ pub fn rename_speaker(path: &Path, from: &str, to: &str) -> Result<(), AppError>
 /// Every note file under `folder`: `*.md` directly in it, plus `*.md` one level down in `Ideas/`
 /// and `Moments/` only (the user's vault may have other subfolders that are not ours). Hidden
 /// files (temp files start with `.`) are skipped. Sorted, so callers see a stable order.
+///
+/// A folder that cannot be read counts as "nothing found" here: fine for a listing that checks the
+/// folder first. The index must use `try_note_files`, or an unmounted folder looks like a vault
+/// with no notes in it.
 pub fn note_files(folder: &Path) -> Vec<PathBuf> {
-    fn md_files_in(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+    try_note_files(folder).unwrap_or_default()
+}
+
+/// Like `note_files`, but a notes folder that cannot be read (missing, an unmounted volume, no
+/// permission) is an error. `Ideas/` and `Moments/` may simply not exist yet; any other error
+/// reading them is reported too.
+pub fn try_note_files(folder: &Path) -> Result<Vec<PathBuf>, AppError> {
+    fn md_files_in(dir: &Path, optional: bool, out: &mut Vec<PathBuf>) -> Result<(), AppError> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if optional && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(AppError::io(format!("{}: {e}", dir.display()))),
         };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -1055,14 +1068,15 @@ pub fn note_files(folder: &Path) -> Vec<PathBuf> {
                 out.push(path);
             }
         }
+        Ok(())
     }
     let mut out = Vec::new();
-    md_files_in(folder, &mut out);
+    md_files_in(folder, false, &mut out)?;
     for sub in [IDEAS_DIR, MOMENTS_DIR] {
-        md_files_in(&folder.join(sub), &mut out);
+        md_files_in(&folder.join(sub), true, &mut out)?;
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1743,6 +1757,12 @@ Tekst.\n\
         // Sorted by path (uppercase before lowercase), so callers see a stable order.
         assert_eq!(names, ["Ideas/i.md", "Moments/m.MD", "a.md"]);
         assert!(note_files(&dir.join("missing")).is_empty());
+        // C5: the fallible form tells an unreadable folder from an empty one.
+        assert_eq!(try_note_files(&dir).unwrap().len(), 3);
+        assert!(try_note_files(&dir.join("missing")).is_err());
+        let empty = dir.join("Other");
+        std::fs::remove_file(empty.join("o.md")).unwrap();
+        assert!(try_note_files(&empty).unwrap().is_empty(), "an empty folder is not an error");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

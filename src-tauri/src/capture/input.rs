@@ -23,6 +23,12 @@ pub struct TrackShared {
     /// Session-relative ms of the latest callback; 0 until the first one.
     pub last_callback_ms: AtomicU32,
     pub xruns: AtomicU32,
+    /// Peak of the mono downmix over the whole recording (f32 bits). Unlike `peak` it is never
+    /// reset by the level meter, so Stop can tell a near-silent track.
+    pub mono_peak: AtomicU32,
+    /// Stream errors that are not xruns: after one the device may deliver nothing more, and the
+    /// writer pads that stretch with silence.
+    pub fatal_errors: AtomicU32,
 }
 
 pub fn device_name(device: &cpal::Device) -> String {
@@ -144,6 +150,7 @@ pub fn open_mic(
                     cb_shared.channel_peaks[c].fetch_max(p.to_bits(), Ordering::Relaxed);
                 }
                 cb_shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+                cb_shared.mono_peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
                 cb_shared
                     .last_callback_ms
                     .store(clock.elapsed_ms().max(1), Ordering::Relaxed);
@@ -154,11 +161,9 @@ pub fn open_mic(
                 }));
             },
             move |e: cpal::Error| {
-                if e.kind() == cpal::ErrorKind::Xrun {
-                    shared.xruns.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    eprintln!("audio stream error: {e}");
-                }
+                // Counted, not printed: Stop reports it to the user (`mic_problem` in session.rs).
+                let counter = if e.kind() == cpal::ErrorKind::Xrun { &shared.xruns } else { &shared.fatal_errors };
+                counter.fetch_add(1, Ordering::Relaxed);
             },
             None,
         )
