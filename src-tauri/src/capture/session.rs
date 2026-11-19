@@ -43,6 +43,8 @@ pub enum SessionKind {
     Meeting,
     Idea,
     Clip,
+    /// A conversation in the room: the microphone only, after verbal consent (M10).
+    InPerson,
 }
 
 impl SessionKind {
@@ -99,6 +101,8 @@ pub struct Active {
     done_rx: mpsc::Receiver<Result<RecordingResult, AppError>>,
     title: String,
     kind: SessionKind,
+    /// The `_me.wav` being written (the consent check reads its first seconds while it grows).
+    me_path: PathBuf,
     /// A clip's target: the moment note its transcript is appended to.
     comment_target: Option<PathBuf>,
     /// Tells a clip's 10 s timer whether it is still looking at the same session.
@@ -142,6 +146,10 @@ impl Active {
 
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    pub fn me_path(&self) -> &Path {
+        &self.me_path
     }
 
     pub fn comment_target(&self) -> Option<&Path> {
@@ -234,10 +242,11 @@ pub fn start(
         done_rx,
         title,
         kind,
+        notepad: Mutex::new(Notepad::new(notepad::sidecar_path(&opened.me_path))),
+        me_path: opened.me_path,
         comment_target: None,
         id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
         clock: opened.clock,
-        notepad: Mutex::new(Notepad::new(notepad::sidecar_path(&opened.me_path))),
     })
 }
 
@@ -486,6 +495,7 @@ mod tests {
         assert!(SessionKind::Meeting.records_system_audio());
         assert!(!SessionKind::Idea.records_system_audio());
         assert!(!SessionKind::Clip.records_system_audio());
+        assert!(!SessionKind::InPerson.records_system_audio(), "in person is the mic only");
         // The kind travels to the UI as a plain string.
         assert_eq!(serde_json::to_string(&SessionKind::Idea).unwrap(), "\"Idea\"");
     }

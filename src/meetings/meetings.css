@@ -372,3 +372,50 @@
   font-weight: 600;
   color: var(--ink);
 }
+
+/* ---------- in-person notes: naming the people (M10) ---------- */
+
+.mt-people {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.mt-people__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mt-people__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mt-people__name {
+  min-width: 90px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mt-people__input {
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.mt-people__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}

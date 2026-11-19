@@ -43,8 +43,65 @@ function Summary({ markdown }: { markdown: string }) {
   );
 }
 
+/** One-mic notes label every line `Govornik`: the user names the people after the meeting. */
+function PersonRow({ path, name }: { path: string; name: string }) {
+  const client = useQueryClient();
+  const [value, setValue] = useState(name);
+  const rename = useMutation({
+    mutationFn: () => commands.renameSpeaker(path, name, value.trim()),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
+      await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+    },
+  });
+  const changed = value.trim() !== "" && value.trim() !== name;
+  return (
+    <li className="mt-people__row">
+      <span className="mt-people__name">{name}</span>
+      <input
+        className="mt-people__input"
+        type="text"
+        value={value}
+        maxLength={40}
+        aria-label={`New name for ${name}`}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && changed && !rename.isPending) rename.mutate();
+        }}
+      />
+      <button
+        className="mt-btn mt-btn--small"
+        onClick={() => rename.mutate()}
+        disabled={!changed || rename.isPending}
+      >
+        Rename
+      </button>
+      {rename.error && <span className="mt-error">{describeError(rename.error)}</span>}
+    </li>
+  );
+}
+
+function People({ note }: { note: NoteView_Serialize }) {
+  if (note.mode !== "in_person" || note.people.length === 0) return null;
+  return (
+    <section className="mt-people">
+      <h2 className="mt-sec__title">People</h2>
+      <ul className="mt-people__list">
+        {note.people.map((p) => (
+          // Keyed by name: after a rename the row is a new one with the new name.
+          <PersonRow key={p} path={note.raw_path} name={p} />
+        ))}
+      </ul>
+      <p className="mt-people__hint">
+        One mic, so every line has the same label. Action owners (Ja, Oni) stay as they are.
+      </p>
+    </section>
+  );
+}
+
 function Header({ note }: { note: NoteView_Serialize }) {
   const client = useQueryClient();
+  const draft = useMutation({ mutationFn: () => commands.draftSummaryMail(note.raw_path) });
   const rerun = useMutation({
     mutationFn: () => commands.rerunSummary(note.raw_path),
     onSuccess: async () => {
@@ -61,7 +118,7 @@ function Header({ note }: { note: NoteView_Serialize }) {
     languageName(note.language),
     engine,
   ].filter((p): p is string => p !== null && p !== "");
-  const error = rerun.error ?? reveal.error ?? obsidian.error;
+  const error = rerun.error ?? reveal.error ?? obsidian.error ?? draft.error;
 
   return (
     <header className="mt-note__head">
@@ -86,6 +143,14 @@ function Header({ note }: { note: NoteView_Serialize }) {
           ) : (
             "Rerun summary"
           )}
+        </button>
+        <button
+          className="mt-btn"
+          onClick={() => draft.mutate()}
+          disabled={draft.isPending}
+          title="Opens a draft in your mail app. Nothing is sent."
+        >
+          Draft mail
         </button>
         <button className="mt-btn" onClick={() => reveal.mutate()}>
           Reveal in Finder
@@ -114,6 +179,7 @@ export function NoteViewPane({ path }: { path: string }) {
       <Header note={n} />
       <div className="mt-note__body" lang={n.language === "en" ? "en" : "sr"}>
         <Summary markdown={n.summary_md} />
+        <People note={n} />
         <details className="mt-transcript">
           <summary>Transkript · {n.duration_min} min</summary>
           <div className="mt-transcript__lines">

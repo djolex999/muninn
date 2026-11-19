@@ -12,11 +12,12 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::capture::session::{self, RecordingResult, SessionKind, StopMode};
+use crate::consent;
 use crate::error::AppError;
 use crate::notepad::{NoteLine, NotepadChanged};
 use crate::notes;
 use crate::notify::notify;
-use crate::pipeline::JobKind;
+use crate::pipeline::{self, JobKind};
 use crate::shortcut;
 use crate::state::AppState;
 use crate::tray;
@@ -125,7 +126,23 @@ async fn start_kind(
     if kind == SessionKind::Clip {
         spawn_clip_timer(app.clone(), id);
     }
+    if kind == SessionKind::InPerson {
+        consent::begin(app, id);
+    }
     Ok(info)
+}
+
+/// Starts an in-person recording (mic only). It is thrown away at 20 s unless the check heard a
+/// yes, so without a model it does not start at all: nobody should be asked for consent for a
+/// recording that cannot be kept.
+pub async fn start_in_person(app: &AppHandle, title: String) -> Result<StartInfo, AppError> {
+    let located = crate::models::models_dir(app).ok().and_then(|dir| pipeline::locate_models(&dir));
+    if located.is_none() {
+        return Err(AppError::Transcribe {
+            message: "Consent cannot be checked until the model is downloaded".to_owned(),
+        });
+    }
+    start_kind(app, title, SessionKind::InPerson, None).await
 }
 
 /// Stops the clip with this session id after `CLIP_SECONDS`, unless it was stopped (or replaced
@@ -188,11 +205,16 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
         .take()
         .ok_or(AppError::NotRecording)?;
     let kind = active.kind();
+    let session_id = active.id();
     let comment_target = active.comment_target().map(Path::to_path_buf);
     if kind.records_system_audio() {
         if let Err(e) = shortcut::unregister_moment(app) {
             eprintln!("moment shortcut not unregistered: {e}");
         }
+    }
+    if kind == SessionKind::InPerson && mode == StopMode::Discard {
+        // A check that is still running must not store or announce anything for this recording.
+        consent::forget(app);
     }
     let finished = tauri::async_runtime::spawn_blocking(move || active.finish(mode))
         .await
@@ -208,6 +230,11 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
     }
     let result = finished?;
 
+    if kind == SessionKind::InPerson && mode == StopMode::Discard {
+        // The recorder removed the tracks; the consent clip (and any sidecar) goes too.
+        consent::remove_recording_files(Path::new(&result.me_path), Path::new(&result.them_path));
+    }
+
     if mode == StopMode::Keep {
         let started = DateTime::parse_from_rfc3339(&result.started_at).map_err(|e| AppError::Internal {
             message: format!("bad start time {}: {e}", result.started_at),
@@ -215,6 +242,11 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
         let job_kind = match (kind, comment_target) {
             (SessionKind::Meeting, _) => JobKind::Meeting,
             (SessionKind::Idea, _) => JobKind::Idea,
+            (SessionKind::InPerson, _) => match in_person_verdict(app, session_id, &result).await? {
+                Some(job_kind) => job_kind,
+                // No yes was heard: the recording is already thrown away and the UI told.
+                None => return Ok(result),
+            },
             (SessionKind::Clip, Some(note_path)) => JobKind::Comment { note_path },
             (SessionKind::Clip, None) => {
                 return Err(AppError::Internal {
@@ -232,6 +264,39 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
         )?;
     }
     Ok(result)
+}
+
+/// The Stop of an in-person recording that is kept: makes sure consent was checked (the check
+/// waits for one that is already running), then either returns the job to queue or, without a
+/// heard yes, deletes everything, says so and returns `None`.
+async fn in_person_verdict(
+    app: &AppHandle,
+    session_id: u32,
+    result: &RecordingResult,
+) -> Result<Option<JobKind>, AppError> {
+    let me_path = PathBuf::from(&result.me_path);
+    let check_app = app.clone();
+    let check_path = me_path.clone();
+    let verdict = tauri::async_runtime::spawn_blocking(move || {
+        consent::ensure_checked(&check_app, session_id, &check_path)
+    })
+    .await
+    .map_err(|e| AppError::Internal {
+        message: e.to_string(),
+    })?;
+    let state = app.state::<AppState>();
+    let mail_after = {
+        let run = state.in_person.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        run.id == session_id && run.mail_after
+    };
+    let job = consent::job_kind(&verdict, mail_after);
+    if job.is_none() {
+        consent::remove_recording_files(&me_path, Path::new(&result.them_path));
+        if let Some(text) = verdict.refusal_text() {
+            notify(app, &text);
+        }
+    }
+    Ok(job)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -262,6 +327,7 @@ pub async fn toggle(app: &AppHandle) {
     match running {
         Some(SessionKind::Idea) => return notify(app, "Stop the idea recording first"),
         Some(SessionKind::Clip) => return notify(app, "Finish the voice comment first"),
+        Some(SessionKind::InPerson) => return notify(app, "Stop the in-person recording first"),
         Some(SessionKind::Meeting) | None => {}
     }
     let recording = running.is_some();
@@ -301,6 +367,7 @@ pub fn decide_idea(running: Option<SessionKind>, busy: bool) -> IdeaToggle {
         Some(SessionKind::Idea) => IdeaToggle::Stop,
         Some(SessionKind::Meeting) => IdeaToggle::Blocked("Stop the meeting recording first"),
         Some(SessionKind::Clip) => IdeaToggle::Blocked("Finish the voice comment first"),
+        Some(SessionKind::InPerson) => IdeaToggle::Blocked("Stop the in-person recording first"),
     }
 }
 
@@ -381,6 +448,7 @@ mod tests {
             IdeaToggle::Blocked("Stop the meeting recording first")
         );
         assert!(matches!(decide_idea(Some(SessionKind::Clip), false), IdeaToggle::Blocked(_)));
+        assert!(matches!(decide_idea(Some(SessionKind::InPerson), false), IdeaToggle::Blocked(_)));
         for running in [None, Some(SessionKind::Idea), Some(SessionKind::Meeting)] {
             assert_eq!(decide_idea(running, true), IdeaToggle::Refuse);
         }

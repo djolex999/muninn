@@ -27,14 +27,17 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub enum Speaker {
     Me,
     Others,
+    /// Anyone in the room, recorded on one mic (in-person mode): speakers are not separated.
+    Room,
 }
 
 impl Speaker {
-    /// Label used in notes ("Ja" / "Oni"); the UI shows Me / Others.
+    /// Label used in notes ("Ja" / "Oni" / "Govornik"); the UI shows Me / Others.
     pub fn label(self) -> &'static str {
         match self {
             Speaker::Me => "Ja",
             Speaker::Others => "Oni",
+            Speaker::Room => "Govornik",
         }
     }
 }

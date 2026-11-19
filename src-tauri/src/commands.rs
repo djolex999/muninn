@@ -7,7 +7,8 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::capture::input::{self, InputDevice};
-use crate::capture::session::{RecordingResult, RecordingStatus, StopMode};
+use crate::capture::session::{RecordingResult, RecordingStatus, SessionKind, StopMode};
+use crate::consent::{self, InPersonStatus};
 use crate::controller::{self, StartInfo};
 use crate::error::AppError;
 use crate::shortcut;
@@ -58,6 +59,57 @@ pub async fn start_recording(app: AppHandle, title: String) -> Result<StartInfo,
 #[specta::specta]
 pub async fn start_idea(app: AppHandle) -> Result<StartInfo, AppError> {
     controller::start_idea(&app).await
+}
+
+/// Starts an in-person recording (mic only). Consent is checked at 20 s; no yes, no recording.
+#[tauri::command]
+#[specta::specta]
+pub async fn start_in_person(app: AppHandle, title: String) -> Result<StartInfo, AppError> {
+    controller::start_in_person(&app, title).await
+}
+
+/// The consent sentence and state of the in-person screen (a re-created popover resyncs here).
+#[tauri::command]
+#[specta::specta]
+pub fn in_person_status(state: State<'_, AppState>) -> InPersonStatus {
+    let run = state.in_person.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    InPersonStatus {
+        sentence: consent::consent_sentence(&state.settings_snapshot()),
+        consent: run.consent.clone(),
+        mail_after: run.mail_after,
+    }
+}
+
+/// "Check now": runs the consent check without waiting for 20 s. Offered from 8 s.
+#[tauri::command]
+#[specta::specta]
+pub fn consent_check_now(state: State<'_, AppState>) -> Result<(), AppError> {
+    let (elapsed, id) = {
+        let guard = state.recording.lock().map_err(lock_err)?;
+        let active = guard.as_ref().ok_or(AppError::NotRecording)?;
+        if active.kind() != SessionKind::InPerson {
+            return Err(AppError::NotRecording);
+        }
+        (active.elapsed_ms(), active.id())
+    };
+    if elapsed < consent::CHECK_NOW_FROM_MS {
+        return Err(AppError::Capture {
+            message: "give the answer a few seconds first".to_owned(),
+        });
+    }
+    let mut run = state.in_person.lock().map_err(lock_err)?;
+    if run.id == id {
+        run.check_now = true;
+    }
+    Ok(())
+}
+
+/// The "Send summary to attendees after" switch: opens a mail draft once the note is done.
+#[tauri::command]
+#[specta::specta]
+pub fn set_mail_after(state: State<'_, AppState>, on: bool) -> Result<(), AppError> {
+    state.in_person.lock().map_err(lock_err)?.mail_after = on;
+    Ok(())
 }
 
 /// Records a 10 s voice comment for a moment note; it stops itself and is appended to the note.

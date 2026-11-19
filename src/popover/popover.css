@@ -726,3 +726,74 @@
   flex-direction: column;
   gap: 6px;
 }
+
+/* ---------- in-person recording: consent (M10) ---------- */
+
+.consent__ask {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.consent__sentence {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.consent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.consent--ok {
+  border-color: #1a7f37;
+}
+
+.consent--no {
+  border-color: #b42318;
+}
+
+.consent__title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.consent--ok .consent__title {
+  color: #1a7f37;
+}
+
+.consent--no .consent__title {
+  color: #b42318;
+}
+
+.consent__quote {
+  font-size: 13px;
+}
+
+.consent__sub {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.consent__check {
+  margin-top: 4px;
+}
+
+.consent__mail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}

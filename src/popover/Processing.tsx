@@ -181,7 +181,9 @@ export function Processing({
                 {stage.stage === "Transcribing"
                   ? stage.track === "Me"
                     ? "Me"
-                    : "Others"
+                    : stage.track === "Room"
+                      ? "Room"
+                      : "Others"
                   : "waiting to start"}
               </span>
             </>

@@ -373,11 +373,30 @@ pub fn vocabulary_line(vocabulary: &[String]) -> Option<String> {
     })
 }
 
-/// What an idea or a moment is shaped into.
+/// What an idea, a moment or an in-person conversation is shaped into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Idea,
     Moment,
+    /// A conversation in the room (M10): the meeting prompt, with one extra paragraph.
+    InPerson,
+}
+
+/// Added after the meeting's user message for an in-person note (the system prompt stays
+/// verbatim). One mic means no speaker separation, so the model is told not to guess.
+pub const IN_PERSON_PARAGRAPH: &str = "Ovo je razgovor uživo sa jednog mikrofona; govornici nisu razdvojeni, a oznaka Govornik znači bilo koga u prostoriji. Ne pretpostavljaj ko je ko. U akcijama piši \"Ja:\" samo ako iz teksta jasno proizlazi da sam to ja, a inače \"Oni:\" ili ime osobe ako je izgovoreno.";
+
+/// The meeting's user message (without notepad lines), then the in-person paragraph.
+pub fn build_in_person_message(
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    today: NaiveDate,
+) -> String {
+    let mut msg = build_user_message(title, transcript, vocabulary, today, &[]);
+    msg.push_str("\n\n");
+    msg.push_str(IN_PERSON_PARAGRAPH);
+    msg
 }
 
 /// The user message for an idea: transcript, vocabulary, the product rule, today's date.
@@ -415,6 +434,7 @@ pub async fn shape(
     let (system, message) = match what {
         Shape::Idea => (IDEA_SYSTEM_PROMPT, build_idea_message(transcript, vocabulary, date)),
         Shape::Moment => (MOMENT_SYSTEM_PROMPT, build_moment_message(title, transcript, vocabulary)),
+        Shape::InPerson => (SYSTEM_PROMPT, build_in_person_message(title, transcript, vocabulary, date)),
     };
     summarize_with(settings, key_lookup, system, &message).await
 }
@@ -489,17 +509,25 @@ async fn rerun_at(
         .ok_or_else(|| AppError::Note {
             message: format!("note date `{}` does not start with YYYY-MM-DD", note.meta.date),
         })?;
-    let summary = summarize_at(
-        claude_base_url,
-        settings,
-        key_lookup,
-        &note.meta.title,
-        &note.transcript,
-        &settings.vocabulary,
-        date,
-        &note.my_notes,
-    )
-    .await?;
+    // An in-person note keeps its extra paragraph on a rerun: without it the model would be told
+    // "Ja" and "Oni" are separated channels.
+    let summary = if note.meta.mode.as_deref() == Some("in_person") {
+        let message =
+            build_in_person_message(&note.meta.title, &note.transcript, &settings.vocabulary, date);
+        summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &message).await?
+    } else {
+        summarize_at(
+            claude_base_url,
+            settings,
+            key_lookup,
+            &note.meta.title,
+            &note.transcript,
+            &settings.vocabulary,
+            date,
+            &note.my_notes,
+        )
+        .await?
+    };
     notes::replace_summary(&path, &summary.markdown, summary.engine)?;
     Ok(RerunResult {
         engine: summary.engine.to_owned(),
@@ -846,6 +874,44 @@ mod tests {
         let note = notes::read_note(&path).unwrap();
         assert_eq!(note.summary_md, "## Sažetak\nDobro.");
         assert_eq!(note.transcript, "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_in_person_message_is_the_meeting_message_unchanged_plus_the_paragraph() {
+        let vocab = vec!["Muninn".to_owned()];
+        let base = build_user_message("Kafa", "[00:00] Govornik: Cao", &vocab, day(), &[]);
+        let msg = build_in_person_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
+        assert_eq!(msg, format!("{base}\n\n{IN_PERSON_PARAGRAPH}"));
+        assert!(msg.starts_with(&base));
+        assert!(msg.ends_with("ime osobe ako je izgovoreno."));
+        assert!(msg.contains("oznaka Govornik znači bilo koga u prostoriji"));
+        // The system prompt is not touched by this.
+        assert!(!SYSTEM_PROMPT.contains("Govornik"));
+    }
+
+    #[test]
+    fn rerun_of_an_in_person_note_keeps_the_in_person_paragraph() {
+        use chrono::TimeZone;
+        let dir = temp_dir("rerun-inperson");
+        let started = chrono_tz::Europe::Belgrade
+            .with_ymd_and_hms(2026, 11, 17, 14, 5, 0)
+            .unwrap()
+            .fixed_offset();
+        let meta = notes::NoteMeta::in_person("Kafa", started, 12, "sr", Some("claude"), "00:07");
+        let path = notes::write_note(&dir, started, &meta, &failure_text("x"), "[00:00] Govornik: Cao").unwrap();
+
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert_eq!(
+            sent,
+            build_in_person_message("Kafa", "[00:00] Govornik: Cao", &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap())
+        );
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.meta.mode.as_deref(), Some("in_person"), "the frontmatter survives a rerun");
+        assert_eq!(note.meta.consent_at.as_deref(), Some("00:07"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -358,6 +358,27 @@ impl NoteMeta {
         }
     }
 
+    /// Frontmatter of an in-person note (M10): a meeting (the contract has no in-person kind),
+    /// `mode: in_person`, one neutral speaker, verbal consent heard at `consent_at` (`mm:ss`).
+    pub fn in_person(
+        title: &str,
+        started: DateTime<FixedOffset>,
+        duration_min: u32,
+        language: &str,
+        summary_engine: Option<&str>,
+        consent_at: &str,
+    ) -> Self {
+        Self {
+            duration_min,
+            mode: Some("in_person".to_owned()),
+            people: vec![crate::transcribe::Speaker::Room.label().to_owned()],
+            summary_engine: summary_engine.map(str::to_owned),
+            consent: "verbal".to_owned(),
+            consent_at: Some(consent_at.to_owned()),
+            ..Self::base("meeting", title, started, language)
+        }
+    }
+
     /// Frontmatter of a saved moment: `seconds` of audio, rounded up to whole minutes (at least 1).
     pub fn moment(
         title: &str,
@@ -806,6 +827,115 @@ pub fn append_section(path: &Path, heading: &str, body: &str) -> Result<(), AppE
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     write_atomic(path, &append_section_text(&text, heading, body)?)
+}
+
+/// Longest name a speaker can be renamed to.
+pub const SPEAKER_NAME_MAX_CHARS: usize = 40;
+
+/// `to` trimmed, if it is a name a transcript line can carry: 1 to 40 characters, no `>`,
+/// no line break, and no `:` (the reader splits `[mm:ss] Name: text` at the first `: `).
+pub fn valid_speaker_name(to: &str) -> Result<String, AppError> {
+    let to = to.trim();
+    let chars = to.chars().count();
+    if chars == 0 || chars > SPEAKER_NAME_MAX_CHARS {
+        return Err(note_err(format!("a name must be 1 to {SPEAKER_NAME_MAX_CHARS} characters")));
+    }
+    if to.contains(['>', '\n', '\r', ':']) {
+        return Err(note_err("a name must not contain `>`, `:` or a line break"));
+    }
+    Ok(to.to_owned())
+}
+
+/// `text` with the speaker `from` renamed to `to` in the transcript callout lines
+/// (`> [mm:ss] from: ...`) and in the `people` frontmatter entry. Nothing else changes, byte for
+/// byte: a line in the summary that looks like a transcript line is not touched. Errors when no
+/// transcript line carries `from`.
+pub fn rename_speaker_text(text: &str, from: &str, to: &str) -> Result<String, AppError> {
+    let to = valid_speaker_name(to)?;
+    let from = from.trim();
+    if from.is_empty() {
+        return Err(note_err("there is no speaker to rename"));
+    }
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| note_err("note has no closed frontmatter"))?;
+    let front_end = 4 + close + 1;
+    let callout_at = text[front_end..]
+        .rfind(&format!("\n{CALLOUT}"))
+        .map(|i| front_end + i + 1)
+        .ok_or_else(|| note_err("note has no transcript callout"))?;
+
+    let mut out = String::with_capacity(text.len() + to.len());
+    out.push_str(&text[..callout_at]);
+    let mut renamed = 0u32;
+    // The first line is the callout heading itself; every later `> [ts] from: ` line is renamed.
+    for (i, line) in text[callout_at..].split_inclusive('\n').enumerate() {
+        if i == 0 {
+            out.push_str(line);
+            continue;
+        }
+        let hit = line.strip_prefix("> [").and_then(|rest| {
+            let (ts, after) = rest.split_once("] ")?;
+            Some((ts, after.strip_prefix(from)?.strip_prefix(": ")?))
+        });
+        match hit {
+            Some((ts, after)) => {
+                out.push_str(&format!("> [{ts}] {to}: {after}"));
+                renamed += 1;
+            }
+            None => out.push_str(line),
+        }
+    }
+    if renamed == 0 {
+        return Err(note_err(format!("no transcript line is spoken by `{from}`")));
+    }
+
+    // The `people` line, rewritten only when it lists `from`.
+    let front = &out[..front_end];
+    let mut result = String::with_capacity(out.len());
+    let mut done = false;
+    for line in front.split_inclusive('\n') {
+        match line.strip_prefix("people:") {
+            Some(rest) if !done => {
+                done = true;
+                let eol = &rest[rest.trim_end_matches(['\n', '\r']).len()..];
+                let mut people = match parse_value(rest) {
+                    Value::List(l) => l,
+                    _ => Vec::new(),
+                };
+                if people.iter().any(|p| p == from) {
+                    for p in &mut people {
+                        if p == from {
+                            p.clone_from(&to);
+                        }
+                    }
+                    // A rename onto a name that is already listed must not list it twice.
+                    let mut seen = Vec::new();
+                    people.retain(|p| {
+                        let fresh = !seen.contains(p);
+                        seen.push(p.clone());
+                        fresh
+                    });
+                    let list = people.iter().map(|p| yaml_str(p)).collect::<Vec<_>>().join(", ");
+                    result.push_str(&format!("people: [{list}]{eol}"));
+                } else {
+                    result.push_str(line);
+                }
+            }
+            _ => result.push_str(line),
+        }
+    }
+    result.push_str(&out[front_end..]);
+    Ok(result)
+}
+
+/// Renames a speaker in the note at `path` (see `rename_speaker_text`). Atomic: a temp file
+/// renamed over the note; on any error the note is untouched.
+pub fn rename_speaker(path: &Path, from: &str, to: &str) -> Result<(), AppError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    write_atomic(path, &rename_speaker_text(&text, from, to)?)
 }
 
 /// Every note file under `folder`: `*.md` directly in it, plus `*.md` one level down in `Ideas/`
@@ -1382,5 +1512,135 @@ Tekst.\n\
         assert_eq!(names, ["Ideas/i.md", "Moments/m.MD", "a.md"]);
         assert!(note_files(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ----- in-person notes (M10) -----
+
+    const IN_PERSON_TRANSCRIPT: &str =
+        "[00:00] Govornik: Snimam radi beleški, važi?\n[00:07] Govornik: Važi.\n[00:30] Govornik: Pošalji mi ponudu.";
+
+    fn in_person_text() -> String {
+        let meta = NoteMeta::in_person("Kafa sa Markom", started(), 12, "sr", Some("claude"), "00:07");
+        // A summary line that looks like a transcript line (a quoted moment): it must survive a rename.
+        let summary = "## Sažetak\n\n> [00:30] Govornik: Pošalji mi ponudu.\n\n## Akcije\n\n- [ ] Ja: pošaljem ponudu";
+        render_note(&meta, summary, IN_PERSON_TRANSCRIPT)
+    }
+
+    #[test]
+    fn the_in_person_frontmatter_is_exactly_the_contract() {
+        let text = in_person_text();
+        let front = text.split("\n---\n").next().unwrap();
+        assert_eq!(
+            front,
+            "---\nmuninn: 1\nsource: muninn\nkind: meeting\nid: 2026-11-17-1405-kafa-sa-markom\ndate: 2026-11-17T14:05:00+01:00\ntitle: \"Kafa sa Markom\"\nduration_min: 12\nmode: in_person\npeople: [\"Govornik\"]\nproject: null\nlanguage: sr\nsummary_engine: claude\nconsent: verbal\nconsent_at: \"00:07\"\naudio_deleted: false\nurl: null"
+        );
+    }
+
+    #[test]
+    fn an_in_person_note_reads_back() {
+        let dir = temp_dir("inperson-rt");
+        let meta = NoteMeta::in_person("Kafa sa Markom", started(), 12, "sr", Some("claude"), "00:07");
+        let path = write_note(&dir, started(), &meta, "## Sažetak\n\nTekst.", IN_PERSON_TRANSCRIPT).unwrap();
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.meta, meta);
+        assert_eq!(note.meta.mode.as_deref(), Some("in_person"));
+        assert_eq!(note.meta.consent, "verbal");
+        assert_eq!(note.meta.consent_at.as_deref(), Some("00:07"));
+        assert_eq!(note.transcript, IN_PERSON_TRANSCRIPT);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_speaker_changes_the_transcript_lines_and_people_and_nothing_else() {
+        let text = in_person_text();
+        let out = rename_speaker_text(&text, "Govornik", "Marko").unwrap();
+
+        // Exactly the golden: the people line and the three transcript lines (below the callout)
+        // differ; the summary above it is the same bytes.
+        let (above, callout) = text.split_once("\n> [!note]- Transkript\n").unwrap();
+        let expected = format!(
+            "{}\n> [!note]- Transkript\n{}",
+            above.replace("people: [\"Govornik\"]", "people: [\"Marko\"]"),
+            callout.replace("Govornik: ", "Marko: ")
+        );
+        assert_eq!(out, expected);
+
+        // The summary's quoted lookalike and the action owner are byte for byte the same.
+        assert!(out.contains("\n> [00:30] Govornik: Pošalji mi ponudu.\n\n## Akcije"), "{out}");
+        assert!(out.contains("- [ ] Ja: pošaljem ponudu"));
+        let note = parse_note(&out).unwrap();
+        assert_eq!(note.meta.people, ["Marko"]);
+        assert_eq!(
+            note.transcript,
+            "[00:00] Marko: Snimam radi beleški, važi?\n[00:07] Marko: Važi.\n[00:30] Marko: Pošalji mi ponudu."
+        );
+    }
+
+    #[test]
+    fn rename_speaker_only_matches_whole_names_at_the_start_of_the_line() {
+        let meta = NoteMeta::in_person("T", started(), 1, "sr", None, "00:07");
+        let transcript = "[00:00] Govornik: reče [00:01] Govornik: x\n[00:02] Govornik 2: drugi\n[00:03] Govornik: treći";
+        let out = rename_speaker_text(&render_note(&meta, "## Sažetak\n\nx", transcript), "Govornik", "Ana").unwrap();
+        let note = parse_note(&out).unwrap();
+        assert_eq!(
+            note.transcript,
+            "[00:00] Ana: reče [00:01] Govornik: x\n[00:02] Govornik 2: drugi\n[00:03] Ana: treći"
+        );
+    }
+
+    #[test]
+    fn rename_speaker_does_not_list_a_name_twice_and_keeps_the_other_people() {
+        let meta = NoteMeta {
+            people: vec!["Govornik".to_owned(), "Ana".to_owned(), "Bob \"B\"".to_owned()],
+            ..NoteMeta::in_person("T", started(), 1, "sr", None, "00:07")
+        };
+        let text = render_note(&meta, "## Sažetak\n\nx", "[00:00] Govornik: a");
+        let out = rename_speaker_text(&text, "Govornik", "Ana").unwrap();
+        assert_eq!(parse_note(&out).unwrap().meta.people, ["Ana", "Bob \"B\""]);
+    }
+
+    #[test]
+    fn rename_speaker_errors_leave_the_text_alone() {
+        let text = in_person_text();
+        // Nobody speaks as this name.
+        assert!(rename_speaker_text(&text, "Nikola", "Marko").is_err());
+        assert!(rename_speaker_text(&text, "", "Marko").is_err());
+        // Invalid new names.
+        for bad in ["", "   ", "a>b", "a\nb", "a\rb", "a: b", &"x".repeat(41)] {
+            assert!(rename_speaker_text(&text, "Govornik", bad).is_err(), "{bad:?}");
+        }
+        assert!(rename_speaker_text(&text, "Govornik", &"x".repeat(40)).is_ok());
+        // A note without a transcript callout or frontmatter.
+        assert!(rename_speaker_text("# x\n", "Govornik", "Marko").is_err());
+        assert!(rename_speaker_text("---\nmuninn: 1\n---\n\n# x\n\ntext\n", "Govornik", "Marko").is_err());
+        // The name is trimmed.
+        let out = rename_speaker_text(&text, "Govornik", "  Marko  ").unwrap();
+        assert!(out.contains("\n> [00:07] Marko: Važi."));
+    }
+
+    #[test]
+    fn rename_speaker_works_on_the_file_atomically_and_a_failure_changes_nothing() {
+        let dir = temp_dir("rename");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.md");
+        std::fs::write(&path, in_person_text()).unwrap();
+        rename_speaker(&path, "Govornik", "Marko").unwrap();
+        assert!(read_note(&path).unwrap().transcript.contains("[00:07] Marko: Važi."));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file is left");
+
+        let before = std::fs::read(&path).unwrap();
+        assert!(rename_speaker(&path, "Govornik", "Ana").is_err(), "Govornik is gone now");
+        assert!(rename_speaker(&path, "Marko", "a>b").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(rename_speaker(&dir.join("missing.md"), "a", "b").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_speaker_refuses_a_crlf_file() {
+        let text = in_person_text().replace('\n', "\r\n");
+        let out = rename_speaker_text(&text, "Govornik", "Marko");
+        // The frontmatter markers are `---\n`, so a CRLF file is not a note we write: refused.
+        assert!(out.is_err());
     }
 }

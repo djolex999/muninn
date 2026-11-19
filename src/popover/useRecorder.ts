@@ -135,6 +135,10 @@ export function useRecorder() {
     [begin, title],
   );
   const startIdea = useCallback(() => begin("Idea", () => commands.startIdea()), [begin]);
+  const startInPerson = useCallback(
+    () => begin("InPerson", () => commands.startInPerson(title.trim() || "Razgovor")),
+    [begin, title],
+  );
   const startVoiceComment = useCallback(
     (notePath: string) => begin("Clip", () => commands.startVoiceComment(notePath)),
     [begin],
@@ -178,6 +182,7 @@ export function useRecorder() {
     warning,
     start,
     startIdea,
+    startInPerson,
     startVoiceComment,
     stop,
     discard,

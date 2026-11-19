@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::capture::session::Active;
+use crate::consent::InPersonRun;
 use crate::error::AppError;
 use crate::models::DownloadControl;
 use crate::notepad::Notepad;
@@ -25,8 +26,12 @@ pub struct AppState {
     pub pending_notepad: Mutex<Option<String>>,
     /// The "Snimam?" prompt that is open now (at most one).
     pub prompt: Mutex<PromptSlot>,
-    /// Event title of an in-person "Ask and record" until M10's start screen takes it.
+    /// Event title of an in-person "Ask and record" until the popover takes it.
     pub pending_in_person: Mutex<Option<String>>,
+    /// The in-person recording that runs (or ran last): consent state, "mail after" flag.
+    pub in_person: Mutex<InPersonRun>,
+    /// Held while the consent check runs, so a Stop does not start a second one.
+    pub consent_check: Mutex<()>,
     /// Watch mode (M9): always off at launch.
     pub watch: WatchState,
 }
@@ -43,6 +48,8 @@ impl AppState {
             pending_notepad: Mutex::new(None),
             prompt: Mutex::new(PromptSlot::default()),
             pending_in_person: Mutex::new(None),
+            in_person: Mutex::new(InPersonRun::default()),
+            consent_check: Mutex::new(()),
             watch: WatchState::default(),
         }
     }

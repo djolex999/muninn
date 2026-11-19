@@ -2,11 +2,13 @@ mod actions;
 mod calendar;
 mod capture;
 mod commands;
+mod consent;
 mod controller;
 mod detect;
 mod error;
 mod index;
 mod keychain;
+mod mail;
 mod meetings;
 mod models;
 mod moment;
@@ -36,6 +38,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::ping,
             commands::start_recording,
             commands::start_idea,
+            commands::start_in_person,
+            commands::in_person_status,
+            commands::consent_check_now,
+            commands::set_mail_after,
             commands::start_voice_comment,
             commands::stop_recording,
             commands::discard_recording,
@@ -61,6 +67,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pick_folder,
             meetings::list_notes,
             meetings::get_note,
+            meetings::rename_speaker,
+            meetings::draft_summary_mail,
             meetings::open_in_obsidian,
             meetings::reveal_in_finder,
             meetings::open_meetings,
@@ -87,6 +95,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             capture::session::Levels,
+            consent::ConsentChanged,
             controller::RecordingChanged,
             meetings::NoteRequested,
             models::DownloadProgress,

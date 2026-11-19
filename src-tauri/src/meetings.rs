@@ -63,6 +63,10 @@ pub struct NoteView {
     pub duration_min: u32,
     pub language: String,
     pub summary_engine: Option<String>,
+    /// `online`, `in_person` or none (an idea, a moment, an old note).
+    pub mode: Option<String>,
+    /// The `people` frontmatter entries (the speaker labels of the transcript).
+    pub people: Vec<String>,
     pub summary_md: String,
     /// The lines from `## Moje beleške` (empty for notes without the section).
     pub my_notes: Vec<ParsedNoteLine>,
@@ -230,6 +234,8 @@ pub fn get_note_in(dir: &Path, path: &Path) -> Result<NoteView, AppError> {
         duration_min: note.meta.duration_min,
         language: note.meta.language,
         summary_engine: note.meta.summary_engine,
+        mode: note.meta.mode,
+        people: note.meta.people,
         summary_md: note.summary_md,
         my_notes: note.my_notes,
         transcript: parse_transcript(&note.transcript),
@@ -304,6 +310,41 @@ pub async fn reveal_in_finder(app: AppHandle, state: State<'_, AppState>, path: 
     app.opener()
         .reveal_item_in_dir(checked)
         .map_err(|e| AppError::io(format!("could not reveal the note: {e}")))
+}
+
+/// Renames a speaker in an in-person note (`Govornik` to a name): the transcript lines and the
+/// `people` entry. Action owners (`Ja:` / `Oni:`) are not touched.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_speaker(
+    state: State<'_, AppState>,
+    note_path: String,
+    from: String,
+    to: String,
+) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || {
+        let checked = note_inside(&dir, Path::new(&note_path))?;
+        notes::rename_speaker(&checked, &from, &to)
+    })
+    .await
+}
+
+/// Opens a mail draft with the note's follow-up mail (or its summary). Never sends: the user
+/// picks the recipients in the mail app.
+#[tauri::command]
+#[specta::specta]
+pub async fn draft_summary_mail(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || {
+        let checked = note_inside(&dir, Path::new(&note_path))?;
+        crate::mail::draft_summary_mail(&app, &checked)
+    })
+    .await
 }
 
 /// Opens (or focuses) the Meetings window, on `path` when given.

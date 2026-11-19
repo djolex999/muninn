@@ -12,6 +12,14 @@ export const commands = {
 	startRecording: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_recording", { title }, options),
 	/**  Starts a mic-only idea recording (the popover's "Record idea"; stop with `stop_recording`). */
 	startIdea: (options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_idea", undefined, options),
+	/**  Starts an in-person recording (mic only). Consent is checked at 20 s; no yes, no recording. */
+	startInPerson: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_in_person", { title }, options),
+	/**  The consent sentence and state of the in-person screen (a re-created popover resyncs here). */
+	inPersonStatus: (options?: InvokeOptions) => __TAURI_INVOKE<InPersonStatus>("in_person_status", undefined, options),
+	/**  "Check now": runs the consent check without waiting for 20 s. Offered from 8 s. */
+	consentCheckNow: (options?: InvokeOptions) => __TAURI_INVOKE<null>("consent_check_now", undefined, options),
+	/**  The "Send summary to attendees after" switch: opens a mail draft once the note is done. */
+	setMailAfter: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_mail_after", { on }, options),
 	/**  Records a 10 s voice comment for a moment note; it stops itself and is appended to the note. */
 	startVoiceComment: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_voice_comment", { notePath }, options),
 	/**  Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`). */
@@ -67,6 +75,16 @@ export const commands = {
 	/**  Notes in the notes folder, newest first, optionally filtered by `query`. */
 	listNotes: (query: string | null, options?: InvokeOptions) => __TAURI_INVOKE<NoteList_Serialize>("list_notes", { query }, options),
 	getNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<NoteView_Serialize>("get_note", { path }, options),
+	/**
+	 *  Renames a speaker in an in-person note (`Govornik` to a name): the transcript lines and the
+	 *  `people` entry. Action owners (`Ja:` / `Oni:`) are not touched.
+	 */
+	renameSpeaker: (notePath: string, from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_speaker", { notePath, from, to }, options),
+	/**
+	 *  Opens a mail draft with the note's follow-up mail (or its summary). Never sends: the user
+	 *  picks the recipients in the mail app.
+	 */
+	draftSummaryMail: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("draft_summary_mail", { notePath }, options),
 	openInObsidian: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_in_obsidian", { path }, options),
 	revealInFinder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_in_finder", { path }, options),
 	/**  Opens (or focuses) the Meetings window, on `path` when given. */
@@ -125,6 +143,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	consentChanged: makeEvent<ConsentChanged, ConsentChanged>("consent-changed"),
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
@@ -176,6 +195,28 @@ export type Commitment_Serialize = {
 	overdue_days: number | null,
 	done: boolean,
 };
+
+/**  Emitted whenever the consent state of the running in-person recording changes. */
+export type ConsentChanged = {
+	state: ConsentState,
+};
+
+/**  What the popover shows about consent. */
+export type ConsentState = 
+/**  Waiting for the question to be asked and answered. */
+{ state: "Listening" } | 
+/**  The first seconds are being transcribed (the recording keeps running). */
+{ state: "Checking" } | 
+/**  A yes was heard at `at` (`mm:ss`); `quote` is what was said. */
+{ state: "Heard"; at: string; quote: string } | 
+/**  A "ne" was heard. */
+{ state: "Refused" } | 
+/**  Neither a yes nor a no. */
+{ state: "Unclear" } | 
+/**  No Whisper model on disk: consent cannot be checked, so nothing is kept. */
+{ state: "ModelMissing" } | 
+/**  The check itself failed (the audio could not be read or transcribed). */
+{ state: "Failed"; message: string };
 
 export type Digest = Digest_Serialize | Digest_Deserialize;
 
@@ -248,6 +289,14 @@ export type DownloadProgress = {
 /**  "Ask and record" was chosen for an in-person event. M10 consumes it. */
 export type InPersonRequested = {
 	title: string,
+};
+
+/**  What the in-person screen needs in one call (a re-created popover resyncs from it). */
+export type InPersonStatus = {
+	/**  The sentence to say. It lives only here: the UI holds no copy. */
+	sentence: string,
+	consent: ConsentState,
+	mail_after: boolean,
 };
 
 export type IndexReport = {
@@ -408,6 +457,10 @@ export type NoteView_Deserialize = {
 	duration_min: number,
 	language: string,
 	summary_engine?: string | null,
+	/**  `online`, `in_person` or none (an idea, a moment, an old note). */
+	mode?: string | null,
+	/**  The `people` frontmatter entries (the speaker labels of the transcript). */
+	people: string[],
 	summary_md: string,
 	/**  The lines from `## Moje beleške` (empty for notes without the section). */
 	my_notes: ParsedNoteLine_Deserialize[],
@@ -421,6 +474,10 @@ export type NoteView_Serialize = {
 	duration_min: number,
 	language: string,
 	summary_engine: string | null,
+	/**  `online`, `in_person` or none (an idea, a moment, an old note). */
+	mode: string | null,
+	/**  The `people` frontmatter entries (the speaker labels of the transcript). */
+	people: string[],
 	summary_md: string,
 	/**  The lines from `## Moje beleške` (empty for notes without the section). */
 	my_notes: ParsedNoteLine_Serialize[],
@@ -595,7 +652,9 @@ export type SearchHit = {
  *  What a session is for. A meeting records both tracks; an idea and a voice comment (clip)
  *  record the microphone only.
  */
-export type SessionKind = "Meeting" | "Idea" | "Clip";
+export type SessionKind = "Meeting" | "Idea" | "Clip" | 
+/**  A conversation in the room: the microphone only, after verbal consent (M10). */
+"InPerson";
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
 export type Settings = Settings_Serialize | Settings_Deserialize;
@@ -664,7 +723,9 @@ export type Settings_Serialize = {
 	moment_seconds: number,
 };
 
-export type Speaker = "Me" | "Others";
+export type Speaker = "Me" | "Others" | 
+/**  Anyone in the room, recorded on one mic (in-person mode): speakers are not separated. */
+"Room";
 
 export type Stage = { stage: "AudioSaved" } | 
 /**

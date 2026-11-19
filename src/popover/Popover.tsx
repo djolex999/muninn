@@ -3,6 +3,7 @@ import { commands, type PipelineUpdate, type RecordingResult } from "../bindings
 import { shortcutGlyphs } from "../settings/shortcut";
 import { useSettings } from "../shared/useSettings";
 import { ClipScreen, IdeaScreen } from "./Idea";
+import { ConsentRefused, InPersonScreen, useInPerson, usePendingInPerson } from "./InPerson";
 import { Meter } from "./Meter";
 import { ModelCard } from "./ModelCard";
 import { MomentPanel, WatchRow } from "./Moment";
@@ -59,6 +60,8 @@ export function Popover() {
   const pipe = usePipeline();
   const watch = useWatch();
   const { settings } = useSettings();
+  const inPerson = useInPerson();
+  usePendingInPerson(r.setTitle);
   /** The newest job id when the voice comment started: a job after it is that comment. */
   const [commentAfter, setCommentAfter] = useState<number | null>(null);
   const recording = r.phase === "recording" || r.phase === "stopping";
@@ -74,7 +77,11 @@ export function Popover() {
   // A saved moment and its voice comment report in the moment panel, not on the job screen.
   const momentJob = watch.saved !== null && job !== null && job.job_id === watch.saved.job_id;
   const commentJob = commentAfter !== null && job !== null && job.job_id > commentAfter;
-  const showJob = !recording && job !== null && !pipe.dismissed && !momentJob && !commentJob;
+  // An in-person recording that Rust threw away (no yes heard) shows the refusal, not a job.
+  const refusal = recording ? null : inPerson.refusal;
+  const showJob =
+    !recording && job !== null && !pipe.dismissed && !momentJob && !commentJob && refusal === null;
+  const idle = !recording && !showJob && refusal === null;
   const report =
     r.result && r.result.kind === "Meeting" && job && r.result.me_path === job.me_path
       ? formatReport(r.result)
@@ -112,9 +119,17 @@ export function Popover() {
           <>
             <span className="popover__dot" aria-hidden="true" />
             <span className="popover__state">
-              {kind === "Idea" ? "Idea" : kind === "Clip" ? "Voice comment" : "Recording"}
+              {kind === "Idea"
+                ? "Idea"
+                : kind === "Clip"
+                  ? "Voice comment"
+                  : kind === "InPerson"
+                    ? "Recording in person"
+                    : "Recording"}
             </span>
-            <span className="popover__title">{kind === "Idea" ? "mic only" : kind === "Clip" ? "mic only" : r.title}</span>
+            <span className="popover__title">
+              {kind === "Idea" || kind === "Clip" ? "mic only" : r.title}
+            </span>
           </>
         ) : (
           <>
@@ -133,6 +148,33 @@ export function Popover() {
           onStop={() => void onStop()}
           onDiscard={() => void r.discard()}
         />
+      )}
+
+      {recording && kind === "InPerson" && (
+        <InPersonScreen
+          levels={r.levels}
+          micDevice={r.micDevice}
+          clock={formatClock(r.levels.elapsed_ms)}
+          stopping={r.phase === "stopping"}
+          inPerson={inPerson}
+          onStop={() => void onStop()}
+          onDiscard={() => void r.discard()}
+        />
+      )}
+
+      {refusal !== null && (
+        <>
+          <ConsentRefused
+            consent={refusal}
+            starting={r.phase === "starting"}
+            onStartAgain={() => void r.startInPerson()}
+            onClose={() => {
+              inPerson.dismissRefusal();
+              onClose();
+            }}
+          />
+          {r.error && <p className="popover__error">{r.error}</p>}
+        </>
       )}
 
       {recording && kind === "Clip" && (
@@ -205,7 +247,7 @@ export function Popover() {
         />
       )}
 
-      {!recording && !showJob && (
+      {idle && (
         <div className="popover__form">
           {watch.saved && (
             <MomentPanel
@@ -251,6 +293,13 @@ export function Popover() {
             Record idea
             {settings && <kbd className="btn__kbd btn__kbd--dark">{shortcutGlyphs(settings.idea_shortcut)}</kbd>}
           </button>
+          <button
+            className="btn btn--ghost"
+            onClick={() => void r.startInPerson()}
+            disabled={r.phase === "starting"}
+          >
+            Record in person
+          </button>
           <WatchRow
             status={watch.status}
             saving={watch.saving}
@@ -263,7 +312,7 @@ export function Popover() {
         </div>
       )}
 
-      {!recording && !showJob && <Recent />}
+      {idle && <Recent />}
     </div>
   );
 }

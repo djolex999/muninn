@@ -51,6 +51,9 @@ pub enum JobKind {
     Moment(MomentCtx),
     /// A voice comment: `me_path` is the clip; its text is appended to the moment note.
     Comment { note_path: PathBuf },
+    /// A conversation in the room: `me_path` is the only track, consent was heard at
+    /// `consent_at` (`mm:ss`). `mail_after` opens a mail draft once the note is done.
+    InPerson { consent_at: String, mail_after: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -150,7 +153,43 @@ pub fn run_job(
         JobKind::Idea => run_idea(job, settings, transcribe, shape, emit),
         JobKind::Moment(ctx) => run_moment(job, ctx, settings, transcribe, shape, emit),
         JobKind::Comment { note_path } => run_comment(job, note_path, settings, transcribe, emit),
+        JobKind::InPerson { consent_at, .. } => run_in_person(job, consent_at, settings, transcribe, shape, emit),
     }
+}
+
+/// One mic, one neutral label (`Govornik`). The whole transcript is kept, the consent exchange
+/// included. The summary is the meeting's (`SYSTEM_PROMPT` verbatim) plus the in-person paragraph
+/// in the user message.
+fn run_in_person(
+    job: &Job,
+    consent_at: &str,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    shape: &ShapeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    let segments = transcribe_tracks(vec![(Speaker::Room, job.me_path.as_path())], transcribe, emit)?;
+    if segments.is_empty() {
+        return Err(no_speech());
+    }
+    let transcript = transcribe::render_transcript(&segments);
+
+    emit(Stage::Summarizing);
+    let (summary_md, engine) = match shape(Shape::InPerson, &job.title, &transcript) {
+        Ok(s) => (s.markdown, s.engine),
+        Err(e) => (summarize::failure_text(&e.to_string()), settings.summarizer.as_str()),
+    };
+
+    emit(Stage::WritingNote);
+    let meta = NoteMeta::in_person(
+        &job.title,
+        job.started,
+        minutes_up(job.duration_ms),
+        settings.language.label(),
+        Some(engine),
+        consent_at,
+    );
+    notes::write_note(&settings.notes_dir()?, job.started, &meta, &summary_md, &transcript)
 }
 
 /// Whole minutes rounded up, at least 1: an idea or a clip is never "0 min".
@@ -315,7 +354,7 @@ fn run_meeting(
 }
 
 /// The Whisper and VAD model paths, if both are on disk.
-fn locate_models(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn locate_models(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     (models::is_present(dir, &models::TURBO) && models::is_present(dir, &models::VAD))
         .then(|| (dir.join(models::TURBO.name), dir.join(models::VAD.name)))
 }
@@ -515,6 +554,13 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
                 note_path: path.to_string_lossy().into_owned(),
             });
             crate::index::reindex_in_background(app);
+            // Asked for on the in-person screen: the draft opens once; a failure only notifies.
+            if matches!(job.kind, JobKind::InPerson { mail_after: true, .. }) {
+                if let Err(e) = crate::mail::draft_summary_mail(app, &path) {
+                    eprintln!("mail draft: {e}");
+                    notify(app, &format!("Could not open the mail draft: {e}"));
+                }
+            }
         }
         Err(AppError::TranscribeCancelled) => emit(Stage::Cancelled),
         Err(e) => emit(Stage::Failed {
@@ -596,6 +642,10 @@ mod tests {
         Ok(match speaker {
             Speaker::Me => vec![seg(5.0, Speaker::Me, "Cao")],
             Speaker::Others => vec![seg(0.0, Speaker::Others, "Zdravo")],
+            Speaker::Room => vec![
+                seg(0.5, Speaker::Room, "Snimam radi beleški, važi?"),
+                seg(7.4, Speaker::Room, "Važi, nema problema."),
+            ],
         })
     }
 
@@ -1067,6 +1117,87 @@ mod tests {
         let err = super::run_job(&job, &settings(&dir), &mut |_, _, _| panic!("must not transcribe"), &no_summary, &|_, _, _| panic!(), &mut |_| {})
             .unwrap_err();
         assert!(matches!(err, AppError::Note { .. }), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn in_person_job(dir: &Path) -> Job {
+        let mut j = job(dir, false);
+        j.kind = JobKind::InPerson {
+            consent_at: "00:07".to_owned(),
+            mail_after: false,
+        };
+        j.title = "Kafa sa Markom".to_owned();
+        j.duration_ms = 12 * 60_000;
+        j
+    }
+
+    #[test]
+    fn an_in_person_job_transcribes_one_track_as_govornik_and_writes_the_consent_frontmatter() {
+        let dir = temp_dir("inperson");
+        let job = in_person_job(&dir);
+        let mut tracks = Vec::new();
+        let mut stages = Vec::new();
+        let shaped = std::cell::RefCell::new(Vec::new());
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut |speaker, wav, progress| {
+                tracks.push((speaker, wav.to_path_buf()));
+                fake(speaker, wav, progress)
+            },
+            &|_, _, _| panic!("an in-person job is not summarized as a meeting"),
+            &|what, title, transcript| {
+                shaped.borrow_mut().push((what, title.to_owned(), transcript.to_owned()));
+                Ok(ok_summary())
+            },
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+
+        assert_eq!(tracks, vec![(Speaker::Room, job.me_path.clone())], "the mic is the only track");
+        assert_eq!(stages.last(), Some(&Stage::WritingNote));
+        let transcript = "[00:00] Govornik: Snimam radi beleški, važi?\n[00:07] Govornik: Važi, nema problema.";
+        assert_eq!(
+            shaped.borrow().as_slice(),
+            [(Shape::InPerson, "Kafa sa Markom".to_owned(), transcript.to_owned())],
+            "the consent exchange stays in the transcript"
+        );
+
+        assert!(path.ends_with("notes/2026-11-19 0905 Kafa sa Markom.md"), "same folder and name as meetings");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\nkind: meeting\n"));
+        assert!(text.contains("\nmode: in_person\n"));
+        assert!(text.contains("\npeople: [\"Govornik\"]\n"));
+        assert!(text.contains("\nconsent: verbal\n"));
+        assert!(text.contains("\nconsent_at: \"00:07\"\n"));
+        assert!(text.contains("\naudio_deleted: false\n"));
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.meta.duration_min, 12);
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
+        assert_eq!(note.transcript, transcript);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_in_person_job_with_no_speech_fails_and_a_failed_summary_still_writes_the_note() {
+        let dir = temp_dir("inperson-edge");
+        let job = in_person_job(&dir);
+        let err = super::run_job(&job, &settings(&dir), &mut |_, _, _| Ok(Vec::new()), &no_summary, &|_, _, _| panic!(), &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(err, AppError::Transcribe { .. }), "{err}");
+
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut fake,
+            &no_summary,
+            &|_, _, _| Err(AppError::Summarize { message: "no key".to_owned() }),
+            &mut |_| {},
+        )
+        .unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert!(note.summary_md.contains("Sažetak nije uspeo"));
+        assert_eq!(note.meta.consent_at.as_deref(), Some("00:07"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

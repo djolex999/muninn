@@ -73,6 +73,7 @@ The Keychain may also ask once per build to allow access to the Claude key: choo
 - Notifications tell you when a note is ready or something failed.
 - Each meeting becomes `YYYY-MM-DD HHMM Title.md` in your notes folder: front matter, summary, action items, and the transcript in a collapsed callout. Recent notes are in the popover and the Meetings window.
 - Raw audio is kept in `~/Meetings/raw` as `YYYY-MM-DD_HHMM_me.wav` and `_them.wav`. The "delete audio after note" setting is off by default.
+- "Record in person" records the room with the mic only, after you ask for consent out loud and Muninn hears a yes in the first 20 seconds (no yes: the recording is discarded). The consent clip is kept as `_consent.wav`. All lines carry one label, `Govornik`, which you can rename in the note. In-person mode needs the Mac awake with the lid open: the built-in mic turns off when it closes.
 
 ## Troubleshooting
 
