@@ -13,6 +13,12 @@ pub enum AppError {
     NotRecording,
     #[error("capture failed: {message}")]
     Capture { message: String },
+    #[error("download failed: {message}")]
+    Download { message: String },
+    #[error("a download is already running")]
+    DownloadInProgress,
+    #[error("download cancelled")]
+    DownloadCancelled,
     #[error("file error: {message}")]
     Io { message: String },
     #[error("internal error: {message}")]

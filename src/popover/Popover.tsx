@@ -1,4 +1,5 @@
 import { Meter } from "./Meter";
+import { useModels } from "./useModels";
 import { useRecorder } from "./useRecorder";
 import "./popover.css";
 
@@ -16,8 +17,13 @@ function seconds(frames: number): string {
   return `${(frames / 16000).toFixed(1)} s`;
 }
 
+function megabytes(bytes: number): string {
+  return Math.round(bytes / 1_000_000).toString();
+}
+
 export function Popover() {
   const r = useRecorder();
+  const models = useModels();
   const recording = r.phase === "recording" || r.phase === "stopping";
 
   return (
@@ -81,6 +87,43 @@ export function Popover() {
 
       {!recording && r.phase !== "done" && (
         <div className="popover__form">
+          {models.status && (!models.status.turbo_present || !models.status.vad_present) && (
+            <div className="modelcard">
+              <p className="modelcard__text">
+                Transcription model not downloaded (1.6 GB). Recording works without it.
+              </p>
+              {models.downloading ? (
+                <>
+                  <div
+                    className="modelcard__bar"
+                    role="progressbar"
+                    aria-label="Model download progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(models.fraction * 100)}
+                  >
+                    <div
+                      className="modelcard__fill"
+                      style={{ width: `${(models.fraction * 100).toFixed(1)}%` }}
+                    />
+                  </div>
+                  <div className="modelcard__row">
+                    <span className="modelcard__meta">
+                      {megabytes(models.downloadedBytes)} / {megabytes(models.totalBytes)} MB
+                    </span>
+                    <button className="modelcard__link" onClick={() => void models.cancel()}>
+                      Cancel
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <button className="btn btn--ghost" onClick={() => void models.download()}>
+                  Download model
+                </button>
+              )}
+              {models.error && <p className="popover__error">{models.error}</p>}
+            </div>
+          )}
           <label className="field">
             <span className="field__label">Meeting title</span>
             <input

@@ -4,6 +4,7 @@ use tauri::{AppHandle, State};
 
 use crate::capture::session::{self, RecordingResult, RecordingStatus, StopMode};
 use crate::error::AppError;
+use crate::models::{self, ModelsStatus};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize, Type)]
@@ -85,6 +86,36 @@ pub async fn stop_recording(state: State<'_, AppState>) -> Result<RecordingResul
 #[specta::specta]
 pub async fn discard_recording(state: State<'_, AppState>) -> Result<(), AppError> {
     stop(&state, StopMode::Discard).await.map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn models_status(app: AppHandle, state: State<'_, AppState>) -> Result<ModelsStatus, AppError> {
+    models::status(&app, &state.download)
+}
+
+/// Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events).
+#[tauri::command]
+#[specta::specta]
+pub async fn download_models(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    models::download_all(&app, &state.download).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_download(state: State<'_, AppState>) {
+    models::cancel(&state.download);
+}
+
+/// Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt.
+#[tauri::command]
+#[specta::specta]
+pub async fn verify_models(app: AppHandle) -> Result<(), AppError> {
+    tauri::async_runtime::spawn_blocking(move || models::verify(&app))
+        .await
+        .map_err(|e| AppError::Internal {
+            message: e.to_string(),
+        })?
 }
 
 #[tauri::command]

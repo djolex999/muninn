@@ -1,6 +1,7 @@
 mod capture;
 mod commands;
 mod error;
+mod models;
 mod state;
 mod tray;
 
@@ -17,8 +18,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::stop_recording,
             commands::discard_recording,
             commands::recording_status,
+            commands::models_status,
+            commands::download_models,
+            commands::cancel_download,
+            commands::verify_models,
         ])
-        .events(collect_events![capture::session::Levels])
+        .events(collect_events![capture::session::Levels, models::DownloadProgress])
 }
 
 pub fn run() {

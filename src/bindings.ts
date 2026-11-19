@@ -13,16 +13,31 @@ export const commands = {
 	/**  Stop and delete both files. */
 	discardRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_recording", undefined, options),
 	recordingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingStatus_Serialize>("recording_status", undefined, options),
+	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
+	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
+	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
+	cancelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_download", undefined, options),
+	/**  Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt. */
+	verifyModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("verify_models", undefined, options),
 };
 
 /** Events */
 export const events = {
+	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	levels: makeEvent<Levels, Levels>("levels"),
 };
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+
+export type DownloadProgress = {
+	file: string,
+	/**  u32 holds 4.29 GB, enough for both models. */
+	downloaded_bytes: number,
+	total_bytes: number,
+	done: boolean,
+};
 
 export type Levels = {
 	elapsed_ms: number,
@@ -31,6 +46,13 @@ export type Levels = {
 	/**  Milliseconds since the track's last callback. Large means idle or no permission (L1). */
 	me_idle_ms: number,
 	them_idle_ms: number,
+};
+
+export type ModelsStatus = {
+	turbo_present: boolean,
+	vad_present: boolean,
+	dir: string,
+	downloading: boolean,
 };
 
 export type PingReply = {

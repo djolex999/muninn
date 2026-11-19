@@ -11,13 +11,18 @@ const EMPTY_LEVELS: Levels = {
   them_idle_ms: 0,
 };
 
-function describeError(e: unknown): string {
+export function describeError(e: unknown): string {
   const err = e as Partial<AppError> | null;
   switch (err?.kind) {
     case "Capture":
+    case "Download":
     case "Io":
     case "Internal":
       return err.message ?? err.kind;
+    case "DownloadInProgress":
+      return "A download is already running";
+    case "DownloadCancelled":
+      return "Download cancelled";
     case "AlreadyRecording":
       return "Already recording";
     case "NotRecording":
