@@ -64,10 +64,11 @@ install_dep() {
 for d in ${deps[@]+"${deps[@]}"}; do echo ">> installing $d"; install_dep "$d"; done
 manifest_hash() { shasum src-tauri/Cargo.toml package.json 2>/dev/null | shasum | cut -d' ' -f1; }
 before_manifest="$(manifest_hash)"
+mkdir -p .klin/tmp && echo "$before_manifest" > ".klin/tmp/manifest-$job.hash"
 
 # Files no job may change: the checks the chain trusts, these scripts, the rules and specs, build scripts, local config.
 deny=("Bash(git commit:*)" "Bash(git push:*)" "Bash(rm:*)" "Bash(brew:*)" "Bash(npm:*)" "Bash(curl:*)")
-for f in "scripts/**" "tasks/jobs/run.sh" "tasks/jobs/chain.sh" "tasks/jobs/_rules.md" "tasks/jobs/plan.md" "src-tauri/build.rs" ".claude/**" ".cargo/**" \
+for f in "scripts/**" "tasks/jobs/run.sh" "tasks/jobs/chain.sh" "tasks/jobs/_rules.md" "tasks/jobs/plan.md" "tasks/jobs/sandbox.sh" "src-tauri/build.rs" ".claude/**" ".cargo/**" \
          ".git/**" "node_modules/**" "src-tauri/target/**" "src-tauri/Cargo.toml" "package.json" "pnpm-lock.yaml"; do
   deny+=("Edit($f)" "Write($f)")
 done
@@ -82,10 +83,11 @@ else
   deny+=("Edit(tasks/jobs/m*.md)" "Write(tasks/jobs/m*.md)" "Edit(tasks/jobs/ORDER.txt)" "Write(tasks/jobs/ORDER.txt)")
 fi
 
-# macOS sandbox for the whole job process tree: it cannot read other secrets (ssh, aws, gpg, gh, netrc, keychains, the key file).
+# macOS sandbox for the whole job process tree (profile in tasks/jobs/sandbox.sh).
+. tasks/jobs/sandbox.sh
 sb=()
 if [ "${JOBS_NO_SANDBOX:-0}" != "1" ]; then
-  profile="(version 1)(allow default)(deny file-read* (subpath \"$HOME/.ssh\") (subpath \"$HOME/.aws\") (subpath \"$HOME/.gnupg\") (subpath \"$HOME/.config/gh\") (literal \"$HOME/.netrc\") (literal \"$HOME/.anthropic-api-key\") (subpath \"$HOME/Library/Keychains\"))"
+  profile="$(sandbox_profile)"
   sandbox-exec -p "$profile" /usr/bin/true 2>/dev/null || { echo "sandbox-exec cannot apply the profile here; fix it or set JOBS_NO_SANDBOX=1 to run without" >&2; exit 8; }
   sb=(sandbox-exec -p "$profile")
 fi
