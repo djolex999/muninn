@@ -1,4 +1,4 @@
-import type { PipelineUpdate, RecordingResult } from "../bindings";
+import { commands, type PipelineUpdate, type RecordingResult } from "../bindings";
 import { Meter } from "./Meter";
 import { ModelCard } from "./ModelCard";
 import { Processing } from "./Processing";
@@ -121,6 +121,9 @@ export function Popover() {
               <span className="btn__square" aria-hidden="true" />
               {r.phase === "stopping" ? "Saving…" : "Stop"}
             </button>
+            <button className="btn btn--ghost" onClick={() => void commands.openNotepad(null)}>
+              Open notepad
+            </button>
             <button
               className="btn btn--ghost btn--danger"
               onClick={() => void r.discard()}
@@ -143,6 +146,7 @@ export function Popover() {
           report={report}
           error={pipe.error}
           onNewRecording={onNewRecording}
+          onOpenNote={(path) => void commands.openNotepad(path)}
           onCancel={() => void pipe.cancel()}
           onReprocess={() => void pipe.reprocess()}
           onClose={onClose}

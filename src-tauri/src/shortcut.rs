@@ -39,6 +39,34 @@ pub fn unregister(app: &AppHandle, shortcut: &str) -> Result<(), AppError> {
         .map_err(|e| shortcut_err(shortcut, e))
 }
 
+/// The marked-moment shortcut. Global, but only registered while a recording runs. Not
+/// user-configurable yet. Note that another app's own Cmd+M (minimize window) loses to it
+/// while recording.
+pub const MOMENT_SHORTCUT: &str = "CmdOrCtrl+M";
+
+/// Registers the moment shortcut (call when a recording starts).
+pub fn register_moment(app: &AppHandle) -> Result<(), AppError> {
+    let parsed = parse(MOMENT_SHORTCUT)?;
+    app.global_shortcut()
+        .on_shortcut(parsed, |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let app = app.clone();
+                // The notepad write is a small file write: off the shortcut callback's thread.
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(e) = controller::add_moment(&app) {
+                        eprintln!("marked moment: {e}");
+                    }
+                });
+            }
+        })
+        .map_err(|e| shortcut_err(MOMENT_SHORTCUT, e))
+}
+
+/// Unregisters the moment shortcut (call when a recording stops or is discarded).
+pub fn unregister_moment(app: &AppHandle) -> Result<(), AppError> {
+    unregister(app, MOMENT_SHORTCUT)
+}
+
 /// Moves the shortcut from `old` to `new`. The new one is registered first, so if that fails
 /// the old one keeps working.
 pub fn change(app: &AppHandle, old: &str, new: &str) -> Result<(), AppError> {
@@ -62,6 +90,11 @@ mod tests {
         assert!(parse("CmdOrCtrl+Shift+M").is_ok());
         assert!(parse("Alt+Shift+R").is_ok());
         assert!(parse("CommandOrControl+Alt+Space").is_ok());
+    }
+
+    #[test]
+    fn the_moment_shortcut_parses() {
+        assert!(parse(MOMENT_SHORTCUT).is_ok());
     }
 
     #[test]

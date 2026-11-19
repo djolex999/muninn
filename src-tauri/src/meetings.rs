@@ -14,7 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_specta::Event;
 
 use crate::error::AppError;
-use crate::notes::{self, Note};
+use crate::notes::{self, Note, ParsedNoteLine};
 use crate::state::AppState;
 use crate::summarize::note_inside;
 use crate::windows::{self, AppWindow};
@@ -64,6 +64,8 @@ pub struct NoteView {
     pub language: String,
     pub summary_engine: Option<String>,
     pub summary_md: String,
+    /// The lines from `## Moje beleške` (empty for notes without the section).
+    pub my_notes: Vec<ParsedNoteLine>,
     pub transcript: Vec<TranscriptLine>,
     pub raw_path: String,
 }
@@ -233,6 +235,7 @@ pub fn get_note_in(dir: &Path, path: &Path) -> Result<NoteView, AppError> {
         language: note.meta.language,
         summary_engine: note.meta.summary_engine,
         summary_md: note.summary_md,
+        my_notes: note.my_notes,
         transcript: parse_transcript(&note.transcript),
         raw_path: path.to_string_lossy().into_owned(),
     })

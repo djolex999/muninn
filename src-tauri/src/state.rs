@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use crate::capture::session::Active;
 use crate::error::AppError;
 use crate::models::DownloadControl;
+use crate::notepad::Notepad;
 use crate::pipeline::Pipeline;
 use crate::settings::Settings;
 
@@ -18,6 +19,8 @@ pub struct AppState {
     pub busy: BusyFlag,
     /// A note the popover asked the Meetings window to open before that window existed.
     pub pending_note: Mutex<Option<String>>,
+    /// The same for the notepad window (`open_notepad` with a note path).
+    pub pending_notepad: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -29,7 +32,20 @@ impl AppState {
             settings: Mutex::new(settings),
             busy: BusyFlag::default(),
             pending_note: Mutex::new(None),
+            pending_notepad: Mutex::new(None),
         }
+    }
+
+    /// Runs `f` on the notepad of the running recording, with the session clock's time in ms.
+    /// `AppError::NotRecording` when nothing is recording.
+    pub fn with_notepad<T>(
+        &self,
+        f: impl FnOnce(&mut Notepad, u32) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let guard = self.recording.lock().map_err(|_| AppError::Internal {
+            message: "state lock poisoned".to_owned(),
+        })?;
+        guard.as_ref().ok_or(AppError::NotRecording)?.with_notepad(f)
     }
 
     /// A copy of the current settings (a poisoned lock still yields the last value).

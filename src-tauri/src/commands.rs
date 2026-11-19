@@ -13,6 +13,7 @@ use crate::error::AppError;
 use crate::shortcut;
 use crate::keychain;
 use crate::models::{self, ModelsStatus};
+use crate::notepad::{NoteLine, Tag};
 use crate::pipeline::PipelineUpdate;
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -135,6 +136,40 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| AppError::Internal {
             message: e.to_string(),
         })?
+}
+
+/// Adds or edits one notepad line of the running recording. The line's time is when Rust first
+/// sees its `id`; later edits keep it. Empty text on an unseen id is ignored, and a known line
+/// whose text becomes empty is removed.
+#[tauri::command]
+#[specta::specta]
+pub fn notepad_upsert_line(
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+    tag: Option<Tag>,
+) -> Result<(), AppError> {
+    state.with_notepad(|pad, now_ms| pad.upsert(&id, &text, tag, now_ms))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn notepad_remove_line(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+    state.with_notepad(|pad, _| pad.remove(&id))
+}
+
+/// Marks the current moment, the same as the global shortcut.
+#[tauri::command]
+#[specta::specta]
+pub async fn notepad_add_moment(app: AppHandle) -> Result<NoteLine, AppError> {
+    blocking(move || controller::add_moment(&app)).await
+}
+
+/// All lines so far, so a re-opened window restores its state.
+#[tauri::command]
+#[specta::specta]
+pub fn notepad_lines(state: State<'_, AppState>) -> Result<Vec<NoteLine>, AppError> {
+    state.with_notepad(|pad, _| Ok(pad.lines().to_vec()))
 }
 
 /// Stop and delete both files.

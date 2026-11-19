@@ -12,7 +12,9 @@ use tauri_specta::Event;
 
 use crate::capture::session::{self, RecordingResult, StopMode};
 use crate::error::AppError;
+use crate::notepad::{NoteLine, NotepadChanged};
 use crate::notify::notify;
+use crate::shortcut;
 use crate::state::AppState;
 use crate::tray;
 
@@ -70,6 +72,10 @@ pub async fn start(app: &AppHandle, title: String) -> Result<StartInfo, AppError
     };
     *state.recording.lock().map_err(lock_err)? = Some(active);
 
+    // A shortcut that cannot be registered (another app holds it) never fails the recording.
+    if let Err(e) = shortcut::register_moment(app) {
+        eprintln!("moment shortcut not registered: {e}");
+    }
     tray::set_recording(app, true);
     notify(app, "Recording");
     emit_changed(app, true, Some(title), Some(info.mic_device.clone()));
@@ -87,6 +93,9 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
         .map_err(lock_err)?
         .take()
         .ok_or(AppError::NotRecording)?;
+    if let Err(e) = shortcut::unregister_moment(app) {
+        eprintln!("moment shortcut not unregistered: {e}");
+    }
     let finished = tauri::async_runtime::spawn_blocking(move || active.finish(mode))
         .await
         .map_err(|e| AppError::Internal {
@@ -149,6 +158,21 @@ pub async fn toggle(app: &AppHandle) {
             notify(app, &format!("Could not {}: {e}", if recording { "stop recording" } else { "start recording" }));
         }
     }
+}
+
+/// Marks the current moment (the global shortcut and `notepad_add_moment` both come here) and
+/// tells any open notepad window to reload.
+pub fn add_moment(app: &AppHandle) -> Result<NoteLine, AppError> {
+    let state = app.state::<AppState>();
+    let (line, count) = state.with_notepad(|pad, now_ms| {
+        let line = pad.add_moment(now_ms)?;
+        Ok((line, pad.lines().len()))
+    })?;
+    let _ = NotepadChanged {
+        lines: u32::try_from(count).unwrap_or(u32::MAX),
+    }
+    .emit(app);
+    Ok(line)
 }
 
 fn emit_changed(app: &AppHandle, active: bool, title: Option<String>, mic_device: Option<String>) {

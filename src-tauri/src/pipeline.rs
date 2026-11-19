@@ -19,7 +19,8 @@ use tauri_specta::Event;
 
 use crate::error::AppError;
 use crate::models;
-use crate::notes::{self, NoteMeta};
+use crate::notepad;
+use crate::notes::{self, NoteMeta, ParsedNoteLine};
 use crate::notify::notify;
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -70,6 +71,9 @@ pub struct PipelineUpdate {
 type TranscribeFn<'a> =
     dyn FnMut(Speaker, &Path, &mut dyn FnMut(u8)) -> Result<Vec<Segment>, AppError> + 'a;
 
+/// Title, transcript and the user's notepad lines in; the summary out.
+type SummarizeFn<'a> = dyn Fn(&str, &str, &[ParsedNoteLine]) -> Result<Summary, AppError> + 'a;
+
 /// Runs one job to a written note. `transcribe` and `summarize` are parameters so the stage order
 /// can be tested without a model. A summary failure does not fail the job: the note is written
 /// with the error and the transcript.
@@ -77,7 +81,7 @@ pub fn run_job(
     job: &Job,
     settings: &Settings,
     transcribe: &mut TranscribeFn<'_>,
-    summarize: &dyn Fn(&str, &str) -> Result<Summary, AppError>,
+    summarize: &SummarizeFn<'_>,
     emit: &mut dyn FnMut(Stage),
 ) -> Result<PathBuf, AppError> {
     let mut tracks = vec![(Speaker::Me, job.me_path.as_path())];
@@ -111,9 +115,17 @@ pub fn run_job(
     }
     let transcript = transcribe::render_transcript(&segments);
 
+    // The lines typed during the recording. An unreadable sidecar must not cost the note: it
+    // stays on disk for a later look, and the note is written without them.
+    let my_lines = notepad::load(&notepad::sidecar_path(&job.me_path)).unwrap_or_else(|e| {
+        eprintln!("notepad lines not used: {e}");
+        Vec::new()
+    });
+    let my_notes = ParsedNoteLine::from_lines(&my_lines);
+
     emit(Stage::Summarizing);
     // A failed summary still produces a note; its `summary_engine` is the engine that was tried.
-    let (summary_md, engine) = match summarize(&job.title, &transcript) {
+    let (summary_md, engine) = match summarize(&job.title, &transcript, &my_notes) {
         Ok(s) => (s.markdown, s.engine),
         Err(e) => (summarize::failure_text(&e.to_string()), settings.summarizer.as_str()),
     };
@@ -128,7 +140,7 @@ pub fn run_job(
         Some(engine),
         false,
     );
-    notes::write_note(&settings.notes_dir()?, job.started, &meta, &summary_md, &transcript)
+    notes::write_note_with_notes(&settings.notes_dir()?, job.started, &meta, &summary_md, &my_lines, &transcript)
 }
 
 /// The Whisper and VAD model paths, if both are on disk.
@@ -302,7 +314,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
     // The note's date in Belgrade, so "do petka" resolves against the meeting, not today.
     let date = job.started.with_timezone(&Belgrade).date_naive();
-    let summarizer = |title: &str, transcript: &str| {
+    let summarizer = |title: &str, transcript: &str, my_notes: &[ParsedNoteLine]| {
         tauri::async_runtime::block_on(summarize::summarize(
             &settings,
             &keychain::get_key,
@@ -310,6 +322,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             transcript,
             &settings.vocabulary,
             date,
+            my_notes,
         ))
     };
     match run_job(job, &settings, &mut transcriber, &summarizer, &mut emit) {
@@ -396,7 +409,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut fake,
-            &|_, _| Ok(ok_summary()),
+            &|_, _, _| Ok(ok_summary()),
             &mut |s| stages.push(s),
         )
         .unwrap();
@@ -429,7 +442,7 @@ mod tests {
         let dir = temp_dir("solo");
         let job = job(&dir, false);
         let mut stages = Vec::new();
-        run_job(&job, &settings(&dir), &mut fake, &|_, _| Ok(ok_summary()), &mut |s| {
+        run_job(&job, &settings(&dir), &mut fake, &|_, _, _| Ok(ok_summary()), &mut |s| {
             stages.push(s)
         })
         .unwrap();
@@ -453,7 +466,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut fake,
-            &|_, _| {
+            &|_, _, _| {
                 Err(AppError::Summarize {
                     message: "no key".to_owned(),
                 })
@@ -473,6 +486,82 @@ mod tests {
     }
 
     #[test]
+    fn lines_from_the_sidecar_reach_the_summary_and_the_note() {
+        use crate::notepad::{LineKind, Notepad, Tag};
+        let dir = temp_dir("pad");
+        let job = job(&dir, true);
+        let mut pad = Notepad::new(notepad::sidecar_path(&job.me_path));
+        pad.upsert("a", "probni zadatak", Some(Tag::Action), 192_400).unwrap();
+        pad.add_moment(300_000).unwrap();
+
+        let seen = std::cell::RefCell::new(Vec::new());
+        let path = run_job(
+            &job,
+            &settings(&dir),
+            &mut fake,
+            &|_, _, my| {
+                seen.borrow_mut().extend_from_slice(my);
+                Ok(ok_summary())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+
+        // The summarizer got the lines (whole seconds), ...
+        let seen = seen.into_inner();
+        assert_eq!(seen.len(), 2);
+        assert_eq!((seen[0].ts_s, seen[0].tag, seen[0].text.as_str()), (192, Some(Tag::Action), "probni zadatak"));
+        assert_eq!(seen[1].kind, LineKind::Moment);
+        // ... the note carries the section between the summary and the transcript, ...
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("Tekst.\n\n## Moje beleške\n\n- [03:12] {action} probni zadatak\n- [05:00] {moment}\n\n> [!note]- Transkript\n"),
+            "{text}"
+        );
+        assert_eq!(notes::read_note(&path).unwrap().my_notes, seen);
+        // ... and the sidecar stays, with the exact milliseconds.
+        assert_eq!(notepad::load(&notepad::sidecar_path(&job.me_path)).unwrap()[0].t_ms, 192_400);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_sidecar_means_no_section_and_an_empty_outline() {
+        let dir = temp_dir("nopad");
+        let job = job(&dir, true);
+        let called = std::cell::Cell::new(false);
+        let path = run_job(
+            &job,
+            &settings(&dir),
+            &mut fake,
+            &|_, _, my| {
+                called.set(true);
+                assert!(my.is_empty());
+                Ok(ok_summary())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(called.get());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("Moje beleške"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_sidecar_does_not_cost_the_note() {
+        let dir = temp_dir("badpad");
+        let job = job(&dir, true);
+        std::fs::write(notepad::sidecar_path(&job.me_path), "{broken").unwrap();
+        let path = run_job(&job, &settings(&dir), &mut fake, &|_, _, my| {
+            assert!(my.is_empty());
+            Ok(ok_summary())
+        }, &mut |_| {})
+        .unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("Moje beleške"));
+        assert!(notepad::sidecar_path(&job.me_path).exists(), "the sidecar is left for a look");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn no_speech_fails_and_writes_no_note() {
         let dir = temp_dir("nospeech");
         let job = job(&dir, true);
@@ -480,7 +569,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut |_, _, _| Ok(Vec::new()),
-            &|_, _| Ok(ok_summary()),
+            &|_, _, _| Ok(ok_summary()),
             &mut |_| {},
         )
         .unwrap_err();
@@ -499,7 +588,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut |_, _, _| Err(AppError::TranscribeCancelled),
-            &|_, _| Ok(ok_summary()),
+            &|_, _, _| Ok(ok_summary()),
             &mut |s| stages.push(s),
         )
         .unwrap_err();

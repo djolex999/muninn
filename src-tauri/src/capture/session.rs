@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Europe::Belgrade;
@@ -21,6 +21,7 @@ use super::input::{self, TrackShared};
 use super::tap::SystemTap;
 use super::writer::{self, Msg, WriterHandle};
 use crate::error::AppError;
+use crate::notepad::{self, Notepad};
 
 /// ~15 Hz level updates.
 const LEVEL_INTERVAL: Duration = Duration::from_millis(66);
@@ -78,10 +79,33 @@ pub struct Active {
     stop_tx: mpsc::Sender<StopMode>,
     done_rx: mpsc::Receiver<Result<RecordingResult, AppError>>,
     title: String,
-    started: Instant,
+    /// The same clock the tracks are placed on: notepad lines are stamped with it.
+    clock: Arc<SessionClock>,
+    notepad: Mutex<Notepad>,
+}
+
+/// What the recorder thread reports once both devices are open.
+struct Opened {
+    mic_device: String,
+    mic_warning: Option<String>,
+    clock: Arc<SessionClock>,
+    me_path: PathBuf,
 }
 
 impl Active {
+    /// Runs `f` on the notepad with the session clock's current time (ms). The notepad is
+    /// small and each change is one tiny file write, so holding the lock for it is fine.
+    pub fn with_notepad<T>(
+        &self,
+        f: impl FnOnce(&mut Notepad, u32) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let now_ms = self.clock.elapsed_ms();
+        let mut pad = self.notepad.lock().map_err(|_| AppError::Internal {
+            message: "notepad lock poisoned".to_owned(),
+        })?;
+        f(&mut pad, now_ms)
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -95,23 +119,29 @@ impl Active {
     }
 
     pub fn elapsed_ms(&self) -> u32 {
-        u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX)
+        self.clock.elapsed_ms()
     }
 
-    /// Blocks until the files are finalized.
+    /// Blocks until the files are finalized. A discard also removes the notepad sidecar.
     pub fn finish(self, mode: StopMode) -> Result<RecordingResult, AppError> {
         self.stop_tx.send(mode).map_err(|_| AppError::Internal {
             message: "recorder thread is gone".to_owned(),
         })?;
-        self.done_rx.recv().map_err(|_| AppError::Internal {
+        let result = self.done_rx.recv().map_err(|_| AppError::Internal {
             message: "recorder thread ended without a result".to_owned(),
-        })?
+        })?;
+        if mode == StopMode::Discard {
+            if let Ok(pad) = self.notepad.lock() {
+                pad.remove_sidecar();
+            }
+        }
+        result
     }
 }
 
 /// `mic` is the device name to record, `None` for the system default.
 pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Active, AppError> {
-    let (init_tx, init_rx) = mpsc::sync_channel::<Result<(String, Option<String>), AppError>>(1);
+    let (init_tx, init_rx) = mpsc::sync_channel::<Result<Opened, AppError>>(1);
     let (stop_tx, stop_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
 
@@ -126,7 +156,12 @@ pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Activ
                     return;
                 }
             };
-            let _ = init_tx.send(Ok((rig.me.device_name.clone(), rig.mic_warning.clone())));
+            let _ = init_tx.send(Ok(Opened {
+                mic_device: rig.me.device_name.clone(),
+                mic_warning: rig.mic_warning.clone(),
+                clock: rig.clock.clone(),
+                me_path: rig.me.path.clone(),
+            }));
             let mode = loop {
                 match stop_rx.recv_timeout(LEVEL_INTERVAL) {
                     Ok(mode) => break mode,
@@ -139,16 +174,17 @@ pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Activ
         })
         .map_err(AppError::io)?;
 
-    let (mic_device, mic_warning) = init_rx.recv().map_err(|_| AppError::Internal {
+    let opened = init_rx.recv().map_err(|_| AppError::Internal {
         message: "recorder thread died during start".to_owned(),
     })??;
     Ok(Active {
-        mic_device,
-        mic_warning,
+        mic_device: opened.mic_device,
+        mic_warning: opened.mic_warning,
         stop_tx,
         done_rx,
         title,
-        started: Instant::now(),
+        clock: opened.clock,
+        notepad: Mutex::new(Notepad::new(notepad::sidecar_path(&opened.me_path))),
     })
 }
 

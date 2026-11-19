@@ -1,0 +1,405 @@
+/* The notepad window. Plain CSS, tokens from shared/tokens.css. Visual spec: design/NotepadDoc,
+   Notepad and Enhanced. Classes are np-* so they cannot collide with the other windows. */
+
+.np {
+  --np-grey: #8e8e93;
+  --np-chip: #f0f0f2;
+  min-height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, system-ui, sans-serif;
+}
+
+.np--center {
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+
+.np-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 24px;
+  border-bottom: 1px solid #f0f0f2;
+}
+
+.np-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--np-chip);
+}
+
+.np-tab {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.np-tab--on {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.np-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.np-btn--primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: #fff;
+  font-weight: 600;
+}
+
+.np-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.np-head {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: 32px 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.np-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+}
+
+.np-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.np-chip-meta {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--np-chip);
+  font-size: 12px;
+  color: #3a3a3f;
+}
+
+.np-lines,
+.np-doc {
+  flex-grow: 1;
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: 24px 24px 96px;
+}
+
+.np-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.np-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 32px;
+}
+
+.np-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--ink);
+  outline: none;
+}
+
+.np-input:focus {
+  border-bottom-color: var(--line);
+}
+
+.np-input::placeholder {
+  color: var(--np-grey);
+}
+
+.np-row--moment {
+  align-items: center;
+  color: #3a3a3f;
+  font-size: 14px;
+}
+
+.np-x {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--np-grey);
+  cursor: pointer;
+}
+
+.np-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--np-chip);
+  font-size: 11px;
+  font-weight: 600;
+  color: #3a3a3f;
+}
+
+.np-hint {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.np-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--recording);
+}
+
+.np-empty {
+  margin: 0;
+  padding: 24px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+/* Floating pill. */
+.np-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  padding: 12px 24px 16px;
+  pointer-events: none;
+}
+
+.np-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  pointer-events: auto;
+}
+
+.np-pill__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--recording);
+}
+
+.np-pill__time {
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.np-pill__btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background: var(--np-chip);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.np-pill__btn:disabled {
+  color: var(--np-grey);
+  cursor: default;
+}
+
+/* Note: my lines in primary text, Muninn's additions secondary grey. */
+.np-enhanced,
+.np-mine,
+.np-transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.np-mine {
+  gap: 6px;
+}
+
+.np-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.np-block__head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.np-block__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.np-row--read .np-block__text {
+  font-weight: 400;
+}
+
+.np-moment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.np-time {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.np-item {
+  margin: 0;
+  padding-left: 14px;
+  border-left: 2px solid #e4e4e7;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.np-item--check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.np-item--check input {
+  width: 16px;
+  height: 16px;
+  margin: 4px 0 0;
+  accent-color: var(--ink);
+}
+
+.np-item--quote {
+  font-style: normal;
+}
+
+.np-also,
+.np-plain {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #ececef;
+}
+
+.np-plain {
+  border-top: none;
+}
+
+.np-sub {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.np-also__section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.np-also__title {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--np-grey);
+}
+
+.np-secondary {
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.np-tline {
+  margin: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.np-tline--hit {
+  background: #fff3c4;
+}
+
+.np-tline__ts {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+.np-stage {
+  margin: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}

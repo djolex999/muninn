@@ -44,6 +44,8 @@ interface Props {
   report: string | null;
   error: string | null;
   onNewRecording: () => void;
+  /** Opens the finished note in the notepad window. */
+  onOpenNote: (path: string) => void;
   onCancel: () => void;
   onReprocess: () => void;
   onClose: () => void;
@@ -55,6 +57,7 @@ export function Processing({
   report,
   error,
   onNewRecording,
+  onOpenNote,
   onCancel,
   onReprocess,
   onClose,
@@ -78,7 +81,10 @@ export function Processing({
         <p className="job__path">{stage.note_path}</p>
         {details}
         <div className="job__actions">
-          <button className="btn btn--ghost job__grow" onClick={onNewRecording}>
+          <button className="btn btn--ghost job__grow" onClick={() => onOpenNote(stage.note_path)}>
+            Open note
+          </button>
+          <button className="btn btn--ghost" onClick={onNewRecording}>
             Start new recording
           </button>
           <button className="btn btn--ghost" onClick={onClose}>

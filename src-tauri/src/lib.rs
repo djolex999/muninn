@@ -5,6 +5,7 @@ mod error;
 mod keychain;
 mod meetings;
 mod models;
+mod notepad;
 mod notes;
 mod notify;
 mod pipeline;
@@ -29,6 +30,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::stop_recording,
             commands::discard_recording,
             commands::recording_status,
+            commands::notepad_upsert_line,
+            commands::notepad_remove_line,
+            commands::notepad_add_moment,
+            commands::notepad_lines,
             commands::models_status,
             commands::download_models,
             commands::cancel_download,
@@ -51,13 +56,17 @@ fn specta_builder() -> Builder<tauri::Wry> {
             meetings::open_meetings,
             meetings::take_pending_note,
             windows::open_window,
+            windows::open_notepad,
+            windows::take_pending_notepad,
         ])
         .events(collect_events![
             capture::session::Levels,
             controller::RecordingChanged,
             meetings::NoteRequested,
             models::DownloadProgress,
-            pipeline::PipelineUpdate
+            notepad::NotepadChanged,
+            pipeline::PipelineUpdate,
+            windows::NotepadRequested
         ])
 }
 

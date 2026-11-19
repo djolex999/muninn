@@ -14,8 +14,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 use chrono_tz::Europe::Belgrade;
+use serde::Serialize;
+use specta::Type;
 
 use crate::error::AppError;
+use crate::notepad::{LineKind, NoteLine, Tag};
+use crate::transcribe::fmt_ts;
 
 /// Contract version written as `muninn: 1`.
 pub const CONTRACT_VERSION: u32 = 1;
@@ -49,9 +53,166 @@ pub struct NoteMeta {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     pub meta: NoteMeta,
+    /// The summary sections only: `## Moje beleške` is split out into `my_notes`.
     pub summary_md: String,
+    /// Parsed from `## Moje beleške` (hand-edited junk lines are skipped).
+    pub my_notes: Vec<ParsedNoteLine>,
     /// Transcript lines without the `> ` quote prefix, joined by `\n`.
     pub transcript: String,
+}
+
+/// One line of `## Moje beleške` read back from a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ParsedNoteLine {
+    /// Whole seconds from the start of the recording.
+    pub ts_s: u32,
+    pub tag: Option<Tag>,
+    pub kind: LineKind,
+    pub text: String,
+}
+
+impl ParsedNoteLine {
+    /// What the note shows for a line: the same cut (whole seconds, trimmed text) the reader
+    /// gets back, so a summary built from fresh lines and one built from the note agree.
+    /// Lines with nothing to show (no text, not a moment) are dropped.
+    pub fn from_lines(lines: &[NoteLine]) -> Vec<Self> {
+        lines
+            .iter()
+            .filter_map(|l| {
+                let text = l.text.trim().to_owned();
+                (l.kind == LineKind::Moment || !text.is_empty()).then_some(Self {
+                    ts_s: l.t_ms / 1000,
+                    tag: if l.kind == LineKind::Moment { None } else { l.tag },
+                    kind: l.kind,
+                    text,
+                })
+            })
+            .collect()
+    }
+}
+
+impl ParsedNoteLine {
+    /// `[03:12] {decision} text`: braces rather than `#tag` (it would pollute Obsidian's tag
+    /// index) or `[ ]` (it collides with checkboxes). The note file prefixes it with `- `; the
+    /// summary prompt lists it as is.
+    pub fn display(&self) -> String {
+        let mut out = format!("[{}]", fmt_ts(f64::from(self.ts_s)));
+        if self.kind == LineKind::Moment {
+            out.push_str(" {moment}");
+        } else if let Some(tag) = self.tag {
+            out.push_str(match tag {
+                Tag::Action => " {action}",
+                Tag::Decision => " {decision}",
+                Tag::Question => " {question}",
+            });
+        }
+        if !self.text.is_empty() {
+            out.push(' ');
+            out.push_str(&self.text);
+        }
+        out
+    }
+}
+
+fn render_my_note(line: &ParsedNoteLine) -> String {
+    format!("- {}", line.display())
+}
+
+/// The `## Moje beleške` section, or `None` when there is nothing to write.
+fn render_my_notes_section(lines: &[NoteLine]) -> Option<String> {
+    let parsed = ParsedNoteLine::from_lines(lines);
+    if parsed.is_empty() {
+        return None;
+    }
+    let body = parsed.iter().map(render_my_note).collect::<Vec<_>>().join("\n");
+    Some(format!("{NOTES_HEADING}\n\n{body}"))
+}
+
+/// `mm:ss` or `h:mm:ss` to seconds.
+fn parse_ts(s: &str) -> Option<u32> {
+    let mut total = 0u32;
+    let parts: Vec<&str> = s.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || p.len() > 2 && i > 0 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = p.parse().ok()?;
+        if i > 0 && n >= 60 {
+            return None;
+        }
+        total = total.checked_mul(60)?.checked_add(n)?;
+    }
+    Some(total)
+}
+
+/// One list item of the section. `None` for anything that is not a note line.
+fn parse_my_note(line: &str) -> Option<ParsedNoteLine> {
+    let rest = line.trim().strip_prefix("- ").or_else(|| line.trim().strip_prefix("* "))?;
+    let rest = rest.trim_start().strip_prefix('[')?;
+    let (ts, rest) = rest.split_once(']')?;
+    let ts_s = parse_ts(ts.trim())?;
+    let rest = rest.trim();
+    let mut tag = None;
+    let mut kind = LineKind::Text;
+    let mut text = rest;
+    if let Some(after_brace) = rest.strip_prefix('{') {
+        if let Some((word, after)) = after_brace.split_once('}') {
+            let known = match word.trim().to_ascii_lowercase().as_str() {
+                "action" => Some((Some(Tag::Action), LineKind::Text)),
+                "decision" => Some((Some(Tag::Decision), LineKind::Text)),
+                "question" => Some((Some(Tag::Question), LineKind::Text)),
+                "moment" => Some((None, LineKind::Moment)),
+                _ => None,
+            };
+            if let Some((t, k)) = known {
+                tag = t;
+                kind = k;
+                text = after.trim();
+            }
+        }
+    }
+    if kind == LineKind::Text && text.is_empty() {
+        return None;
+    }
+    Some(ParsedNoteLine {
+        ts_s,
+        tag,
+        kind,
+        text: text.to_owned(),
+    })
+}
+
+/// Splits the summary region into the summary and the notepad section. The section starts at
+/// the `## Moje beleške` line and runs to the next `## ` heading; anything after it stays in
+/// the summary.
+fn split_my_notes(region: &str) -> (String, Vec<ParsedNoteLine>) {
+    let mut before = Vec::new();
+    let mut section = Vec::new();
+    let mut after = Vec::new();
+    let mut state = 0; // 0 before, 1 inside, 2 after
+    for line in region.lines() {
+        match state {
+            0 if line.trim_end() == NOTES_HEADING => state = 1,
+            0 => before.push(line),
+            1 if line.starts_with("## ") => {
+                state = 2;
+                after.push(line);
+            }
+            1 => section.push(line),
+            _ => after.push(line),
+        }
+    }
+    let my_notes = section.iter().filter_map(|l| parse_my_note(l)).collect();
+    let mut summary = before.join("\n").trim().to_owned();
+    let rest = after.join("\n");
+    if !rest.trim().is_empty() {
+        summary.push_str("\n\n");
+        summary.push_str(rest.trim());
+    }
+    (summary, my_notes)
 }
 
 /// Display title: control characters and runs of whitespace become one space; empty becomes
@@ -160,6 +321,21 @@ fn yaml_opt(s: Option<&str>) -> String {
 /// The note, exactly: frontmatter in contract order, `# Title`, the summary, the collapsed
 /// transcript callout with every transcript line prefixed `> `.
 pub fn render_note(meta: &NoteMeta, summary_md: &str, transcript: &str) -> String {
+    render_note_with_notes(meta, summary_md, &[], transcript)
+}
+
+/// `render_note` with the `## Moje beleške` section between the summary and the transcript
+/// callout. The section is left out when `my_lines` has nothing to show.
+pub fn render_note_with_notes(
+    meta: &NoteMeta,
+    summary_md: &str,
+    my_lines: &[NoteLine],
+    transcript: &str,
+) -> String {
+    let summary_block = match render_my_notes_section(my_lines) {
+        Some(section) => format!("{}\n\n{section}", summary_md.trim_end()),
+        None => summary_md.trim_end().to_owned(),
+    };
     let people = meta.people.iter().map(|p| yaml_str(p)).collect::<Vec<_>>().join(", ");
     let transcript_block = transcript
         .lines()
@@ -207,7 +383,7 @@ pub fn render_note(meta: &NoteMeta, summary_md: &str, transcript: &str) -> Strin
         meta.audio_deleted,
         yaml_opt(meta.url.as_deref()),
         meta.title,
-        summary_md.trim_end(),
+        summary_block,
         transcript_block,
     )
 }
@@ -221,11 +397,23 @@ pub fn write_note(
     summary_md: &str,
     transcript: &str,
 ) -> Result<PathBuf, AppError> {
+    write_note_with_notes(dir, started, meta, summary_md, &[], transcript)
+}
+
+/// `write_note` with the user's notepad lines (see `render_note_with_notes`).
+pub fn write_note_with_notes(
+    dir: &Path,
+    started: DateTime<FixedOffset>,
+    meta: &NoteMeta,
+    summary_md: &str,
+    my_lines: &[NoteLine],
+    transcript: &str,
+) -> Result<PathBuf, AppError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| AppError::io(format!("{}: {e}", dir.display())))?;
     let name = note_file_name(&meta.title, started);
     let stem = name.strip_suffix(".md").unwrap_or(&name);
-    let text = render_note(meta, summary_md, transcript);
+    let text = render_note_with_notes(meta, summary_md, my_lines, transcript);
     for n in 1u32.. {
         let file = if n == 1 {
             format!("{stem}.md")
@@ -403,11 +591,12 @@ fn parse_with(text: &str, loose: bool) -> Result<Note, AppError> {
         None => (body, ""),
     };
     let head = head.trim_start_matches('\n');
-    let summary_md = match head.strip_prefix("# ") {
+    let region = match head.strip_prefix("# ") {
         Some(after) => after.split_once('\n').map_or("", |(_, r)| r),
         None => head,
     }
     .trim();
+    let (summary_md, my_notes) = split_my_notes(region);
     let transcript = transcript_part
         .lines()
         .skip(1) // rest of the callout line
@@ -418,7 +607,8 @@ fn parse_with(text: &str, loose: bool) -> Result<Note, AppError> {
 
     Ok(Note {
         meta,
-        summary_md: summary_md.to_owned(),
+        summary_md,
+        my_notes,
         transcript: transcript.trim_end().to_owned(),
     })
 }
@@ -752,6 +942,175 @@ Tekst.\n\
         assert!(replace_summary_text("# no frontmatter\n", "S", "claude").is_err());
         let no_marker = old.replace("> [!note]- Transkript", "> [!note]- Drugo");
         assert!(replace_summary_text(&no_marker, "S", "claude").is_err());
+    }
+
+    // ---------- notepad section ----------
+
+    fn line(id: &str, t_ms: u32, text: &str, tag: Option<Tag>, kind: LineKind) -> NoteLine {
+        NoteLine {
+            id: id.to_owned(),
+            t_ms,
+            text: text.to_owned(),
+            tag,
+            kind,
+        }
+    }
+
+    fn pad_lines() -> Vec<NoteLine> {
+        vec![
+            line("a", 192_400, "probni zadatak pa tim", None, LineKind::Text),
+            line("b", 460_000, "sistemski dizajn!!", Some(Tag::Decision), LineKind::Text),
+            line("c", 725_900, "referal ove nedelje → ja CV", Some(Tag::Action), LineKind::Text),
+            line("d", 1_008_000, "", None, LineKind::Moment),
+            line("e", 1_110_000, "hibrid ili kancelarija?", Some(Tag::Question), LineKind::Text),
+        ]
+    }
+
+    const NOTES_GOLDEN: &str = "---\n\
+muninn: 1\n\
+source: muninn\n\
+kind: meeting\n\
+id: 2026-11-17-1405-rivian-prep\n\
+date: 2026-11-17T14:05:00+01:00\n\
+title: \"Rivian prep\"\n\
+duration_min: 38\n\
+mode: online\n\
+people: [\"Ja\", \"Oni\"]\n\
+project: null\n\
+language: sr\n\
+summary_engine: null\n\
+consent: n/a\n\
+consent_at: null\n\
+audio_deleted: false\n\
+url: null\n\
+---\n\
+\n\
+# Rivian prep\n\
+\n\
+## Sažetak\n\
+\n\
+Tekst.\n\
+\n\
+## Moje beleške\n\
+\n\
+- [03:12] probni zadatak pa tim\n\
+- [07:40] {decision} sistemski dizajn!!\n\
+- [12:05] {action} referal ove nedelje → ja CV\n\
+- [16:48] {moment}\n\
+- [18:30] {question} hibrid ili kancelarija?\n\
+\n\
+> [!note]- Transkript\n\
+> [00:00] Oni: Zdravo\n\
+> [00:05] Ja: Cao\n";
+
+    #[test]
+    fn the_notepad_section_sits_between_the_summary_and_the_transcript() {
+        let meta = NoteMeta::meeting("Rivian prep", started(), 38, "sr", None, false);
+        let out = render_note_with_notes(
+            &meta,
+            "## Sažetak\n\nTekst.\n",
+            &pad_lines(),
+            "[00:00] Oni: Zdravo\n[00:05] Ja: Cao",
+        );
+        assert_eq!(out, NOTES_GOLDEN);
+    }
+
+    #[test]
+    fn no_lines_means_no_section_and_the_old_bytes() {
+        let meta = NoteMeta::meeting("Rivian prep", started(), 38, "sr", None, false);
+        let tr = "[00:00] Oni: Zdravo\n[00:05] Ja: Cao";
+        assert_eq!(render_note_with_notes(&meta, "## Sažetak\n\nTekst.\n", &[], tr), GOLDEN);
+        // Lines with nothing to show count as none.
+        let blank = [line("a", 1_000, "   ", Some(Tag::Action), LineKind::Text)];
+        assert_eq!(render_note_with_notes(&meta, "## Sažetak\n\nTekst.\n", &blank, tr), GOLDEN);
+    }
+
+    #[test]
+    fn the_notepad_round_trips_through_the_file() {
+        let note = parse_note(NOTES_GOLDEN).unwrap();
+        assert_eq!(note.summary_md, "## Sažetak\n\nTekst.");
+        assert_eq!(note.transcript, "[00:00] Oni: Zdravo\n[00:05] Ja: Cao");
+        let want = vec![
+            ParsedNoteLine { ts_s: 192, tag: None, kind: LineKind::Text, text: "probni zadatak pa tim".to_owned() },
+            ParsedNoteLine { ts_s: 460, tag: Some(Tag::Decision), kind: LineKind::Text, text: "sistemski dizajn!!".to_owned() },
+            ParsedNoteLine { ts_s: 725, tag: Some(Tag::Action), kind: LineKind::Text, text: "referal ove nedelje → ja CV".to_owned() },
+            ParsedNoteLine { ts_s: 1008, tag: None, kind: LineKind::Moment, text: String::new() },
+            ParsedNoteLine { ts_s: 1110, tag: Some(Tag::Question), kind: LineKind::Text, text: "hibrid ili kancelarija?".to_owned() },
+        ];
+        assert_eq!(note.my_notes, want);
+        assert_eq!(note.my_notes, ParsedNoteLine::from_lines(&pad_lines()));
+    }
+
+    #[test]
+    fn hour_long_stamps_use_h_mm_ss_and_read_back() {
+        let lines = [line("a", 3_725_000, "kasno", None, LineKind::Text)];
+        let meta = NoteMeta::meeting("T", started(), 70, "sr", None, false);
+        let out = render_note_with_notes(&meta, "S", &lines, "");
+        assert!(out.contains("\n- [1:02:05] kasno\n"), "{out}");
+        assert_eq!(parse_note(&out).unwrap().my_notes[0].ts_s, 3725);
+    }
+
+    #[test]
+    fn hand_edited_junk_is_skipped_and_the_read_never_fails() {
+        let text = NOTES_GOLDEN.replace(
+            "- [16:48] {moment}\n",
+            "- [16:48] {moment}\nslobodan tekst bez liste\n- [xx:yy] pokvaren\n- [99:99:99] pokvaren sat\n- [05:00]\n- [5] bez minuta\n* [06:00] {QUESTION}  zvezdica i velika slova\n- [07:00] {nepoznato} ostaje u tekstu\n",
+        );
+        let notes = parse_note(&text).unwrap().my_notes;
+        let texts: Vec<_> = notes.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "probni zadatak pa tim",
+                "sistemski dizajn!!",
+                "referal ove nedelje → ja CV",
+                "",
+                "zvezdica i velika slova",
+                "{nepoznato} ostaje u tekstu",
+                "hibrid ili kancelarija?",
+            ]
+        );
+        assert_eq!(notes[4].tag, Some(Tag::Question));
+        assert_eq!(notes[5].tag, None);
+    }
+
+    #[test]
+    fn a_note_without_the_section_has_no_my_notes() {
+        let note = parse_note(GOLDEN).unwrap();
+        assert!(note.my_notes.is_empty());
+        assert_eq!(note.summary_md, "## Sažetak\n\nTekst.");
+    }
+
+    #[test]
+    fn a_heading_after_the_notepad_section_stays_in_the_summary() {
+        let text = NOTES_GOLDEN.replace("\n\n> [!note]- Transkript", "\n\n## Još nešto\nvažno\n\n> [!note]- Transkript");
+        let note = parse_note(&text).unwrap();
+        assert_eq!(note.my_notes.len(), 5);
+        assert_eq!(note.summary_md, "## Sažetak\n\nTekst.\n\n## Još nešto\nvažno");
+    }
+
+    #[test]
+    fn replace_summary_keeps_the_rendered_notepad_section() {
+        let meta = meta_with(Some("claude"));
+        let old = render_note_with_notes(&meta, OLD_SUMMARY, &pad_lines(), TRANSCRIPT);
+        let new = replace_summary_text(&old, NEW_SUMMARY, "ollama").unwrap();
+        let expected = render_note_with_notes(&meta_with(Some("ollama")), NEW_SUMMARY, &pad_lines(), TRANSCRIPT);
+        assert_eq!(new, expected);
+        let note = parse_note(&new).unwrap();
+        assert_eq!(note.my_notes.len(), 5);
+        assert_eq!(note.summary_md, NEW_SUMMARY.trim());
+    }
+
+    #[test]
+    fn write_note_with_notes_reads_back_from_disk() {
+        let dir = temp_dir("pad");
+        let meta = meta_with(None);
+        let path = write_note_with_notes(&dir, started(), &meta, "## Sažetak\n\nX", &pad_lines(), TRANSCRIPT).unwrap();
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.my_notes.len(), 5);
+        assert_eq!(note.summary_md, "## Sažetak\n\nX");
+        assert_eq!(note.transcript, TRANSCRIPT);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

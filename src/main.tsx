@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { Meetings } from "./meetings/Meetings";
+import { Notepad } from "./notepad/Notepad";
 import { Popover } from "./popover/Popover";
 import { Settings } from "./settings/Settings";
 import "./shared/tokens.css";
@@ -21,6 +22,8 @@ function screenFor(windowLabel: string): ReactElement | null {
       return <Meetings />;
     case "settings":
       return <Settings />;
+    case "notepad":
+      return <Notepad />;
     default:
       return null;
   }

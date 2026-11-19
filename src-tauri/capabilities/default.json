@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Popover window permissions",
-  "windows": ["popover", "meetings", "settings"],
+  "windows": ["popover", "meetings", "settings", "notepad"],
   "permissions": ["core:default"]
 }

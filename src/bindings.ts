@@ -15,6 +15,17 @@ export const commands = {
 	/**  Stop and delete both files. */
 	discardRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_recording", undefined, options),
 	recordingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingStatus_Serialize>("recording_status", undefined, options),
+	/**
+	 *  Adds or edits one notepad line of the running recording. The line's time is when Rust first
+	 *  sees its `id`; later edits keep it. Empty text on an unseen id is ignored, and a known line
+	 *  whose text becomes empty is removed.
+	 */
+	notepadUpsertLine: (id: string, text: string, tag: Tag | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("notepad_upsert_line", { id, text, tag }, options),
+	notepadRemoveLine: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("notepad_remove_line", { id }, options),
+	/**  Marks the current moment, the same as the global shortcut. */
+	notepadAddMoment: (options?: InvokeOptions) => __TAURI_INVOKE<NoteLine_Serialize>("notepad_add_moment", undefined, options),
+	/**  All lines so far, so a re-opened window restores its state. */
+	notepadLines: (options?: InvokeOptions) => __TAURI_INVOKE<NoteLine_Serialize[]>("notepad_lines", undefined, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -59,6 +70,15 @@ export const commands = {
 	/**  The note the popover asked for before the Meetings window existed (cleared on read). */
 	takePendingNote: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_note", undefined, options),
 	openWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_window", { label }, options),
+	/**
+	 *  Opens (or focuses) the notepad window. With a `path` it shows that note; without one it shows
+	 *  the live recording (or, when nothing records, an empty state). A window that does not exist
+	 *  yet reads the pending path with `take_pending_notepad` when it starts; an open one hears
+	 *  `NotepadRequested`.
+	 */
+	openNotepad: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_notepad", { path }, options),
+	/**  The note path the notepad window was asked to show before it existed (cleared on read). */
+	takePendingNotepad: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_notepad", undefined, options),
 };
 
 /** Events */
@@ -66,6 +86,8 @@ export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	levels: makeEvent<Levels, Levels>("levels"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
+	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
+	notepadRequested: makeEvent<NotepadRequested_Serialize, NotepadRequested_Deserialize>("notepad-requested"),
 	pipelineUpdate: makeEvent<PipelineUpdate, PipelineUpdate>("pipeline-update"),
 	recordingChanged: makeEvent<RecordingChanged_Serialize, RecordingChanged_Deserialize>("recording-changed"),
 };
@@ -74,7 +96,7 @@ export const events = {
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
 export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
-export type AppWindow = "meetings" | "settings";
+export type AppWindow = "meetings" | "settings" | "notepad";
 
 export type DownloadProgress = {
 	file: string,
@@ -100,11 +122,33 @@ export type Levels = {
 	them_idle_ms: number,
 };
 
+export type LineKind = "Text" | "Moment";
+
 export type ModelsStatus = {
 	turbo_present: boolean,
 	vad_present: boolean,
 	dir: string,
 	downloading: boolean,
+};
+
+export type NoteLine = NoteLine_Serialize | NoteLine_Deserialize;
+
+export type NoteLine_Deserialize = {
+	id: string,
+	/**  Session-clock milliseconds when this `id` was first seen. Never changed by later edits. */
+	t_ms: number,
+	text: string,
+	tag?: Tag | null,
+	kind: LineKind,
+};
+
+export type NoteLine_Serialize = {
+	id: string,
+	/**  Session-clock milliseconds when this `id` was first seen. Never changed by later edits. */
+	t_ms: number,
+	text: string,
+	tag: Tag | null,
+	kind: LineKind,
 };
 
 export type NoteList = NoteList_Serialize | NoteList_Deserialize;
@@ -176,6 +220,8 @@ export type NoteView_Deserialize = {
 	language: string,
 	summary_engine?: string | null,
 	summary_md: string,
+	/**  The lines from `## Moje beleške` (empty for notes without the section). */
+	my_notes: ParsedNoteLine_Deserialize[],
 	transcript: TranscriptLine[],
 	raw_path: string,
 };
@@ -187,8 +233,52 @@ export type NoteView_Serialize = {
 	language: string,
 	summary_engine: string | null,
 	summary_md: string,
+	/**  The lines from `## Moje beleške` (empty for notes without the section). */
+	my_notes: ParsedNoteLine_Serialize[],
 	transcript: TranscriptLine[],
 	raw_path: string,
+};
+
+/**
+ *  Emitted when lines change outside the notepad window's own edits (the global moment
+ *  shortcut), so an open window can reload with `notepad_lines`.
+ */
+export type NotepadChanged = {
+	lines: number,
+};
+
+/**  Asks the notepad window which note to show. `path: None` means the live recording. */
+export type NotepadRequested = NotepadRequested_Serialize | NotepadRequested_Deserialize;
+
+/**  Asks the notepad window which note to show. `path: None` means the live recording. */
+export type NotepadRequested_Deserialize = {
+	path?: string | null,
+};
+
+/**  Asks the notepad window which note to show. `path: None` means the live recording. */
+export type NotepadRequested_Serialize = {
+	path: string | null,
+};
+
+/**  One line of `## Moje beleške` read back from a note. */
+export type ParsedNoteLine = ParsedNoteLine_Serialize | ParsedNoteLine_Deserialize;
+
+/**  One line of `## Moje beleške` read back from a note. */
+export type ParsedNoteLine_Deserialize = {
+	/**  Whole seconds from the start of the recording. */
+	ts_s: number,
+	tag?: Tag | null,
+	kind: LineKind,
+	text: string,
+};
+
+/**  One line of `## Moje beleške` read back from a note. */
+export type ParsedNoteLine_Serialize = {
+	/**  Whole seconds from the start of the recording. */
+	ts_s: number,
+	tag: Tag | null,
+	kind: LineKind,
+	text: string,
 };
 
 export type PingReply = {
@@ -351,6 +441,8 @@ export type StartInfo_Serialize = {
 };
 
 export type Summarizer = "Claude" | "Ollama";
+
+export type Tag = "Action" | "Decision" | "Question";
 
 export type TranscriptLine = {
 	/**  `mm:ss` (or `h:mm:ss`), empty if the line had no timestamp. */

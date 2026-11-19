@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use specta::Type;
 
 use crate::error::AppError;
-use crate::notes;
+use crate::notes::{self, ParsedNoteLine};
 use crate::settings::{Settings, Summarizer};
 
 /// Copied VERBATIM from meet.py. Do not reword: new instructions (vocabulary, notepad outline,
@@ -65,11 +65,18 @@ fn summary_err(message: impl std::fmt::Display) -> AppError {
 
 /// The user message. `today` is the note's date (Europe/Belgrade), not the wall clock, so a rerun
 /// weeks later still resolves "do petka" against the meeting date.
+///
+/// `notepad` are the user's own lines from the meeting. When there are any, a block in Serbian
+/// goes after everything else: the summary is built around them, and every item that comes from
+/// one of them ends with `<!--L:n-->` (n counts the lines from 1). The system prompt is not
+/// touched, so the block stays inside its five sections. Without lines the message is
+/// byte-identical to the one before the notepad existed.
 pub fn build_user_message(
     title: &str,
     transcript: &str,
     vocabulary: &[String],
     today: NaiveDate,
+    notepad: &[ParsedNoteLine],
 ) -> String {
     let mut msg = format!("Naslov: {title}\n\nTranskript:\n{transcript}");
     if !vocabulary.is_empty() {
@@ -82,8 +89,21 @@ pub fn build_user_message(
         "\n\nDanas je {}. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.",
         today.format("%Y-%m-%d")
     ));
+    if !notepad.is_empty() {
+        msg.push_str(NOTEPAD_INTRO);
+        for line in notepad {
+            msg.push('\n');
+            msg.push_str(&line.display());
+        }
+        msg.push_str("\n\n");
+        msg.push_str(NOTEPAD_RULES);
+    }
     msg
 }
+
+const NOTEPAD_INTRO: &str = "\n\nMoje beleške tokom sastanka (vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.";
+
+const NOTEPAD_RULES: &str = "{action} linije idu u Akcije kao \"- [ ] Ja: ...\" ili \"- [ ] Oni: ...\" sa (rok: YYYY-MM-DD) ako je rok pomenut; {decision} u Odluke; {question} koje nije dobilo odgovor ide u Otvorena pitanja i u Follow-up mejl; {moment} zameni tačnim citatom iz transkripta u to vreme (u Sažetak, kao stavka koja počinje sa > ); na kraju svake stavke koja potiče iz moje linije dodaj komentar <!--L:n--> gde je n redni broj moje linije počevši od 1; ostalo što nisam zabeležio napiši bez komentara.";
 
 /// Removes `<think>...</think>` blocks (reasoning models like qwen3) and trims. An unclosed
 /// `<think>` (a reply cut off mid-thought) drops everything after it.
@@ -232,11 +252,13 @@ pub async fn summarize(
     transcript: &str,
     vocabulary: &[String],
     date: NaiveDate,
+    notepad: &[ParsedNoteLine],
 ) -> Result<Summary, AppError> {
-    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date).await
+    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad).await
 }
 
 /// `summarize` with the Claude base URL as a parameter, for tests.
+#[allow(clippy::too_many_arguments)]
 async fn summarize_at(
     claude_base_url: &str,
     settings: &Settings,
@@ -245,8 +267,9 @@ async fn summarize_at(
     transcript: &str,
     vocabulary: &[String],
     date: NaiveDate,
+    notepad: &[ParsedNoteLine],
 ) -> Result<Summary, AppError> {
-    let user_message = build_user_message(title, transcript, vocabulary, date);
+    let user_message = build_user_message(title, transcript, vocabulary, date, notepad);
     let markdown = match settings.summarizer {
         Summarizer::Claude => {
             let key = key_lookup()?
@@ -327,6 +350,7 @@ async fn rerun_at(
         &note.transcript,
         &settings.vocabulary,
         date,
+        &note.my_notes,
     )
     .await?;
     notes::replace_summary(&path, &summary.markdown, summary.engine)?;
@@ -434,7 +458,7 @@ mod tests {
 
     #[test]
     fn user_message_is_exact() {
-        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day());
+        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
         assert_eq!(
             msg,
             "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga."
@@ -446,8 +470,45 @@ mod tests {
     #[test]
     fn user_message_lists_the_vocabulary_before_the_date() {
         let vocab = vec!["Muninn".to_owned(), "GrowthQ".to_owned()];
-        let msg = build_user_message("T", "x", &vocab, day());
+        let msg = build_user_message("T", "x", &vocab, day(), &[]);
         assert!(msg.contains("\n\nIspravni nazivi i termini (piši tačno ovako): Muninn, GrowthQ.\n\nDanas je 2026-11-19."));
+    }
+
+    fn pad() -> Vec<ParsedNoteLine> {
+        use crate::notepad::{LineKind, Tag};
+        let l = |ts_s, tag, kind, text: &str| ParsedNoteLine { ts_s, tag, kind, text: text.to_owned() };
+        vec![
+            l(192, None, LineKind::Text, "probni zadatak pa tim"),
+            l(460, Some(Tag::Decision), LineKind::Text, "sistemski dizajn!!"),
+            l(1008, None, LineKind::Moment, ""),
+            l(3725, Some(Tag::Question), LineKind::Text, "hibrid ili kancelarija?"),
+        ]
+    }
+
+    #[test]
+    fn user_message_with_notepad_lines_appends_the_outline_block_and_nothing_else_changes() {
+        let plain = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
+        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &pad());
+        // The part before the block is the old message, byte for byte.
+        assert!(msg.starts_with(&plain));
+        let block = &msg[plain.len()..];
+        assert_eq!(
+            block,
+            "\n\nMoje beleške tokom sastanka (vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.\n\
+[03:12] probni zadatak pa tim\n\
+[07:40] {decision} sistemski dizajn!!\n\
+[16:48] {moment}\n\
+[1:02:05] {question} hibrid ili kancelarija?\n\n\
+{action} linije idu u Akcije kao \"- [ ] Ja: ...\" ili \"- [ ] Oni: ...\" sa (rok: YYYY-MM-DD) ako je rok pomenut; {decision} u Odluke; {question} koje nije dobilo odgovor ide u Otvorena pitanja i u Follow-up mejl; {moment} zameni tačnim citatom iz transkripta u to vreme (u Sažetak, kao stavka koja počinje sa > ); na kraju svake stavke koja potiče iz moje linije dodaj komentar <!--L:n--> gde je n redni broj moje linije počevši od 1; ostalo što nisam zabeležio napiši bez komentara."
+        );
+    }
+
+    #[test]
+    fn the_system_prompt_is_untouched_by_the_notepad() {
+        // Decision 2 of _rules.md: the prompt stays verbatim, new instructions are user-message only.
+        assert!(!SYSTEM_PROMPT.contains("beleške tokom"));
+        assert!(!SYSTEM_PROMPT.contains("<!--L:"));
+        assert_eq!(SYSTEM_PROMPT.matches("\n## ").count(), 5, "five sections");
     }
 
     #[test]
@@ -540,17 +601,17 @@ mod tests {
     fn claude_without_a_key_fails_before_any_request() {
         let settings = Settings::default();
         let none = || Ok(None);
-        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day())).unwrap_err();
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day(), &[])).unwrap_err();
         assert!(err.to_string().contains("no Claude API key"), "{err}");
         let blank = || Ok(Some("  ".to_owned()));
-        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day())).is_err());
+        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day(), &[])).is_err());
     }
 
     #[test]
     fn a_keychain_error_is_passed_on() {
         let settings = Settings::default();
         let denied = || Err(AppError::Keychain { message: "denied".to_owned() });
-        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day())).unwrap_err();
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day(), &[])).unwrap_err();
         assert!(matches!(err, AppError::Keychain { .. }));
     }
 
@@ -560,13 +621,13 @@ mod tests {
         let settings = Settings::default();
         let key = || Ok(Some(" sk-k \n".to_owned()));
         let vocab = vec!["Muninn".to_owned()];
-        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day())).unwrap();
+        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day(), &[])).unwrap();
         assert_eq!(out, Summary { markdown: "## Sažetak\nOK".to_owned(), engine: "claude" });
         let req = rx.recv().unwrap();
         assert_eq!(req.header("x-api-key"), Some("sk-k"));
         assert_eq!(
             req.json()["messages"][0]["content"],
-            build_user_message("Naslov", "[00:00] Ja: a", &vocab, day())
+            build_user_message("Naslov", "[00:00] Ja: a", &vocab, day(), &[])
         );
     }
 
@@ -579,7 +640,7 @@ mod tests {
             ..Settings::default()
         };
         let no_key = || -> Result<Option<String>, AppError> { panic!("the Ollama path must not read the key") };
-        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day())).unwrap();
+        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day(), &[])).unwrap();
         assert_eq!(out.engine, "ollama");
     }
 
@@ -633,11 +694,39 @@ mod tests {
         let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
         assert_eq!(
             sent,
-            build_user_message("Rivian prep", "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao", &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap())
+            build_user_message("Rivian prep", "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao", &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(), &[])
         );
         let note = notes::read_note(&path).unwrap();
         assert_eq!(note.summary_md, "## Sažetak\nDobro.");
         assert_eq!(note.transcript, "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rerun_reads_my_notes_back_from_the_note_and_keeps_the_section() {
+        use crate::notepad::{LineKind, NoteLine, Tag};
+        use chrono::TimeZone;
+        let dir = temp_dir("rerun-pad");
+        let started = chrono_tz::Europe::Belgrade
+            .with_ymd_and_hms(2026, 11, 17, 14, 5, 0)
+            .unwrap()
+            .fixed_offset();
+        let meta = notes::NoteMeta::meeting("Rivian prep", started, 38, "sr", Some("claude"), false);
+        let lines = [
+            NoteLine { id: "a".to_owned(), t_ms: 192_300, text: "probni zadatak".to_owned(), tag: Some(Tag::Action), kind: LineKind::Text },
+            NoteLine { id: "b".to_owned(), t_ms: 400_000, text: String::new(), tag: None, kind: LineKind::Moment },
+        ];
+        let path = notes::write_note_with_notes(&dir, started, &meta, &failure_text("x"), &lines, "[00:00] Oni: Zdravo").unwrap();
+
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+
+        let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert!(sent.contains("\n[03:12] {action} probni zadatak\n[06:40] {moment}\n\n{action} linije"), "{sent}");
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.summary_md, "## Sažetak\nDobro.");
+        assert_eq!(note.my_notes.len(), 2, "the raw section is not touched by a rerun");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
