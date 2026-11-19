@@ -162,8 +162,14 @@ pub fn run() {
             vir_hook::start(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Muninn");
+        .build(tauri::generate_context!())
+        .expect("error while building Muninn")
+        .run(|app, event| {
+            // A quit while recording stops and keeps the recording first.
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                controller::on_exit_requested(app, &api);
+            }
+        });
 }
 
 #[cfg(test)]

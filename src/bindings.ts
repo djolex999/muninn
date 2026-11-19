@@ -23,7 +23,7 @@ export const commands = {
 	/**  Records a 10 s voice comment for a moment note; it stops itself and is appended to the note. */
 	startVoiceComment: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_voice_comment", { notePath }, options),
 	/**  Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`). */
-	stopRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingResult>("stop_recording", undefined, options),
+	stopRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingResult_Serialize>("stop_recording", undefined, options),
 	/**  Stop and delete both files. */
 	discardRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_recording", undefined, options),
 	recordingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingStatus_Serialize>("recording_status", undefined, options),
@@ -604,7 +604,9 @@ export type RecordingChanged_Serialize = {
 	mic_device: string | null,
 };
 
-export type RecordingResult = {
+export type RecordingResult = RecordingResult_Serialize | RecordingResult_Deserialize;
+
+export type RecordingResult_Deserialize = {
 	kind: SessionKind,
 	title: string,
 	/**  RFC 3339, Europe/Belgrade offset. */
@@ -626,6 +628,40 @@ export type RecordingResult = {
 	mic_device: string,
 	mic_channels: number,
 	mic_channel_peaks: (number | null)[],
+	/**
+	 *  Set when the recording was kept but something went wrong after it (one track failed, or
+	 *  the note could not be queued). Says where the audio is.
+	 */
+	problem?: string | null,
+};
+
+export type RecordingResult_Serialize = {
+	kind: SessionKind,
+	title: string,
+	/**  RFC 3339, Europe/Belgrade offset. */
+	started_at: string,
+	me_path: string,
+	/**  Where the system-audio track would be. Does not exist for an idea or a clip. */
+	them_path: string,
+	duration_ms: number,
+	xruns: number,
+	me_gaps: number,
+	them_gaps: number,
+	/**  16 kHz frames written per track; equal (within a frame or two) when aligned. */
+	me_frames: number,
+	them_frames: number,
+	/**
+	 *  The microphone that was actually recorded, its channel count and per-channel peaks
+	 *  (before the mono downmix): explains a quiet "Me" track.
+	 */
+	mic_device: string,
+	mic_channels: number,
+	mic_channel_peaks: (number | null)[],
+	/**
+	 *  Set when the recording was kept but something went wrong after it (one track failed, or
+	 *  the note could not be queued). Says where the audio is.
+	 */
+	problem: string | null,
 };
 
 export type RecordingStatus = RecordingStatus_Serialize | RecordingStatus_Deserialize;

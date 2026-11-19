@@ -19,7 +19,7 @@ use tauri_specta::Event;
 use super::clock::SessionClock;
 use super::input::{self, TrackShared};
 use super::tap::SystemTap;
-use super::writer::{self, Msg, WriterHandle};
+use super::writer::{self, Msg, WriterHandle, WriterReport};
 use crate::error::AppError;
 use crate::notepad::{self, Notepad};
 
@@ -75,6 +75,9 @@ pub struct RecordingResult {
     pub mic_device: String,
     pub mic_channels: u32,
     pub mic_channel_peaks: Vec<f32>,
+    /// Set when the recording was kept but something went wrong after it (one track failed, or
+    /// the note could not be queued). Says where the audio is.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -433,8 +436,7 @@ impl Rig {
             let _ = std::fs::remove_file(&me_path);
             let _ = std::fs::remove_file(&them_path);
         }
-        let me = me?;
-        let them = them.transpose()?.unwrap_or_default();
+        let (me, them, problem) = combine_tracks(me, them, &me_path, &them_path)?;
         Ok(RecordingResult {
             kind,
             title,
@@ -450,7 +452,44 @@ impl Rig {
             mic_device,
             mic_channels,
             mic_channel_peaks,
+            problem,
         })
+    }
+}
+
+/// Both writers' outcomes in one. A failed track never hides the other: with one healthy track
+/// the recording is kept and `problem` names the failed file; only with no healthy track left is
+/// it an error, and that error names every file, so nothing is stranded without a trace.
+fn combine_tracks(
+    me: Result<WriterReport, AppError>,
+    them: Option<Result<WriterReport, AppError>>,
+    me_path: &Path,
+    them_path: &Path,
+) -> Result<(WriterReport, WriterReport, Option<String>), AppError> {
+    let (me_shown, them_shown) = (me_path.display(), them_path.display());
+    match (me, them) {
+        (Ok(me), None) => Ok((me, WriterReport::default(), None)),
+        (Ok(me), Some(Ok(them))) => Ok((me, them, None)),
+        (Ok(me), Some(Err(e))) => Ok((
+            me,
+            WriterReport::default(),
+            Some(format!(
+                "The system-audio track failed ({e}); {them_shown} may be incomplete. Your track is at {me_shown}."
+            )),
+        )),
+        (Err(e), Some(Ok(them))) => Ok((
+            WriterReport::default(),
+            them,
+            Some(format!(
+                "The microphone track failed ({e}); {me_shown} may be incomplete. The others' track is at {them_shown}."
+            )),
+        )),
+        (Err(e), None) => Err(AppError::capture(format!(
+            "the microphone track failed ({e}); whatever was written is at {me_shown}"
+        ))),
+        (Err(me_err), Some(Err(them_err))) => Err(AppError::capture(format!(
+            "both tracks failed (microphone: {me_err}; system audio: {them_err}); whatever was written is at {me_shown} and {them_shown}"
+        ))),
     }
 }
 
@@ -509,6 +548,49 @@ mod tests {
             .unwrap()
             .with_timezone(&Belgrade);
         assert_eq!(unique_stamp(late, |_| false), "2026-11-20_0030");
+    }
+
+    fn report(frames: u64) -> Result<WriterReport, AppError> {
+        Ok(WriterReport { out_frames: frames, gaps: 0 })
+    }
+
+    fn broken() -> Result<WriterReport, AppError> {
+        Err(AppError::io("disk full"))
+    }
+
+    // A3: before the fix `me?` ran first and `them.transpose()?` second, so one failed track
+    // discarded the whole result (and the error named no file).
+    #[test]
+    fn one_failed_track_keeps_the_healthy_one_and_names_the_failed_file() {
+        let (me, them) = (Path::new("/raw/a_me.wav"), Path::new("/raw/a_them.wav"));
+
+        let (m, t, problem) = combine_tracks(broken(), Some(report(160)), me, them).unwrap();
+        assert_eq!((m.out_frames, t.out_frames), (0, 160));
+        let problem = problem.unwrap();
+        assert!(problem.contains("/raw/a_me.wav") && problem.contains("/raw/a_them.wav"), "{problem}");
+        assert!(problem.contains("disk full"), "{problem}");
+
+        let (m, t, problem) = combine_tracks(report(320), Some(broken()), me, them).unwrap();
+        assert_eq!((m.out_frames, t.out_frames), (320, 0));
+        assert!(problem.unwrap().contains("/raw/a_them.wav"));
+    }
+
+    #[test]
+    fn no_healthy_track_is_an_error_that_names_every_file() {
+        let (me, them) = (Path::new("/raw/a_me.wav"), Path::new("/raw/a_them.wav"));
+        let both = combine_tracks(broken(), Some(broken()), me, them).unwrap_err().to_string();
+        assert!(both.contains("/raw/a_me.wav") && both.contains("/raw/a_them.wav"), "{both}");
+        let mic_only = combine_tracks(broken(), None, me, them).unwrap_err().to_string();
+        assert!(mic_only.contains("/raw/a_me.wav"), "{mic_only}");
+    }
+
+    #[test]
+    fn healthy_tracks_have_no_problem() {
+        let (me, them) = (Path::new("/raw/a_me.wav"), Path::new("/raw/a_them.wav"));
+        let (m, t, problem) = combine_tracks(report(5), Some(report(6)), me, them).unwrap();
+        assert_eq!((m.out_frames, t.out_frames, problem), (5, 6, None));
+        let (_, t, problem) = combine_tracks(report(5), None, me, them).unwrap();
+        assert_eq!((t.out_frames, problem), (0, None));
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! The audio is never deleted here (M4 decides that). A missing model, a failure or a cancel
 //! keeps both WAVs, and `reprocess` can run them again.
 
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -384,6 +386,21 @@ struct Shared {
     cancel: AtomicBool,
     next_id: AtomicU32,
     last: Mutex<Option<PipelineUpdate>>,
+    /// The kind each queued `me_path` was made as, so `reprocess` runs an idea as an idea, an
+    /// in-person recording with its consent time, and so on. In memory: the UI only offers
+    /// Reprocess for a job of this session.
+    kinds: Mutex<HashMap<PathBuf, JobKind>>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            cancel: AtomicBool::new(false),
+            next_id: AtomicU32::new(1),
+            last: Mutex::new(None),
+            kinds: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 /// Handle to the worker thread, kept in app state.
@@ -392,22 +409,37 @@ pub struct Pipeline {
     shared: Arc<Shared>,
 }
 
+/// Runs every job in turn. A job that panics is reported through `failed` and the loop goes on:
+/// a dead worker would refuse every later job for the rest of the session.
+fn work_loop(rx: mpsc::Receiver<Job>, mut run: impl FnMut(&Job), mut failed: impl FnMut(&Job, String)) {
+    for job in rx {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| run(&job))) {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            failed(&job, format!("internal error while making the note ({detail}). The audio is kept."));
+        }
+    }
+}
+
 impl Pipeline {
     pub fn start(app: AppHandle) -> Result<Self, AppError> {
         let (tx, rx) = mpsc::channel::<Job>();
-        let shared = Arc::new(Shared {
-            cancel: AtomicBool::new(false),
-            next_id: AtomicU32::new(1),
-            last: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new());
         let worker_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("pipeline".to_owned())
             .spawn(move || {
-                for job in rx {
-                    worker_shared.cancel.store(false, Ordering::SeqCst);
-                    process(&app, &worker_shared, &job);
-                }
+                work_loop(
+                    rx,
+                    |job| {
+                        worker_shared.cancel.store(false, Ordering::SeqCst);
+                        process(&app, &worker_shared, job);
+                    },
+                    |job, message| publish(&app, &worker_shared, job, Stage::Failed { message }),
+                );
             })
             .map_err(AppError::io)?;
         Ok(Self { tx, shared })
@@ -424,6 +456,9 @@ impl Pipeline {
         them_path: PathBuf,
     ) -> Result<u32, AppError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut kinds) = self.shared.kinds.lock() {
+            kinds.insert(me_path.clone(), kind.clone());
+        }
         self.tx
             .send(Job {
                 id,
@@ -440,7 +475,8 @@ impl Pipeline {
         Ok(id)
     }
 
-    /// Runs the two saved WAVs again (after a failure, a cancel or a missing model).
+    /// Runs the two saved WAVs again (after a failure, a cancel or a missing model), as the same
+    /// kind of job they were first queued as. A path this session never queued runs as a meeting.
     pub fn reprocess(&self, me_path: PathBuf, them_path: PathBuf, title: String) -> Result<u32, AppError> {
         if !me_path.is_file() {
             return Err(AppError::io(format!("{} does not exist", me_path.display())));
@@ -448,7 +484,14 @@ impl Pipeline {
         let started = started_from_raw_name(&me_path)
             .unwrap_or_else(|| chrono::Utc::now().with_timezone(&Belgrade).fixed_offset());
         let duration_ms = wav_duration_ms(&me_path)?;
-        self.enqueue(JobKind::Meeting, title, started, duration_ms, me_path, them_path)
+        let kind = self
+            .shared
+            .kinds
+            .lock()
+            .ok()
+            .and_then(|kinds| kinds.get(&me_path).cloned())
+            .unwrap_or(JobKind::Meeting);
+        self.enqueue(kind, title, started, duration_ms, me_path, them_path)
     }
 
     /// Cancels the job that is running now (the transcriber stops within about a second).
@@ -959,6 +1002,86 @@ mod tests {
         let t = started_from_raw_name(Path::new("2026-07-01_090542_2_me.wav")).unwrap();
         assert_eq!(t.to_rfc3339(), "2026-07-01T09:05:42+02:00");
         assert!(started_from_raw_name(Path::new("1731990000_me.wav")).is_none());
+    }
+
+    fn write_wav(path: &Path, frames: u32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..frames {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    fn test_pipeline() -> (Pipeline, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::channel();
+        (Pipeline { tx, shared: Arc::new(Shared::new()) }, rx)
+    }
+
+    // D1: before the fix `reprocess` always queued `JobKind::Meeting`.
+    #[test]
+    fn reprocess_runs_a_job_again_as_the_kind_it_was_queued_as() {
+        let dir = temp_dir("reprocess-kind");
+        let (pipeline, rx) = test_pipeline();
+        let started = chrono::Utc::now().fixed_offset();
+        let kinds = [
+            JobKind::Idea,
+            JobKind::InPerson { consent_at: "00:07".to_owned(), mail_after: true },
+            JobKind::Comment { note_path: dir.join("Moments/m.md") },
+        ];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let me = dir.join(format!("2026-11-19_090{i}_me.wav"));
+            let them = dir.join(format!("2026-11-19_090{i}_them.wav"));
+            write_wav(&me, 16_000);
+            pipeline
+                .enqueue(kind.clone(), "T".to_owned(), started, 1000, me.clone(), them.clone())
+                .unwrap();
+            assert_eq!(rx.recv().unwrap().kind, kind);
+            pipeline.reprocess(me, them, "T".to_owned()).unwrap();
+            let again = rx.recv().unwrap();
+            assert_eq!(again.kind, kind, "reprocess changed the job kind");
+            assert_eq!(again.duration_ms, 1000);
+        }
+        // A recording this session never queued still runs (as a meeting, the old default).
+        let stray = dir.join("2026-11-19_0959_me.wav");
+        write_wav(&stray, 160);
+        pipeline.reprocess(stray, dir.join("x_them.wav"), "T".to_owned()).unwrap();
+        assert_eq!(rx.recv().unwrap().kind, JobKind::Meeting);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A12+B2: before the fix the worker loop had no `catch_unwind`, so a panic in one job ended
+    // the thread, the job never reported, and every later job was refused.
+    #[test]
+    fn a_panicking_job_is_reported_failed_and_the_next_job_still_runs() {
+        let (pipeline, rx) = test_pipeline();
+        let started = chrono::Utc::now().fixed_offset();
+        for title in ["boom", "fine"] {
+            pipeline
+                .enqueue(JobKind::Meeting, title.to_owned(), started, 1, PathBuf::from(title), PathBuf::new())
+                .unwrap();
+        }
+        drop(pipeline);
+        let mut ran = Vec::new();
+        let mut failed = Vec::new();
+        work_loop(
+            rx,
+            |job| {
+                assert!(job.title != "boom", "simulated crash in the job");
+                ran.push(job.title.clone());
+            },
+            |job, message| failed.push((job.title.clone(), message)),
+        );
+        assert_eq!(ran, ["fine"]);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "boom");
+        assert!(failed[0].1.contains("simulated crash"), "{}", failed[0].1);
+        assert!(failed[0].1.contains("audio is kept"), "{}", failed[0].1);
     }
 
     #[test]

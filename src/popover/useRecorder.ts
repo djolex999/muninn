@@ -147,7 +147,10 @@ export function useRecorder() {
   const stop = useCallback(async () => {
     setPhase("stopping");
     try {
-      setResult(await commands.stopRecording());
+      const stopped = await commands.stopRecording();
+      setResult(stopped);
+      // Kept, but a track failed or the note was not queued: the text says where the audio is.
+      setError(stopped.problem ?? null);
       setPhase("done");
     } catch (e) {
       setError(describeError(e));

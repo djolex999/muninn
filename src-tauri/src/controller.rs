@@ -3,7 +3,8 @@
 //! `RecordingChanged` event.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -228,7 +229,7 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
         // The meeting's own tap is closed: watch mode may open its tap again (empty buffer).
         watch_blocking(app, watch::resume).await;
     }
-    let result = finished?;
+    let mut result = finished?;
 
     if kind == SessionKind::InPerson && mode == StopMode::Discard {
         // The recorder removed the tracks; the consent clip (and any sidecar) goes too.
@@ -254,16 +255,45 @@ pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, Ap
                 })
             }
         };
-        state.pipeline.enqueue(
-            job_kind,
-            result.title.clone(),
-            started,
-            result.duration_ms,
-            PathBuf::from(&result.me_path),
-            PathBuf::from(&result.them_path),
-        )?;
+        result = queue_note(result, kind, |r| {
+            state.pipeline.enqueue(
+                job_kind,
+                r.title.clone(),
+                started,
+                r.duration_ms,
+                PathBuf::from(&r.me_path),
+                PathBuf::from(&r.them_path),
+            )
+        });
+    }
+    if let Some(problem) = &result.problem {
+        // The shortcut has no popover to show it: the notification is the one place it reaches.
+        eprintln!("recording kept with a problem: {problem}");
+        notify(app, problem);
     }
     Ok(result)
+}
+
+/// Queues the note job. A pipeline that cannot take it never costs the recording: the result
+/// still comes back, with a `problem` that says where the audio is.
+fn queue_note(
+    mut result: RecordingResult,
+    kind: SessionKind,
+    enqueue: impl FnOnce(&RecordingResult) -> Result<u32, AppError>,
+) -> RecordingResult {
+    if let Err(e) = enqueue(&result) {
+        let place = if kind.records_system_audio() {
+            format!("{} and {}", result.me_path, result.them_path)
+        } else {
+            result.me_path.clone()
+        };
+        let line = format!("The note could not be queued ({e}). The audio is kept at {place}.");
+        result.problem = Some(match result.problem.take() {
+            Some(earlier) => format!("{earlier} {line}"),
+            None => line,
+        });
+    }
+    result
 }
 
 /// The Stop of an in-person recording that is kept: makes sure consent was checked (the check
@@ -390,6 +420,96 @@ pub async fn toggle_idea(app: &AppHandle) {
     }
 }
 
+/// Set while a Quit is stopping the recording; the exit that follows clears it first.
+static EXIT_STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// How long a Quit waits for a start or stop that is already in flight.
+const EXIT_WAIT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExitStep {
+    /// Nothing is recording: quit now.
+    Exit,
+    /// Hold the quit, stop and keep the recording, then quit.
+    StopThenExit,
+    /// A stop for this quit is already running: hold this request too.
+    Wait,
+}
+
+/// What a quit request does. `active` is a running recording or a start/stop in flight.
+pub fn decide_exit(active: bool, stopping_for_exit: bool) -> ExitStep {
+    if stopping_for_exit {
+        ExitStep::Wait
+    } else if active {
+        ExitStep::StopThenExit
+    } else {
+        ExitStep::Exit
+    }
+}
+
+/// `RunEvent::ExitRequested` (the tray's Quit, or macOS asking the app to quit). A recording is
+/// never lost to a quit: the exit is held, the recording is stopped as on Stop (files closed, the
+/// note queued), the user is told where the audio is, and then the app quits.
+pub fn on_exit_requested(app: &AppHandle, api: &tauri::ExitRequestApi) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let recording = state.recording.lock().map_or(true, |g| g.is_some());
+    let active = recording || state.busy.is_set();
+    match decide_exit(active, EXIT_STOPPING.load(Ordering::SeqCst)) {
+        ExitStep::Exit => {}
+        ExitStep::Wait => api.prevent_exit(),
+        ExitStep::StopThenExit => {
+            api.prevent_exit();
+            EXIT_STOPPING.store(true, Ordering::SeqCst);
+            let app = app.clone();
+            let spawned = std::thread::Builder::new().name("quit-stop".to_owned()).spawn({
+                let app = app.clone();
+                move || {
+                    stop_for_exit(&app);
+                    EXIT_STOPPING.store(false, Ordering::SeqCst);
+                    app.exit(0);
+                }
+            });
+            if let Err(e) = spawned {
+                // Without the thread nothing could finish the stop: quit as before.
+                eprintln!("quit: could not stop the recording first: {e}");
+                EXIT_STOPPING.store(false, Ordering::SeqCst);
+                app.exit(0);
+            }
+        }
+    }
+}
+
+/// Stops and keeps the recording for a quit, waiting for a start or stop already in flight.
+fn stop_for_exit(app: &AppHandle) {
+    let deadline = Instant::now() + EXIT_WAIT;
+    loop {
+        match tauri::async_runtime::block_on(stop(app, StopMode::Keep)) {
+            Ok(result) => {
+                if Path::new(&result.me_path).exists() {
+                    notify(
+                        app,
+                        &format!(
+                            "Muninn quit while recording “{}”. The audio is saved at {}; the note was not made.",
+                            result.title, result.me_path
+                        ),
+                    );
+                }
+                return;
+            }
+            // The user's own Stop got there first, or a start failed: nothing is left to keep.
+            Err(AppError::NotRecording) => return,
+            Err(AppError::Busy) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                eprintln!("quit: {e}");
+                notify(app, &format!("Could not stop the recording before quitting: {e}"));
+                return;
+            }
+        }
+    }
+}
+
 /// Starts a mic-only idea recording.
 pub async fn start_idea(app: &AppHandle) -> Result<StartInfo, AppError> {
     start_kind(app, notes::IDEA_TITLE.to_owned(), SessionKind::Idea, None).await
@@ -452,6 +572,58 @@ mod tests {
         for running in [None, Some(SessionKind::Idea), Some(SessionKind::Meeting)] {
             assert_eq!(decide_idea(running, true), IdeaToggle::Refuse);
         }
+    }
+
+    // A4+B1: before the fix there was no ExitRequested handler, so every quit exited at once,
+    // recording or not (the equivalent of `Exit` for every input).
+    #[test]
+    fn a_quit_while_recording_stops_first_and_a_second_quit_waits() {
+        assert_eq!(decide_exit(false, false), ExitStep::Exit);
+        assert_eq!(decide_exit(true, false), ExitStep::StopThenExit);
+        assert_eq!(decide_exit(true, true), ExitStep::Wait);
+        assert_eq!(decide_exit(false, true), ExitStep::Wait);
+    }
+
+    fn result(kind: SessionKind) -> RecordingResult {
+        RecordingResult {
+            kind,
+            title: "T".to_owned(),
+            started_at: "2026-11-19T09:00:00+01:00".to_owned(),
+            me_path: "/raw/a_me.wav".to_owned(),
+            them_path: "/raw/a_them.wav".to_owned(),
+            duration_ms: 1000,
+            xruns: 0,
+            me_gaps: 0,
+            them_gaps: 0,
+            me_frames: 16_000,
+            them_frames: 16_000,
+            mic_device: "Mic".to_owned(),
+            mic_channels: 1,
+            mic_channel_peaks: vec![],
+            problem: None,
+        }
+    }
+
+    // A12+B2 (stop side): before the fix `enqueue(...)?` turned a dead pipeline into an `Err`,
+    // and the `RecordingResult` with both paths was dropped.
+    #[test]
+    fn a_failed_enqueue_still_returns_the_recording_and_says_where_the_audio_is() {
+        let gone = || Err(AppError::Internal { message: "pipeline worker is gone".to_owned() });
+        let r = queue_note(result(SessionKind::Meeting), SessionKind::Meeting, |_| gone());
+        assert_eq!(r.me_path, "/raw/a_me.wav");
+        let problem = r.problem.unwrap();
+        assert!(problem.contains("/raw/a_me.wav") && problem.contains("/raw/a_them.wav"), "{problem}");
+        assert!(problem.contains("pipeline worker is gone"), "{problem}");
+
+        // A mic-only recording names only the file that exists; an earlier problem is kept.
+        let mut idea = result(SessionKind::Idea);
+        idea.problem = Some("Earlier.".to_owned());
+        let problem = queue_note(idea, SessionKind::Idea, |_| gone()).problem.unwrap();
+        assert!(problem.starts_with("Earlier. "), "{problem}");
+        assert!(!problem.contains("a_them.wav"), "{problem}");
+
+        let ok = queue_note(result(SessionKind::Meeting), SessionKind::Meeting, |_| Ok(7));
+        assert!(ok.problem.is_none());
     }
 
     #[test]
