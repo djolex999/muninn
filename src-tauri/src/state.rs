@@ -6,6 +6,7 @@ use crate::error::AppError;
 use crate::models::DownloadControl;
 use crate::notepad::Notepad;
 use crate::pipeline::Pipeline;
+use crate::prompt::PromptSlot;
 use crate::settings::Settings;
 
 /// App-wide state. Recording lives here, in Rust; the webview is only a view of it.
@@ -21,6 +22,10 @@ pub struct AppState {
     pub pending_note: Mutex<Option<String>>,
     /// The same for the notepad window (`open_notepad` with a note path).
     pub pending_notepad: Mutex<Option<String>>,
+    /// The "Snimam?" prompt that is open now (at most one).
+    pub prompt: Mutex<PromptSlot>,
+    /// Event title of an in-person "Ask and record" until M10's start screen takes it.
+    pub pending_in_person: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -33,6 +38,8 @@ impl AppState {
             busy: BusyFlag::default(),
             pending_note: Mutex::new(None),
             pending_notepad: Mutex::new(None),
+            prompt: Mutex::new(PromptSlot::default()),
+            pending_in_person: Mutex::new(None),
         }
     }
 

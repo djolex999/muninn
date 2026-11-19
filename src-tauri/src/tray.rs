@@ -151,6 +151,19 @@ fn toggle_popover(app: &AppHandle, tray_rect: Rect) {
     let _ = window.set_focus();
 }
 
+/// Shows and focuses the popover under the tray icon (the prompt's "Ask and record" uses this).
+/// Without a known icon position the popover keeps where it last was.
+pub fn show_popover(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(POPOVER_LABEL) else {
+        return;
+    };
+    if let Some(rect) = app.tray_by_id(TRAY_ID).and_then(|t| t.rect().ok().flatten()) {
+        place_under_tray(&window, rect);
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 /// Centre the popover horizontally under the tray icon, clamped to the monitor.
 fn place_under_tray(window: &WebviewWindow, tray_rect: Rect) {
     let scale = window.scale_factor().unwrap_or(1.0);

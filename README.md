@@ -47,6 +47,8 @@ macOS ties the Microphone, System Audio and Keychain grants to the app's code si
 2. In the "System Audio Recording Only" list, add or enable Muninn.
 3. Quit and relaunch Muninn.
 
+**Calendar** (optional, for meeting detection): Settings > Capture > "Connect calendar", then click Allow. If you denied it: System Settings > Privacy & Security > Calendars.
+
 **After a rebuild** (if the grants stopped working, for example after ad-hoc signing): remove the Muninn entry from the list, relaunch the app, and grant again. To reset from Terminal:
 
 ```sh

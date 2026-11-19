@@ -4,6 +4,10 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Muninn records your microphone to write your meeting notes. Audio stays on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Muninn reads your calendar to know when a meeting starts and what it is called. It never changes your calendar.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Muninn reads your calendar to know when a meeting starts and what it is called. It never changes your calendar.</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Muninn records system audio so it can transcribe the other people in your calls. Audio stays on this Mac.</string>
 </dict>

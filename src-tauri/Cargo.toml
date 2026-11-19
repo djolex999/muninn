@@ -41,3 +41,4 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-dialog = "2.8.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+objc2-event-kit = "0.3.2"

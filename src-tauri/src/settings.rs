@@ -51,6 +51,8 @@ pub struct Settings {
     pub open_at_login: bool,
     /// Names and terms the transcriber and summarizer must spell exactly.
     pub vocabulary: Vec<String>,
+    /// Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks.
+    pub ask_on_meeting: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +69,7 @@ impl Default for Settings {
             delete_audio_after_note: false,
             open_at_login: false,
             vocabulary: Vec::new(),
+            ask_on_meeting: true,
         }
     }
 }

@@ -55,6 +55,69 @@ pub fn open(app: &AppHandle, which: AppWindow) -> Result<(), AppError> {
     window.set_focus().map_err(window_err)
 }
 
+pub const PROMPT_LABEL: &str = "prompt";
+const PROMPT_SIZE: (f64, f64) = (380.0, 170.0);
+const PROMPT_MARGIN: f64 = 12.0;
+/// Clear of the menu bar on every Mac (the notch models are the tallest, about 38 pt).
+const PROMPT_TOP: f64 = 44.0;
+
+/// Top right of the primary display, in logical points.
+fn prompt_position(app: &AppHandle, width: f64) -> (f64, f64) {
+    match app.primary_monitor() {
+        Ok(Some(monitor)) => {
+            let scale = monitor.scale_factor();
+            let origin = monitor.position().to_logical::<f64>(scale);
+            let size = monitor.size().to_logical::<f64>(scale);
+            (origin.x + size.width - width - PROMPT_MARGIN, origin.y + PROMPT_TOP)
+        }
+        _ => (PROMPT_MARGIN, PROMPT_TOP),
+    }
+}
+
+/// Shows the small "Snimam?" window: borderless, always on top, in no Dock or app switcher, and
+/// created unfocused so it never pulls the keyboard away from the call. The first click still
+/// works on it (`accept_first_mouse`). Built per prompt and destroyed on the answer; an open one
+/// is only shown again.
+pub fn open_prompt(app: &AppHandle) -> Result<(), AppError> {
+    if let Some(window) = app.get_webview_window(PROMPT_LABEL) {
+        return window.show().map_err(window_err);
+    }
+    let (width, height) = PROMPT_SIZE;
+    let (x, y) = prompt_position(app, width);
+    WebviewWindowBuilder::new(app, PROMPT_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Muninn")
+        .inner_size(width, height)
+        .position(x, y)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .accept_first_mouse(true)
+        .build()
+        .map(|_| ())
+        .map_err(window_err)
+}
+
+pub fn close_prompt(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(PROMPT_LABEL) {
+        if let Err(e) = window.destroy() {
+            eprintln!("could not close the prompt window: {e}");
+        }
+    }
+}
+
+/// A click on the notification brings the prompt window forward; it never answers.
+pub fn focus_prompt(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(PROMPT_LABEL) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 fn window_err(e: tauri::Error) -> AppError {
     AppError::Internal {
         message: format!("window: {e}"),

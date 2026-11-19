@@ -95,16 +95,29 @@ export const commands = {
 	openNotepad: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_notepad", { path }, options),
 	/**  The note path the notepad window was asked to show before it existed (cleared on read). */
 	takePendingNotepad: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_notepad", undefined, options),
+	currentPrompt: (options?: InvokeOptions) => __TAURI_INVOKE<PromptInfo | null>("current_prompt", undefined, options),
+	answerPrompt: (id: number, answer: PromptAnswer, options?: InvokeOptions) => __TAURI_INVOKE<void>("answer_prompt", { id, answer }, options),
+	/**
+	 *  The event title "Ask and record" stored before the in-person start screen (M10) exists
+	 *  (cleared on read).
+	 */
+	takePendingInPerson: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_in_person", undefined, options),
+	/**  Current calendar access, for the Settings row. */
+	calendarStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("calendar_status", undefined, options),
+	/**  The "Connect calendar" button. Returns the access state after asking. */
+	connectCalendar: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("connect_calendar", undefined, options),
 };
 
 /** Events */
 export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
+	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
 	notepadRequested: makeEvent<NotepadRequested_Serialize, NotepadRequested_Deserialize>("notepad-requested"),
 	pipelineUpdate: makeEvent<PipelineUpdate, PipelineUpdate>("pipeline-update"),
+	promptChanged: makeEvent<PromptChanged_Serialize, PromptChanged_Deserialize>("prompt-changed"),
 	recordingChanged: makeEvent<RecordingChanged_Serialize, RecordingChanged_Deserialize>("recording-changed"),
 };
 
@@ -113,6 +126,10 @@ export const events = {
 export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
 export type AppWindow = "meetings" | "settings" | "notepad";
+
+export type CalAuth = "NotDetermined" | "Authorized" | 
+/**  Denied, restricted, or write-only (which cannot read events). */
+"Denied";
 
 export type Commitment = Commitment_Serialize | Commitment_Deserialize;
 
@@ -210,6 +227,11 @@ export type DownloadProgress = {
 	downloaded_bytes: number,
 	total_bytes: number,
 	done: boolean,
+};
+
+/**  "Ask and record" was chosen for an in-person event. M10 consumes it. */
+export type InPersonRequested = {
+	title: string,
 };
 
 export type IndexReport = {
@@ -409,6 +431,30 @@ export type PipelineUpdate = {
 	stage: Stage,
 };
 
+export type PromptAnswer = "Record" | "NotNow";
+
+/**  The prompt window follows this: re-read `current_prompt` when it fires. */
+export type PromptChanged = PromptChanged_Serialize | PromptChanged_Deserialize;
+
+/**  The prompt window follows this: re-read `current_prompt` when it fires. */
+export type PromptChanged_Deserialize = {
+	id?: number | null,
+};
+
+/**  The prompt window follows this: re-read `current_prompt` when it fires. */
+export type PromptChanged_Serialize = {
+	id: number | null,
+};
+
+export type PromptInfo = {
+	id: number,
+	kind: PromptKind,
+	title: string,
+	body: string,
+};
+
+export type PromptKind = "Online" | "InPerson";
+
 /**
  *  Emitted whenever a recording starts or ends, so a popover that did not cause it (the
  *  shortcut did) can follow along.
@@ -510,6 +556,8 @@ export type Settings_Deserialize = {
 	open_at_login?: boolean,
 	/**  Names and terms the transcriber and summarizer must spell exactly. */
 	vocabulary?: string[],
+	/**  Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks. */
+	ask_on_meeting?: boolean,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -534,6 +582,8 @@ export type Settings_Serialize = {
 	open_at_login: boolean,
 	/**  Names and terms the transcriber and summarizer must spell exactly. */
 	vocabulary: string[],
+	/**  Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks. */
+	ask_on_meeting: boolean,
 };
 
 export type Speaker = "Me" | "Others";

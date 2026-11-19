@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { Meetings } from "./meetings/Meetings";
 import { Notepad } from "./notepad/Notepad";
 import { Popover } from "./popover/Popover";
+import { Prompt } from "./prompt/Prompt";
 import { Settings } from "./settings/Settings";
 import "./shared/tokens.css";
 
@@ -24,6 +25,8 @@ function screenFor(windowLabel: string): ReactElement | null {
       return <Settings />;
     case "notepad":
       return <Notepad />;
+    case "prompt":
+      return <Prompt />;
     default:
       return null;
   }

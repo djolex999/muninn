@@ -1,7 +1,9 @@
 mod actions;
+mod calendar;
 mod capture;
 mod commands;
 mod controller;
+mod detect;
 mod error;
 mod index;
 mod keychain;
@@ -11,6 +13,7 @@ mod notepad;
 mod notes;
 mod notify;
 mod pipeline;
+mod prompt;
 mod queries;
 mod settings;
 mod shortcut;
@@ -67,6 +70,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             windows::open_window,
             windows::open_notepad,
             windows::take_pending_notepad,
+            prompt::current_prompt,
+            prompt::answer_prompt,
+            prompt::take_pending_in_person,
+            calendar::calendar_status,
+            calendar::connect_calendar,
         ])
         .events(collect_events![
             capture::session::Levels,
@@ -75,6 +83,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             models::DownloadProgress,
             notepad::NotepadChanged,
             pipeline::PipelineUpdate,
+            prompt::InPersonRequested,
+            prompt::PromptChanged,
             windows::NotepadRequested
         ])
 }
@@ -114,6 +124,11 @@ pub fn run() {
             if let Err(e) = shortcut::register(app.handle(), &shortcut) {
                 eprintln!("global shortcut not registered: {e}");
             }
+            // Without the buttons the notification still shows; the prompt window answers.
+            if let Err(e) = prompt::register_notification_actions(app.handle()) {
+                eprintln!("{e}");
+            }
+            detect::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { commands, type Language, type Settings_Serialize, type Summarizer } from "../bindings";
+import { commands, type CalAuth, type Language, type Settings_Serialize, type Summarizer } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { useNotes } from "../shared/useNotes";
 import { useSettings } from "../shared/useSettings";
@@ -285,6 +285,50 @@ function MicrophoneRow(props: { current: string | null; error?: string | undefin
   );
 }
 
+// ---------- calendar ----------
+
+const CALENDAR_TEXT: Record<CalAuth, string> = {
+  NotDetermined: "Calendar not connected",
+  Authorized: "Calendar connected",
+  Denied: "Calendar access denied: allow it in System Settings > Privacy & Security > Calendars",
+};
+
+function CalendarRow() {
+  const client = useQueryClient();
+  const status = useQuery({
+    queryKey: ["calendar-status"],
+    queryFn: () => commands.calendarStatus(),
+    // Re-read when the window gains focus: the user may have changed it in System Settings.
+    staleTime: 0,
+  });
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const connect = async () => {
+    setError(undefined);
+    try {
+      await commands.connectCalendar();
+    } catch (e) {
+      setError(describeError(e));
+    }
+    await client.invalidateQueries({ queryKey: ["calendar-status"] });
+  };
+
+  const auth = status.data;
+  return (
+    <Row
+      label="Calendar"
+      hint={auth === undefined ? "Checking…" : CALENDAR_TEXT[auth]}
+      error={error ?? (status.isError ? describeError(status.error) : undefined)}
+    >
+      {auth === "NotDetermined" && (
+        <button className="st-btn" onClick={() => void connect()}>
+          Connect calendar
+        </button>
+      )}
+    </Row>
+  );
+}
+
 // ---------- vocabulary ----------
 
 function Vocabulary(props: { words: string[]; error?: string | undefined; onChange: (words: string[]) => Promise<boolean> }) {
@@ -498,6 +542,21 @@ export function Settings() {
             onChange={(open_at_login) => void commit("open_at_login", { open_at_login })}
           />
         </Row>
+      </Section>
+
+      <Section title="Capture">
+        <Row
+          label="Ask when a meeting is detected"
+          hint="Mic in use by Zoom, Meet, Teams, FaceTime, or a calendar event with an address"
+          error={errors["ask_on_meeting"]}
+        >
+          <Switch
+            label="Ask when a meeting is detected"
+            checked={s.ask_on_meeting}
+            onChange={(ask_on_meeting) => void commit("ask_on_meeting", { ask_on_meeting })}
+          />
+        </Row>
+        <CalendarRow />
       </Section>
 
       <Section title="Your voice and words">
