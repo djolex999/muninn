@@ -9,6 +9,7 @@ mod index;
 mod keychain;
 mod meetings;
 mod models;
+mod moment;
 mod notepad;
 mod notes;
 mod notify;
@@ -21,6 +22,7 @@ mod state;
 mod summarize;
 mod transcribe;
 mod tray;
+mod watch;
 mod windows;
 
 use tauri::Manager;
@@ -33,6 +35,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             commands::ping,
             commands::start_recording,
+            commands::start_idea,
+            commands::start_voice_comment,
             commands::stop_recording,
             commands::discard_recording,
             commands::recording_status,
@@ -75,12 +79,18 @@ fn specta_builder() -> Builder<tauri::Wry> {
             prompt::take_pending_in_person,
             calendar::calendar_status,
             calendar::connect_calendar,
+            watch::set_watch_mode,
+            watch::watch_status,
+            moment::save_moment,
+            moment::delete_moment,
+            moment::moment_thumbnail,
         ])
         .events(collect_events![
             capture::session::Levels,
             controller::RecordingChanged,
             meetings::NoteRequested,
             models::DownloadProgress,
+            moment::MomentSaved,
             notepad::NotepadChanged,
             pipeline::PipelineUpdate,
             prompt::InPersonRequested,
@@ -114,6 +124,7 @@ pub fn run() {
             builder.mount_events(app);
             let settings = settings::Settings::load(app.handle());
             let shortcut = settings.shortcut.clone();
+            let idea_shortcut = settings.idea_shortcut.clone();
             let pipeline = pipeline::Pipeline::start(app.handle().clone())?;
             app.manage(state::AppState::new(pipeline, settings));
             // Menu bar app: no Dock icon, no app menu.
@@ -123,6 +134,9 @@ pub fn run() {
             // A shortcut that cannot be registered (taken, malformed) must not stop the app.
             if let Err(e) = shortcut::register(app.handle(), &shortcut) {
                 eprintln!("global shortcut not registered: {e}");
+            }
+            if let Err(e) = shortcut::register_action(app.handle(), &idea_shortcut, shortcut::Action::Idea) {
+                eprintln!("idea shortcut not registered: {e}");
             }
             // Without the buttons the notification still shows; the prompt window answers.
             if let Err(e) = prompt::register_notification_actions(app.handle()) {

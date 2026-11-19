@@ -8,6 +8,7 @@ use crate::notepad::Notepad;
 use crate::pipeline::Pipeline;
 use crate::prompt::PromptSlot;
 use crate::settings::Settings;
+use crate::watch::WatchState;
 
 /// App-wide state. Recording lives here, in Rust; the webview is only a view of it.
 pub struct AppState {
@@ -26,6 +27,8 @@ pub struct AppState {
     pub prompt: Mutex<PromptSlot>,
     /// Event title of an in-person "Ask and record" until M10's start screen takes it.
     pub pending_in_person: Mutex<Option<String>>,
+    /// Watch mode (M9): always off at launch.
+    pub watch: WatchState,
 }
 
 impl AppState {
@@ -40,6 +43,7 @@ impl AppState {
             pending_notepad: Mutex::new(None),
             prompt: Mutex::new(PromptSlot::default()),
             pending_in_person: Mutex::new(None),
+            watch: WatchState::default(),
         }
     }
 

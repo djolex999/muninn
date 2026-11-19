@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { commands, events, type AppError, type Levels, type RecordingResult } from "../bindings";
+import {
+  commands,
+  events,
+  type AppError,
+  type Levels,
+  type RecordingResult,
+  type SessionKind,
+} from "../bindings";
 
 export type Phase = "idle" | "starting" | "recording" | "stopping" | "done";
 
@@ -45,6 +52,8 @@ export function describeError(e: unknown): string {
 export function useRecorder() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [title, setTitle] = useState("");
+  /** What the running (or just started) recording is for; null when idle. */
+  const [kind, setKind] = useState<SessionKind | null>(null);
   const [micDevice, setMicDevice] = useState("Microphone");
   const [levels, setLevels] = useState<Levels>(EMPTY_LEVELS);
   const [result, setResult] = useState<RecordingResult | null>(null);
@@ -65,12 +74,13 @@ export function useRecorder() {
     let unlistenChanged: (() => void) | undefined;
     void events.recordingChanged
       .listen((e) => {
-        const { active, title: t, mic_device } = e.payload;
+        const { active, kind: k, title: t, mic_device } = e.payload;
         if (active && (phaseRef.current === "idle" || phaseRef.current === "done")) {
           setError(null);
           setResult(null);
           setLevels(EMPTY_LEVELS);
           setTitle(t ?? "");
+          setKind(k);
           if (mic_device) setMicDevice(mic_device);
           setPhase("recording");
         } else if (!active && phaseRef.current === "recording") {
@@ -86,6 +96,7 @@ export function useRecorder() {
       if (s.active) {
         setPhase("recording");
         setTitle(s.title ?? "");
+        setKind(s.kind);
         if (s.mic_device) setMicDevice(s.mic_device);
       }
     });
@@ -96,22 +107,38 @@ export function useRecorder() {
     };
   }, []);
 
-  const start = useCallback(async () => {
-    setError(null);
-    setWarning(null);
-    setResult(null);
-    setLevels(EMPTY_LEVELS);
-    setPhase("starting");
-    try {
-      const info = await commands.startRecording(title.trim() || "Meeting");
-      setMicDevice(info.mic_device);
-      setWarning(info.warning);
-      setPhase("recording");
-    } catch (e) {
-      setError(describeError(e));
-      setPhase("idle");
-    }
-  }, [title]);
+  /** Runs a start command and follows it into the recording phase. */
+  const begin = useCallback(
+    async (k: SessionKind, run: () => Promise<{ mic_device: string; warning: string | null }>) => {
+      setError(null);
+      setWarning(null);
+      setResult(null);
+      setLevels(EMPTY_LEVELS);
+      setKind(k);
+      setPhase("starting");
+      try {
+        const info = await run();
+        setMicDevice(info.mic_device);
+        setWarning(info.warning);
+        setPhase("recording");
+      } catch (e) {
+        setError(describeError(e));
+        setKind(null);
+        setPhase("idle");
+      }
+    },
+    [],
+  );
+
+  const start = useCallback(
+    () => begin("Meeting", () => commands.startRecording(title.trim() || "Meeting")),
+    [begin, title],
+  );
+  const startIdea = useCallback(() => begin("Idea", () => commands.startIdea()), [begin]);
+  const startVoiceComment = useCallback(
+    (notePath: string) => begin("Clip", () => commands.startVoiceComment(notePath)),
+    [begin],
+  );
 
   const stop = useCallback(async () => {
     setPhase("stopping");
@@ -139,5 +166,21 @@ export function useRecorder() {
     setPhase("idle");
   }, []);
 
-  return { phase, title, setTitle, micDevice, levels, result, error, warning, start, stop, discard, reset };
+  return {
+    phase,
+    kind,
+    title,
+    setTitle,
+    micDevice,
+    levels,
+    result,
+    error,
+    warning,
+    start,
+    startIdea,
+    startVoiceComment,
+    stop,
+    discard,
+    reset,
+  };
 }

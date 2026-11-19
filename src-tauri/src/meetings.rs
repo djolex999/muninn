@@ -161,7 +161,8 @@ fn matches_query(note: &Note, title: &str, needle: &str) -> bool {
         || note.transcript.to_lowercase().contains(needle)
 }
 
-/// Lists the `*.md` notes directly in `dir`, newest first. A missing folder is an empty list
+/// Lists the `*.md` notes in `dir` and in its `Ideas/` and `Moments/` subfolders (see
+/// `notes::note_files`), newest first. A missing folder is an empty list
 /// with `folder_exists: false`. Unreadable or malformed files are skipped and counted.
 pub fn list_notes_in(dir: &Path, query: Option<&str>) -> NoteList {
     let mut out = NoteList {
@@ -171,18 +172,13 @@ pub fn list_notes_in(dir: &Path, query: Option<&str>) -> NoteList {
         skipped: 0,
         truncated: false,
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    if !out.folder_exists {
         return out;
-    };
+    }
     let needle = query.map(str::trim).filter(|q| !q.is_empty()).map(str::to_lowercase);
 
     let mut found: Vec<(DateTime<FixedOffset>, NoteListItem)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
-        if !is_md || !path.is_file() {
-            continue;
-        }
+    for path in notes::note_files(dir) {
         let note = match read_loose(&path) {
             Ok(n) => n,
             Err(_) => {

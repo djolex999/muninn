@@ -1,12 +1,18 @@
+import { useState } from "react";
 import { commands, type PipelineUpdate, type RecordingResult } from "../bindings";
+import { shortcutGlyphs } from "../settings/shortcut";
+import { useSettings } from "../shared/useSettings";
+import { ClipScreen, IdeaScreen } from "./Idea";
 import { Meter } from "./Meter";
 import { ModelCard } from "./ModelCard";
+import { MomentPanel, WatchRow } from "./Moment";
 import { Processing } from "./Processing";
 import { QuickSettings } from "./QuickSettings";
 import { Recent } from "./Recent";
 import { useModels } from "./useModels";
 import { isSettled, usePipeline } from "./usePipeline";
 import { useRecorder } from "./useRecorder";
+import { useWatch } from "./useWatch";
 import "./popover.css";
 
 function formatClock(ms: number): string {
@@ -51,7 +57,12 @@ export function Popover() {
   const r = useRecorder();
   const models = useModels();
   const pipe = usePipeline();
+  const watch = useWatch();
+  const { settings } = useSettings();
+  /** The newest job id when the voice comment started: a job after it is that comment. */
+  const [commentAfter, setCommentAfter] = useState<number | null>(null);
   const recording = r.phase === "recording" || r.phase === "stopping";
+  const kind = r.kind ?? "Meeting";
 
   // The job screen follows the pipeline. Right after Stop its first event may not have arrived.
   const justStopped = r.phase === "done" && r.result;
@@ -60,8 +71,26 @@ export function Popover() {
       ? pipe.update
       : null;
   const job = matching ?? (justStopped ? savedUpdate(justStopped) : null);
-  const showJob = !recording && job !== null && !pipe.dismissed;
-  const report = r.result && job && r.result.me_path === job.me_path ? formatReport(r.result) : null;
+  // A saved moment and its voice comment report in the moment panel, not on the job screen.
+  const momentJob = watch.saved !== null && job !== null && job.job_id === watch.saved.job_id;
+  const commentJob = commentAfter !== null && job !== null && job.job_id > commentAfter;
+  const showJob = !recording && job !== null && !pipe.dismissed && !momentJob && !commentJob;
+  const report =
+    r.result && r.result.kind === "Meeting" && job && r.result.me_path === job.me_path
+      ? formatReport(r.result)
+      : null;
+  const momentUpdate = watch.saved && pipe.update?.job_id === watch.saved.job_id ? pipe.update : null;
+  const commentUpdate =
+    commentAfter !== null && pipe.update && pipe.update.job_id > commentAfter ? pipe.update : null;
+
+  const onVoiceComment = (notePath: string) => {
+    setCommentAfter(pipe.update?.job_id ?? 0);
+    void r.startVoiceComment(notePath);
+  };
+  const onCloseMoment = () => {
+    watch.clearSaved();
+    setCommentAfter(null);
+  };
 
   const onStop = async () => {
     await r.stop();
@@ -82,8 +111,10 @@ export function Popover() {
         {recording ? (
           <>
             <span className="popover__dot" aria-hidden="true" />
-            <span className="popover__state">Recording</span>
-            <span className="popover__title">{r.title}</span>
+            <span className="popover__state">
+              {kind === "Idea" ? "Idea" : kind === "Clip" ? "Voice comment" : "Recording"}
+            </span>
+            <span className="popover__title">{kind === "Idea" ? "mic only" : kind === "Clip" ? "mic only" : r.title}</span>
           </>
         ) : (
           <>
@@ -93,7 +124,28 @@ export function Popover() {
         )}
       </header>
 
-      {recording && (
+      {recording && kind === "Idea" && (
+        <IdeaScreen
+          levels={r.levels}
+          micDevice={r.micDevice}
+          clock={formatClock(r.levels.elapsed_ms)}
+          stopping={r.phase === "stopping"}
+          onStop={() => void onStop()}
+          onDiscard={() => void r.discard()}
+        />
+      )}
+
+      {recording && kind === "Clip" && (
+        <ClipScreen
+          levels={r.levels}
+          micDevice={r.micDevice}
+          stopping={r.phase === "stopping"}
+          onStop={() => void r.stop()}
+          onDiscard={() => void r.discard()}
+        />
+      )}
+
+      {recording && kind === "Meeting" && (
         <>
           <div className="popover__clock">
             <span className="popover__time">{formatClock(r.levels.elapsed_ms)}</span>
@@ -155,6 +207,16 @@ export function Popover() {
 
       {!recording && !showJob && (
         <div className="popover__form">
+          {watch.saved && (
+            <MomentPanel
+              saved={watch.saved}
+              update={momentUpdate}
+              comment={commentUpdate}
+              commentDisabled={r.phase === "starting"}
+              onVoiceComment={onVoiceComment}
+              onClose={onCloseMoment}
+            />
+          )}
           <ModelCard
             models={models}
             text="Transcription model not downloaded (1.6 GB). Recording works without it."
@@ -181,6 +243,22 @@ export function Popover() {
             <span className="btn__dot" aria-hidden="true" />
             {r.phase === "starting" ? "Starting…" : "Start recording"}
           </button>
+          <button
+            className="btn btn--ghost"
+            onClick={() => void r.startIdea()}
+            disabled={r.phase === "starting"}
+          >
+            Record idea
+            {settings && <kbd className="btn__kbd btn__kbd--dark">{shortcutGlyphs(settings.idea_shortcut)}</kbd>}
+          </button>
+          <WatchRow
+            status={watch.status}
+            saving={watch.saving}
+            shortcut={settings?.moment_shortcut}
+            error={watch.error}
+            onToggle={(on) => void watch.setOn(on)}
+            onSave={() => void watch.save()}
+          />
           {r.error && <p className="popover__error">{r.error}</p>}
         </div>
       )}

@@ -3,7 +3,7 @@
 //! only displays it.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,12 +36,30 @@ pub struct Levels {
     pub them_idle_ms: u32,
 }
 
+/// What a session is for. A meeting records both tracks; an idea and a voice comment (clip)
+/// record the microphone only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum SessionKind {
+    Meeting,
+    Idea,
+    Clip,
+}
+
+impl SessionKind {
+    /// Only a meeting opens the system tap and writes a `_them.wav`.
+    pub fn records_system_audio(self) -> bool {
+        self == Self::Meeting
+    }
+}
+
 #[derive(Debug, Serialize, Type)]
 pub struct RecordingResult {
+    pub kind: SessionKind,
     pub title: String,
     /// RFC 3339, Europe/Belgrade offset.
     pub started_at: String,
     pub me_path: String,
+    /// Where the system-audio track would be. Does not exist for an idea or a clip.
     pub them_path: String,
     pub duration_ms: u32,
     pub xruns: u32,
@@ -60,6 +78,7 @@ pub struct RecordingResult {
 #[derive(Debug, Serialize, Type)]
 pub struct RecordingStatus {
     pub active: bool,
+    pub kind: Option<SessionKind>,
     pub title: Option<String>,
     pub mic_device: Option<String>,
     pub elapsed_ms: u32,
@@ -79,10 +98,17 @@ pub struct Active {
     stop_tx: mpsc::Sender<StopMode>,
     done_rx: mpsc::Receiver<Result<RecordingResult, AppError>>,
     title: String,
+    kind: SessionKind,
+    /// A clip's target: the moment note its transcript is appended to.
+    comment_target: Option<PathBuf>,
+    /// Tells a clip's 10 s timer whether it is still looking at the same session.
+    id: u32,
     /// The same clock the tracks are placed on: notepad lines are stamped with it.
     clock: Arc<SessionClock>,
     notepad: Mutex<Notepad>,
 }
+
+static NEXT_SESSION_ID: AtomicU32 = AtomicU32::new(1);
 
 /// What the recorder thread reports once both devices are open.
 struct Opened {
@@ -108,6 +134,24 @@ impl Active {
 
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    pub fn kind(&self) -> SessionKind {
+        self.kind
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn comment_target(&self) -> Option<&Path> {
+        self.comment_target.as_deref()
+    }
+
+    /// Marks a clip as the voice comment of this note (set before the session is stored).
+    pub fn with_comment_target(mut self, note: PathBuf) -> Self {
+        self.comment_target = Some(note);
+        self
     }
 
     pub fn mic_device(&self) -> &str {
@@ -139,8 +183,14 @@ impl Active {
     }
 }
 
-/// `mic` is the device name to record, `None` for the system default.
-pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Active, AppError> {
+/// `mic` is the device name to record, `None` for the system default. Only a `Meeting` opens
+/// the system tap.
+pub fn start(
+    app: AppHandle,
+    title: String,
+    mic: Option<String>,
+    kind: SessionKind,
+) -> Result<Active, AppError> {
     let (init_tx, init_rx) = mpsc::sync_channel::<Result<Opened, AppError>>(1);
     let (stop_tx, stop_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
@@ -149,7 +199,7 @@ pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Activ
     std::thread::Builder::new()
         .name("recorder".to_owned())
         .spawn(move || {
-            let mut rig = match Rig::open(mic.as_deref()) {
+            let mut rig = match Rig::open(mic.as_deref(), kind) {
                 Ok(rig) => rig,
                 Err(e) => {
                     let _ = init_tx.send(Err(e));
@@ -170,7 +220,7 @@ pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Activ
                     Err(RecvTimeoutError::Disconnected) => break StopMode::Discard,
                 }
             };
-            let _ = done_tx.send(rig.finish(thread_title, mode));
+            let _ = done_tx.send(rig.finish(thread_title, kind, mode));
         })
         .map_err(AppError::io)?;
 
@@ -183,6 +233,9 @@ pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Activ
         stop_tx,
         done_rx,
         title,
+        kind,
+        comment_target: None,
+        id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
         clock: opened.clock,
         notepad: Mutex::new(Notepad::new(notepad::sidecar_path(&opened.me_path))),
     })
@@ -264,14 +317,17 @@ impl TrackRig {
 struct Rig {
     clock: Arc<SessionClock>,
     me: TrackRig,
-    them: TrackRig,
+    /// `None` for an idea or a clip: no system tap is opened.
+    them: Option<TrackRig>,
+    /// Where the `them` file would be (it exists only for a meeting).
+    them_path: PathBuf,
     mic_warning: Option<String>,
     /// Wall-clock start in Europe/Belgrade: names the raw files and dates the note.
     started: DateTime<Tz>,
 }
 
 impl Rig {
-    fn open(mic: Option<&str>) -> Result<Self, AppError> {
+    fn open(mic: Option<&str>, kind: SessionKind) -> Result<Self, AppError> {
         let dir = raw_dir()?;
         std::fs::create_dir_all(&dir).map_err(AppError::io)?;
         let started = Utc::now().with_timezone(&Belgrade);
@@ -280,27 +336,35 @@ impl Rig {
         });
         let clock = Arc::new(SessionClock::new());
         let (me, mic_warning) = TrackRig::open_mic(dir.join(format!("{stamp}_me.wav")), &clock, mic)?;
-        let them = match TrackRig::open_system(dir.join(format!("{stamp}_them.wav")), &clock) {
-            Ok(t) => t,
-            Err(e) => {
-                // Don't leave a half-started session's file behind.
-                drop(me.capture);
-                let _ = me.writer.finish(0);
-                let _ = std::fs::remove_file(&me.path);
-                return Err(e);
+        let them_path = dir.join(format!("{stamp}_them.wav"));
+        let them = if kind.records_system_audio() {
+            match TrackRig::open_system(them_path.clone(), &clock) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    // Don't leave a half-started session's file behind.
+                    drop(me.capture);
+                    let _ = me.writer.finish(0);
+                    let _ = std::fs::remove_file(&me.path);
+                    return Err(e);
+                }
             }
+        } else {
+            None
         };
         Ok(Self {
             clock,
             me,
             them,
+            them_path,
             mic_warning,
             started,
         })
     }
 
     fn tick(&mut self, app: &AppHandle) {
-        self.them.follow_tap_rate();
+        if let Some(them) = &mut self.them {
+            them.follow_tap_rate();
+        }
         self.emit_levels(app);
     }
 
@@ -313,7 +377,7 @@ impl Rig {
             )
         };
         let (me_peak, me_idle_ms) = read(&self.me);
-        let (them_peak, them_idle_ms) = read(&self.them);
+        let (them_peak, them_idle_ms) = self.them.as_ref().map_or((0.0, 0), read);
         let _ = Levels {
             elapsed_ms: elapsed,
             me_peak,
@@ -324,13 +388,20 @@ impl Rig {
         .emit(app);
     }
 
-    fn finish(mut self, title: String, mode: StopMode) -> Result<RecordingResult, AppError> {
+    fn finish(
+        mut self,
+        title: String,
+        kind: SessionKind,
+        mode: StopMode,
+    ) -> Result<RecordingResult, AppError> {
         // Stop callbacks first, then pad both tracks to the same end time.
         self.me.capture = Capture::Stopped;
-        self.them.capture = Capture::Stopped;
+        if let Some(them) = &mut self.them {
+            them.capture = Capture::Stopped;
+        }
         let end_rel_ns = self.clock.elapsed_ns();
-        let xruns =
-            self.me.shared.xruns.load(Ordering::Relaxed) + self.them.shared.xruns.load(Ordering::Relaxed);
+        let xruns = self.me.shared.xruns.load(Ordering::Relaxed)
+            + self.them.as_ref().map_or(0, |t| t.shared.xruns.load(Ordering::Relaxed));
         let mic_channel_peaks: Vec<f32> = self
             .me
             .shared
@@ -345,16 +416,18 @@ impl Rig {
         );
         let mic_device = self.me.device_name.clone();
         let mic_channels = self.me.channels;
-        let (me_path, them_path) = (self.me.path, self.them.path);
+        let (me_path, them_path) = (self.me.path, self.them_path);
         let me = self.me.writer.finish(end_rel_ns);
-        let them = self.them.writer.finish(end_rel_ns);
+        let them = self.them.map(|t| t.writer.finish(end_rel_ns));
 
         if mode == StopMode::Discard {
             let _ = std::fs::remove_file(&me_path);
             let _ = std::fs::remove_file(&them_path);
         }
-        let (me, them) = (me?, them?);
+        let me = me?;
+        let them = them.transpose()?.unwrap_or_default();
         Ok(RecordingResult {
+            kind,
             title,
             started_at: self.started.to_rfc3339(),
             me_path: path_string(&me_path),
@@ -374,7 +447,7 @@ impl Rig {
 
 /// `YYYY-MM-DD_HHMM` in Europe/Belgrade. If that name is taken (two recordings in one minute),
 /// `YYYY-MM-DD_HHMMSS`, then `..._2`, `..._3` on the seconds form.
-fn unique_stamp(now: DateTime<Tz>, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn unique_stamp(now: DateTime<Tz>, taken: impl Fn(&str) -> bool) -> String {
     let minute = now.format("%Y-%m-%d_%H%M").to_string();
     if !taken(&minute) {
         return minute;
@@ -394,7 +467,7 @@ fn path_string(p: &Path) -> String {
 }
 
 /// Same raw-audio folder as meet.py.
-fn raw_dir() -> Result<PathBuf, AppError> {
+pub(crate) fn raw_dir() -> Result<PathBuf, AppError> {
     let home = std::env::var_os("HOME").ok_or_else(|| AppError::io("HOME is not set"))?;
     Ok(PathBuf::from(home).join("Meetings").join("raw"))
 }
@@ -406,6 +479,15 @@ mod tests {
 
     fn at(h: u32, m: u32, s: u32) -> DateTime<Tz> {
         Belgrade.with_ymd_and_hms(2026, 11, 19, h, m, s).unwrap()
+    }
+
+    #[test]
+    fn only_a_meeting_records_system_audio() {
+        assert!(SessionKind::Meeting.records_system_audio());
+        assert!(!SessionKind::Idea.records_system_audio());
+        assert!(!SessionKind::Clip.records_system_audio());
+        // The kind travels to the UI as a plain string.
+        assert_eq!(serde_json::to_string(&SessionKind::Idea).unwrap(), "\"Idea\"");
     }
 
     #[test]

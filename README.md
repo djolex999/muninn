@@ -49,6 +49,10 @@ macOS ties the Microphone, System Audio and Keychain grants to the app's code si
 
 **Calendar** (optional, for meeting detection): Settings > Capture > "Connect calendar", then click Allow. If you denied it: System Settings > Privacy & Security > Calendars.
 
+**Automation** (optional, for "Save moment"): the first time you save a moment from Safari, Chrome, Arc, Brave or Edge, macOS asks "Muninn wants to control <browser>". Click OK. It is only used to read the front tab's title and address. If you denied it: System Settings > Privacy & Security > Automation.
+
+**Screen Recording** (optional, for the moment's screenshot): System Settings > Privacy & Security > "Screen & System Audio Recording", add or enable Muninn in the "Screen Recording" list, then relaunch. Without it the screenshot shows the wallpaper only (macOS gives no error). There is no usage-description key for this one, so it cannot prompt.
+
 **After a rebuild** (if the grants stopped working, for example after ad-hoc signing): remove the Muninn entry from the list, relaunch the app, and grant again. To reset from Terminal:
 
 ```sh

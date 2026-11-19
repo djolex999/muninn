@@ -79,11 +79,9 @@ pub fn build_user_message(
     notepad: &[ParsedNoteLine],
 ) -> String {
     let mut msg = format!("Naslov: {title}\n\nTranskript:\n{transcript}");
-    if !vocabulary.is_empty() {
-        msg.push_str(&format!(
-            "\n\nIspravni nazivi i termini (piši tačno ovako): {}.",
-            vocabulary.join(", ")
-        ));
+    if let Some(line) = vocabulary_line(vocabulary) {
+        msg.push_str("\n\n");
+        msg.push_str(&line);
     }
     msg.push_str(&format!(
         "\n\nDanas je {}. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.",
@@ -190,16 +188,28 @@ fn non_empty(text: String, what: &str) -> Result<String, AppError> {
     }
 }
 
+/// Claude with the meeting prompt (the tests' entry point; the app goes through `summarize_with`).
+#[cfg(test)]
 pub async fn summarize_claude(
     base_url: &str,
     api_key: &str,
     model: &str,
     user_message: &str,
 ) -> Result<String, AppError> {
+    claude_reply(base_url, api_key, model, SYSTEM_PROMPT, user_message).await
+}
+
+async fn claude_reply(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system: &str,
+    user_message: &str,
+) -> Result<String, AppError> {
     let body = json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
-        "system": SYSTEM_PROMPT,
+        "system": system,
         "messages": [{"role": "user", "content": user_message}],
     });
     let url = format!("{}/v1/messages", base_url.trim_end_matches('/'));
@@ -224,9 +234,20 @@ pub async fn summarize_claude(
     non_empty(text.trim().to_owned(), "Claude")
 }
 
+/// Ollama with the meeting prompt (the tests' entry point).
+#[cfg(test)]
 pub async fn summarize_ollama(
     base_url: &str,
     model: &str,
+    user_message: &str,
+) -> Result<String, AppError> {
+    ollama_reply(base_url, model, SYSTEM_PROMPT, user_message).await
+}
+
+async fn ollama_reply(
+    base_url: &str,
+    model: &str,
+    system: &str,
     user_message: &str,
 ) -> Result<String, AppError> {
     let body = json!({
@@ -234,7 +255,7 @@ pub async fn summarize_ollama(
         "stream": false,
         "options": {"num_ctx": OLLAMA_NUM_CTX},
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {"role": "user", "content": user_message},
         ],
     });
@@ -270,6 +291,27 @@ async fn summarize_at(
     notepad: &[ParsedNoteLine],
 ) -> Result<Summary, AppError> {
     let user_message = build_user_message(title, transcript, vocabulary, date, notepad);
+    summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await
+}
+
+/// One request to the engine in `settings` with any system prompt: the HTTP code for meetings,
+/// ideas and moments is the same. Claude needs a key from `key_lookup`.
+pub async fn summarize_with(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    system: &str,
+    user_message: &str,
+) -> Result<Summary, AppError> {
+    summarize_with_at(CLAUDE_BASE_URL, settings, key_lookup, system, user_message).await
+}
+
+async fn summarize_with_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    system: &str,
+    user_message: &str,
+) -> Result<Summary, AppError> {
     let markdown = match settings.summarizer {
         Summarizer::Claude => {
             let key = key_lookup()?
@@ -278,16 +320,121 @@ async fn summarize_at(
                 .ok_or_else(|| {
                     summary_err("no Claude API key in the Keychain (set it in Settings)")
                 })?;
-            summarize_claude(claude_base_url, &key, &settings.claude_model, &user_message).await?
+            claude_reply(claude_base_url, &key, &settings.claude_model, system, user_message).await?
         }
         Summarizer::Ollama => {
-            summarize_ollama(&settings.ollama_url, &settings.ollama_model, &user_message).await?
+            ollama_reply(&settings.ollama_url, &settings.ollama_model, system, user_message).await?
         }
     };
     Ok(Summary {
         markdown,
         engine: settings.summarizer.as_str(),
     })
+}
+
+// ---------- ideas and moments (M9) ----------
+
+/// The idea's own system prompt. Same style and hard rules as `SYSTEM_PROMPT`; the section
+/// headings are English (the design's), the text under them is in the spoken language.
+pub const IDEA_SYSTEM_PROMPT: &str = r#"Ti oblikuješ glasovnu belešku o ideji za Djoleta.
+Govori samo Djole ("Ja"). Transkript je automatski i ima greške. Ispravi očigledne greške u imenima i terminima samo kad si siguran.
+Piši na jeziku kojim je ideja izgovorena (srpski latinicom ili engleski).
+Nikad ne koristi em dash (dugu crtu). Koristi zareze, tačke ili zagrade.
+Ne izmišljaj ništa što nije rečeno. Ako sekcija nema sadržaj, napiši "Nema."
+Vrati prvo jednu liniju "Naslov: " i naslov od najviše 8 reči, zatim prazan red, pa samo Markdown sa tačno ovim sekcijama i ovim naslovima (naslovi ostaju na engleskom):
+
+## What
+(1 do 3 rečenice: u čemu je ideja)
+
+## Who pays
+
+## How they find it
+
+## Fits which product
+
+## Next step
+(jedan konkretan sledeći korak)
+"#;
+
+/// The moment's own system prompt: a clip of system audio, one to three sentences.
+pub const MOMENT_SYSTEM_PROMPT: &str = r#"Ti beležiš kratak isečak zvuka koji je Djole sačuvao dok je nešto gledao ili slušao.
+Transkript je automatski i ima greške. Ispravi očigledne greške u imenima i terminima samo kad si siguran.
+Napiši jednu do tri rečenice: šta isečak govori i zašto bi Djoletu moglo biti važno.
+Piši na jeziku isečka (srpski latinicom ili engleski). Bez naslova, bez lista, bez sekcija.
+Nikad ne koristi em dash (dugu crtu). Koristi zareze, tačke ili zagrade.
+Ne izmišljaj ništa što nije rečeno. Ako nema šta da se kaže, napiši samo "Nema."
+"#;
+
+/// `Ispravni nazivi i termini ...` for the user message, or `None` without vocabulary. The
+/// meeting message uses the same line, byte for byte.
+pub fn vocabulary_line(vocabulary: &[String]) -> Option<String> {
+    (!vocabulary.is_empty()).then(|| {
+        format!("Ispravni nazivi i termini (piši tačno ovako): {}.", vocabulary.join(", "))
+    })
+}
+
+/// What an idea or a moment is shaped into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Idea,
+    Moment,
+}
+
+/// The user message for an idea: transcript, vocabulary, the product rule, today's date.
+pub fn build_idea_message(transcript: &str, vocabulary: &[String], today: NaiveDate) -> String {
+    let mut msg = format!("Transkript:\n{transcript}");
+    if let Some(line) = vocabulary_line(vocabulary) {
+        msg.push_str("\n\n");
+        msg.push_str(&line);
+    }
+    msg.push_str("\n\nFits which product: pick from the product names in the vocabulary list, otherwise Nema.");
+    msg.push_str(&format!("\n\nDanas je {}.", today.format("%Y-%m-%d")));
+    msg
+}
+
+/// The user message for a moment: where it came from, the transcript, vocabulary.
+pub fn build_moment_message(title: &str, transcript: &str, vocabulary: &[String]) -> String {
+    let mut msg = format!("Izvor: {title}\n\nTranskript:\n{transcript}");
+    if let Some(line) = vocabulary_line(vocabulary) {
+        msg.push_str("\n\n");
+        msg.push_str(&line);
+    }
+    msg
+}
+
+/// Shapes an idea or a moment transcript with the engine in `settings`.
+pub async fn shape(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    what: Shape,
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    date: NaiveDate,
+) -> Result<Summary, AppError> {
+    let (system, message) = match what {
+        Shape::Idea => (IDEA_SYSTEM_PROMPT, build_idea_message(transcript, vocabulary, date)),
+        Shape::Moment => (MOMENT_SYSTEM_PROMPT, build_moment_message(title, transcript, vocabulary)),
+    };
+    summarize_with(settings, key_lookup, system, &message).await
+}
+
+/// Takes the `Naslov: ...` line off the front of an idea reply. Without one the title is
+/// "Ideja" and the whole reply is the body.
+pub fn split_idea_title(reply: &str) -> (String, String) {
+    let reply = reply.trim();
+    let first = reply.lines().next().unwrap_or("");
+    let title = first
+        .strip_prefix("Naslov:")
+        .map(|t| t.trim().trim_matches(|c| c == '*' || c == '"').trim());
+    match title {
+        Some(t) => {
+            let body = reply[first.len()..].trim().to_owned();
+            let t = if t.is_empty() { notes::IDEA_TITLE } else { t };
+            (t.to_owned(), body)
+        }
+        None => (notes::IDEA_TITLE.to_owned(), reply.to_owned()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -789,5 +936,111 @@ mod tests {
             failure_text("no key"),
             "## Sažetak\n\nSažetak nije uspeo: no key\nPokreni ponovo: Rerun summary u aplikaciji.\n"
         );
+    }
+
+    // ---------- M9 ----------
+
+    #[test]
+    fn idea_and_moment_prompts_keep_the_hard_rules_and_the_contract() {
+        for p in [IDEA_SYSTEM_PROMPT, MOMENT_SYSTEM_PROMPT] {
+            assert!(p.contains("Nikad ne koristi em dash"));
+            assert!(p.contains("\"Nema.\""));
+            assert!(p.contains("Ne izmišljaj"));
+            assert!(!p.contains('\u{2014}'), "no em dash in the prompt itself");
+        }
+        assert!(IDEA_SYSTEM_PROMPT.contains("Naslov: "));
+        let sections: Vec<&str> = IDEA_SYSTEM_PROMPT.lines().filter(|l| l.starts_with("## ")).collect();
+        assert_eq!(
+            sections,
+            ["## What", "## Who pays", "## How they find it", "## Fits which product", "## Next step"]
+        );
+        assert_eq!(MOMENT_SYSTEM_PROMPT.matches("\n## ").count(), 0, "no headings");
+        // The meeting prompt did not change.
+        assert!(!SYSTEM_PROMPT.contains("Naslov: "));
+    }
+
+    #[test]
+    fn the_idea_message_has_transcript_vocabulary_and_the_product_rule() {
+        let vocab = vec!["Muninn".to_owned(), "GrowthQ".to_owned()];
+        assert_eq!(
+            build_idea_message("[00:00] Ja: ideja", &vocab, day()),
+            "Transkript:\n[00:00] Ja: ideja\n\nIspravni nazivi i termini (piši tačno ovako): Muninn, GrowthQ.\n\nFits which product: pick from the product names in the vocabulary list, otherwise Nema.\n\nDanas je 2026-11-19."
+        );
+        let bare = build_idea_message("x", &[], day());
+        assert!(!bare.contains("Ispravni nazivi"));
+        assert!(bare.contains("Fits which product: pick from the product names in the vocabulary list, otherwise Nema."));
+    }
+
+    #[test]
+    fn the_moment_message_names_the_source() {
+        assert_eq!(
+            build_moment_message("Karpathy talk", "[00:00] Oni: tekst", &[]),
+            "Izvor: Karpathy talk\n\nTranskript:\n[00:00] Oni: tekst"
+        );
+    }
+
+    #[test]
+    fn the_vocabulary_line_is_shared_and_byte_identical() {
+        assert_eq!(vocabulary_line(&[]), None);
+        let v = vec!["A".to_owned(), "B".to_owned()];
+        assert_eq!(
+            vocabulary_line(&v).as_deref(),
+            Some("Ispravni nazivi i termini (piši tačno ovako): A, B.")
+        );
+    }
+
+    #[test]
+    fn split_idea_title_handles_title_none_and_trailing_spaces() {
+        let (t, b) = split_idea_title("Naslov: Naplata po satu  \n\n## What\nX\n\n## Next step\nNema.\n");
+        assert_eq!(t, "Naplata po satu");
+        assert_eq!(b, "## What\nX\n\n## Next step\nNema.");
+        // No title line: the default and the whole reply.
+        let (t, b) = split_idea_title("  ## What\nX\n");
+        assert_eq!((t.as_str(), b.as_str()), ("Ideja", "## What\nX"));
+        // An empty title and a title the model decorated.
+        assert_eq!(split_idea_title("Naslov:   \n## What\nX").0, "Ideja");
+        assert_eq!(split_idea_title("Naslov: **Moj naslov**\n\n## What\nX").0, "Moj naslov");
+        // Only a title: the body is empty.
+        assert_eq!(split_idea_title("Naslov: Samo naslov"), ("Samo naslov".to_owned(), String::new()));
+        assert_eq!(split_idea_title(""), ("Ideja".to_owned(), String::new()));
+    }
+
+    #[test]
+    fn summarize_with_sends_the_given_system_prompt_to_both_engines() {
+        let (url, rx) = fake_server(200, r#"{"content":[{"type":"text","text":"Naslov: A\n\n## What\nX"}]}"#);
+        let settings = Settings::default();
+        let key = || Ok(Some("k".to_owned()));
+        let out = block_on(summarize_with_at(&url, &settings, &key, IDEA_SYSTEM_PROMPT, "poruka")).unwrap();
+        assert_eq!(out.engine, "claude");
+        assert_eq!(out.markdown, "Naslov: A\n\n## What\nX");
+        let body = rx.recv().unwrap().json();
+        assert_eq!(body["system"], IDEA_SYSTEM_PROMPT);
+        assert_eq!(body["messages"][0]["content"], "poruka");
+
+        let (url, rx) = fake_server(200, "{\"message\":{\"content\":\"Nema.\"}}");
+        let ollama = Settings {
+            summarizer: Summarizer::Ollama,
+            ollama_url: url,
+            ..Settings::default()
+        };
+        let out = block_on(summarize_with(&ollama, &key, MOMENT_SYSTEM_PROMPT, "m")).unwrap();
+        assert_eq!((out.markdown.as_str(), out.engine), ("Nema.", "ollama"));
+        assert_eq!(rx.recv().unwrap().json()["messages"][0]["content"], MOMENT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn note_inside_accepts_the_ideas_and_moments_subfolders() {
+        let dir = temp_dir("inside-sub");
+        for sub in ["Ideas", "Moments"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            let note = dir.join(sub).join("2026-11-19 1000 X.md");
+            std::fs::write(&note, "x").unwrap();
+            assert_eq!(note_inside(&dir, &note).unwrap(), note.canonicalize().unwrap());
+        }
+        // A picture in the same folder is still not a note.
+        let png = dir.join("Moments").join("a.png");
+        std::fs::write(&png, "x").unwrap();
+        assert!(note_inside(&dir, &png).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

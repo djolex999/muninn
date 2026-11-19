@@ -18,6 +18,7 @@ use crate::pipeline::PipelineUpdate;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::summarize::{self, RerunResult};
+use crate::watch;
 
 #[derive(Debug, Serialize, Type)]
 pub struct PingReply {
@@ -50,6 +51,20 @@ fn lock_err<T>(_: std::sync::PoisonError<T>) -> AppError {
 #[specta::specta]
 pub async fn start_recording(app: AppHandle, title: String) -> Result<StartInfo, AppError> {
     controller::start(&app, title).await
+}
+
+/// Starts a mic-only idea recording (the popover's "Record idea"; stop with `stop_recording`).
+#[tauri::command]
+#[specta::specta]
+pub async fn start_idea(app: AppHandle) -> Result<StartInfo, AppError> {
+    controller::start_idea(&app).await
+}
+
+/// Records a 10 s voice comment for a moment note; it stops itself and is appended to the note.
+#[tauri::command]
+#[specta::specta]
+pub async fn start_voice_comment(app: AppHandle, note_path: String) -> Result<StartInfo, AppError> {
+    controller::start_voice_comment(&app, PathBuf::from(note_path)).await
 }
 
 /// Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`).
@@ -200,22 +215,42 @@ pub async fn update_settings(
     // Registering a shortcut waits for the main thread: not on this async worker's own turn.
     blocking(move || apply_settings(&app2, &old2, &new2)).await?;
     *state.settings.lock().map_err(lock_err)? = new.clone();
+    // A different moment length empties the buffer: it holds the old length's worth.
+    if old.moment_seconds != new.moment_seconds {
+        watch::resize(&app, new.moment_seconds);
+    }
     Ok(new)
 }
 
 /// Side effects first, then the file; anything that fails undoes what was done before it.
 fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) -> Result<(), AppError> {
-    let shortcut_changed = old.shortcut != new.shortcut;
-    if shortcut_changed {
-        shortcut::change(app, &old.shortcut, &new.shortcut)?;
-    }
-    let undo_shortcut = || {
-        if shortcut_changed {
-            if let Err(e) = shortcut::change(app, &new.shortcut, &old.shortcut) {
+    // The meeting and idea shortcuts are always registered; the save-moment one only while watch
+    // mode is on. Each is moved the safe way: the new key first, so a refusal keeps the old one.
+    let watching = watch::is_on(app);
+    let moves = [
+        (shortcut::Action::Toggle, &old.shortcut, &new.shortcut, true),
+        (shortcut::Action::Idea, &old.idea_shortcut, &new.idea_shortcut, true),
+        (shortcut::Action::SaveMoment, &old.moment_shortcut, &new.moment_shortcut, watching),
+    ];
+    let mut moved: Vec<(shortcut::Action, &String, &String)> = Vec::new();
+    let undo_shortcuts = |moved: &[(shortcut::Action, &String, &String)]| {
+        for (action, from, to) in moved.iter().rev() {
+            if let Err(e) = shortcut::change(app, *action, to, from) {
                 eprintln!("could not restore the previous shortcut: {e}");
             }
         }
     };
+    for (action, from, to, active) in moves {
+        if !active || from == to {
+            continue;
+        }
+        if let Err(e) = shortcut::change(app, action, from, to) {
+            undo_shortcuts(&moved);
+            return Err(e);
+        }
+        moved.push((action, from, to));
+    }
+    let undo_shortcut = || undo_shortcuts(&moved);
 
     let autostart_changed = old.open_at_login != new.open_at_login;
     if autostart_changed {
@@ -300,12 +335,14 @@ pub fn recording_status(state: State<'_, AppState>) -> Result<RecordingStatus, A
     Ok(match guard.as_ref() {
         Some(a) => RecordingStatus {
             active: true,
+            kind: Some(a.kind()),
             title: Some(a.title().to_owned()),
             mic_device: Some(a.mic_device().to_owned()),
             elapsed_ms: a.elapsed_ms(),
         },
         None => RecordingStatus {
             active: false,
+            kind: None,
             title: None,
             mic_device: None,
             elapsed_ms: 0,

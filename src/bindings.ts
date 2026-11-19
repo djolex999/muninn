@@ -10,6 +10,10 @@ export const commands = {
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<PingReply>("ping", { name }, options),
 	/**  Starts recording (shared with the global shortcut, see `controller`). */
 	startRecording: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_recording", { title }, options),
+	/**  Starts a mic-only idea recording (the popover's "Record idea"; stop with `stop_recording`). */
+	startIdea: (options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_idea", undefined, options),
+	/**  Records a 10 s voice comment for a moment note; it stops itself and is appended to the note. */
+	startVoiceComment: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_voice_comment", { notePath }, options),
 	/**  Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`). */
 	stopRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingResult>("stop_recording", undefined, options),
 	/**  Stop and delete both files. */
@@ -106,6 +110,17 @@ export const commands = {
 	calendarStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("calendar_status", undefined, options),
 	/**  The "Connect calendar" button. Returns the access state after asking. */
 	connectCalendar: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("connect_calendar", undefined, options),
+	/**  Turns watch mode on or off (the popover's switch). */
+	setWatchMode: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<WatchStatus>("set_watch_mode", { on }, options),
+	watchStatus: (options?: InvokeOptions) => __TAURI_INVOKE<WatchStatus>("watch_status", undefined, options),
+	saveMoment: (options?: InvokeOptions) => __TAURI_INVOKE<MomentSaved_Serialize>("save_moment", undefined, options),
+	/**  Deletes a moment: its note, picture and audio. The index row goes with the next reindex. */
+	deleteMoment: (notePath: string, wavPath: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_moment", { notePath, wavPath }, options),
+	/**
+	 *  `data:image/png;base64,...` for a PNG in `<notes>/Moments/`, for the popover's thumbnail. Any
+	 *  other path is refused.
+	 */
+	momentThumbnail: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("moment_thumbnail", { path }, options),
 };
 
 /** Events */
@@ -113,6 +128,7 @@ export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
 	notepadRequested: makeEvent<NotepadRequested_Serialize, NotepadRequested_Deserialize>("notepad-requested"),
@@ -264,6 +280,44 @@ export type ModelsStatus = {
 	vad_present: boolean,
 	dir: string,
 	downloading: boolean,
+};
+
+/**
+ *  Tells the popover a moment was saved (also returned by `save_moment`). The note itself
+ *  arrives later, through the pipeline's `Done` for `job_id`.
+ */
+export type MomentSaved = MomentSaved_Serialize | MomentSaved_Deserialize;
+
+/**
+ *  Tells the popover a moment was saved (also returned by `save_moment`). The note itself
+ *  arrives later, through the pipeline's `Done` for `job_id`.
+ */
+export type MomentSaved_Deserialize = {
+	job_id: number,
+	title: string,
+	app?: string | null,
+	url?: string | null,
+	/**  The screenshot's path, `None` when it could not be taken. */
+	screenshot?: string | null,
+	/**  The dumped audio in the raw folder. */
+	wav_path: string,
+	seconds: number,
+};
+
+/**
+ *  Tells the popover a moment was saved (also returned by `save_moment`). The note itself
+ *  arrives later, through the pipeline's `Done` for `job_id`.
+ */
+export type MomentSaved_Serialize = {
+	job_id: number,
+	title: string,
+	app: string | null,
+	url: string | null,
+	/**  The screenshot's path, `None` when it could not be taken. */
+	screenshot: string | null,
+	/**  The dumped audio in the raw folder. */
+	wav_path: string,
+	seconds: number,
 };
 
 export type NoteLine = NoteLine_Serialize | NoteLine_Deserialize;
@@ -467,6 +521,7 @@ export type RecordingChanged = RecordingChanged_Serialize | RecordingChanged_Des
  */
 export type RecordingChanged_Deserialize = {
 	active: boolean,
+	kind?: SessionKind | null,
 	title?: string | null,
 	mic_device?: string | null,
 };
@@ -477,15 +532,18 @@ export type RecordingChanged_Deserialize = {
  */
 export type RecordingChanged_Serialize = {
 	active: boolean,
+	kind: SessionKind | null,
 	title: string | null,
 	mic_device: string | null,
 };
 
 export type RecordingResult = {
+	kind: SessionKind,
 	title: string,
 	/**  RFC 3339, Europe/Belgrade offset. */
 	started_at: string,
 	me_path: string,
+	/**  Where the system-audio track would be. Does not exist for an idea or a clip. */
 	them_path: string,
 	duration_ms: number,
 	xruns: number,
@@ -507,6 +565,7 @@ export type RecordingStatus = RecordingStatus_Serialize | RecordingStatus_Deseri
 
 export type RecordingStatus_Deserialize = {
 	active: boolean,
+	kind?: SessionKind | null,
 	title?: string | null,
 	mic_device?: string | null,
 	elapsed_ms: number,
@@ -514,6 +573,7 @@ export type RecordingStatus_Deserialize = {
 
 export type RecordingStatus_Serialize = {
 	active: boolean,
+	kind: SessionKind | null,
 	title: string | null,
 	mic_device: string | null,
 	elapsed_ms: number,
@@ -530,6 +590,12 @@ export type SearchHit = {
 	/**  A text excerpt; the matched words sit between `\u{1}` and `\u{2}`. */
 	snippet: string,
 };
+
+/**
+ *  What a session is for. A meeting records both tracks; an idea and a voice comment (clip)
+ *  record the microphone only.
+ */
+export type SessionKind = "Meeting" | "Idea" | "Clip";
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
 export type Settings = Settings_Serialize | Settings_Deserialize;
@@ -558,6 +624,12 @@ export type Settings_Deserialize = {
 	vocabulary?: string[],
 	/**  Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks. */
 	ask_on_meeting?: boolean,
+	/**  Global shortcut that starts and stops an idea recording (mic only, M9). */
+	idea_shortcut?: string,
+	/**  Global shortcut that saves a moment; registered only while watch mode is on. */
+	moment_shortcut?: string,
+	/**  How many seconds of system audio watch mode keeps: 60, 90 or 180. */
+	moment_seconds?: number,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -584,6 +656,12 @@ export type Settings_Serialize = {
 	vocabulary: string[],
 	/**  Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks. */
 	ask_on_meeting: boolean,
+	/**  Global shortcut that starts and stops an idea recording (mic only, M9). */
+	idea_shortcut: string,
+	/**  Global shortcut that saves a moment; registered only while watch mode is on. */
+	moment_shortcut: string,
+	/**  How many seconds of system audio watch mode keeps: 60, 90 or 180. */
+	moment_seconds: number,
 };
 
 export type Speaker = "Me" | "Others";
@@ -620,6 +698,17 @@ export type TranscriptLine = {
 	ts: string,
 	speaker: string,
 	text: string,
+};
+
+export type WatchStatus = {
+	/**  The user's switch. */
+	on: boolean,
+	/**  On, but paused because a meeting is being recorded. */
+	suspended: boolean,
+	/**  The buffer length (`moment_seconds`). */
+	seconds: number,
+	/**  How much of it is filled. */
+	buffered_s: number,
 };
 
 /* Tauri Specta runtime */

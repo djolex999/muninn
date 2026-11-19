@@ -1,5 +1,5 @@
-mod clock;
+pub mod clock;
 pub mod input;
 pub mod session;
-mod tap;
-mod writer;
+pub mod tap;
+pub mod writer;

@@ -310,6 +310,72 @@ impl NoteMeta {
     }
 }
 
+/// The folders under the notes folder that hold ideas and moments (M9).
+pub const IDEAS_DIR: &str = "Ideas";
+pub const MOMENTS_DIR: &str = "Moments";
+
+/// Fallback titles when nothing better is known.
+pub const IDEA_TITLE: &str = "Ideja";
+pub const MOMENT_TITLE: &str = "Moment";
+
+impl NoteMeta {
+    fn base(kind: &str, title: &str, started: DateTime<FixedOffset>, language: &str) -> Self {
+        let title = clean_title(title);
+        let local = started.with_timezone(&Belgrade);
+        Self {
+            muninn: CONTRACT_VERSION,
+            source: "muninn".to_owned(),
+            kind: kind.to_owned(),
+            id: format!("{}-{}", local.format("%Y-%m-%d-%H%M"), slug(&title)),
+            date: local.format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
+            title,
+            duration_min: 0,
+            mode: None,
+            people: Vec::new(),
+            project: None,
+            language: language.to_owned(),
+            summary_engine: None,
+            consent: "n/a".to_owned(),
+            consent_at: None,
+            audio_deleted: false,
+            url: None,
+        }
+    }
+
+    /// Frontmatter of an idea note: spoken by me alone, no mode.
+    pub fn idea(
+        title: &str,
+        started: DateTime<FixedOffset>,
+        duration_min: u32,
+        language: &str,
+        summary_engine: Option<&str>,
+    ) -> Self {
+        Self {
+            duration_min,
+            people: vec!["Ja".to_owned()],
+            summary_engine: summary_engine.map(str::to_owned),
+            ..Self::base("idea", title, started, language)
+        }
+    }
+
+    /// Frontmatter of a saved moment: `seconds` of audio, rounded up to whole minutes (at least 1).
+    pub fn moment(
+        title: &str,
+        started: DateTime<FixedOffset>,
+        seconds: u32,
+        url: Option<&str>,
+        language: &str,
+        summary_engine: Option<&str>,
+    ) -> Self {
+        Self {
+            duration_min: seconds.div_ceil(60).max(1),
+            summary_engine: summary_engine.map(str::to_owned),
+            url: url.map(str::to_owned),
+            ..Self::base("moment", title, started, language)
+        }
+    }
+}
+
 fn yaml_str(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -704,16 +770,68 @@ pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Resul
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     let updated = replace_summary_text(&text, new_summary_md, engine)?;
+    write_atomic(path, &updated)
+}
+
+/// Temp file in the same folder, then rename over `path`. On any error `path` is untouched.
+fn write_atomic(path: &Path, text: &str) -> Result<(), AppError> {
     let name = path
         .file_name()
         .ok_or_else(|| note_err(format!("{} has no file name", path.display())))?
         .to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.muninn-tmp"));
-    let result = std::fs::write(&tmp, updated.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
+    let result = std::fs::write(&tmp, text.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
     result.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         AppError::io(format!("{}: {e}", path.display()))
     })
+}
+
+/// `text` with `## <heading>\n\n<body>\n\n` inserted right before the transcript callout; every
+/// other byte stays as it was.
+pub fn append_section_text(text: &str, heading: &str, body: &str) -> Result<String, AppError> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(note_err("the section is empty"));
+    }
+    let at = text
+        .rfind(&format!("\n{CALLOUT}"))
+        .map(|i| i + 1)
+        .ok_or_else(|| note_err("note has no transcript callout"))?;
+    Ok(format!("{}## {heading}\n\n{body}\n\n{}", &text[..at], &text[at..]))
+}
+
+/// Adds a section to the note at `path` before its transcript (see `append_section_text`).
+pub fn append_section(path: &Path, heading: &str, body: &str) -> Result<(), AppError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    write_atomic(path, &append_section_text(&text, heading, body)?)
+}
+
+/// Every note file under `folder`: `*.md` directly in it, plus `*.md` one level down in `Ideas/`
+/// and `Moments/` only (the user's vault may have other subfolders that are not ours). Hidden
+/// files (temp files start with `.`) are skipped. Sorted, so callers see a stable order.
+pub fn note_files(folder: &Path) -> Vec<PathBuf> {
+    fn md_files_in(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if is_md && !hidden && path.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    md_files_in(folder, &mut out);
+    for sub in [IDEAS_DIR, MOMENTS_DIR] {
+        md_files_in(&folder.join(sub), &mut out);
+    }
+    out.sort();
+    out
 }
 
 #[cfg(test)]
@@ -1129,6 +1247,140 @@ Tekst.\n\
         let before = std::fs::read(&path).unwrap();
         assert!(replace_summary(&path, "", "claude").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- M9: ideas, moments, append_section, note_files ----------
+
+    const CONTRACT_KEYS: [&str; 16] = [
+        "muninn", "source", "kind", "id", "date", "title", "duration_min", "mode", "people", "project",
+        "language", "summary_engine", "consent", "consent_at", "audio_deleted", "url",
+    ];
+
+    fn front_keys(text: &str) -> Vec<String> {
+        text.strip_prefix("---\n")
+            .unwrap()
+            .split("\n---\n")
+            .next()
+            .unwrap()
+            .lines()
+            .map(|l| l.split(':').next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn an_idea_note_matches_the_contract_golden() {
+        let meta = NoteMeta::idea("Naplata po satu", started(), 2, "sr", Some("claude"));
+        let out = render_note(&meta, "## What\n\nX\n\n## Next step\n\nNema.", "[00:00] Ja: ideja");
+        assert_eq!(
+            out,
+            "---\n\
+             muninn: 1\n\
+             source: muninn\n\
+             kind: idea\n\
+             id: 2026-11-17-1405-naplata-po-satu\n\
+             date: 2026-11-17T14:05:00+01:00\n\
+             title: \"Naplata po satu\"\n\
+             duration_min: 2\n\
+             mode: null\n\
+             people: [\"Ja\"]\n\
+             project: null\n\
+             language: sr\n\
+             summary_engine: claude\n\
+             consent: n/a\n\
+             consent_at: null\n\
+             audio_deleted: false\n\
+             url: null\n\
+             ---\n\n\
+             # Naplata po satu\n\n\
+             ## What\n\nX\n\n## Next step\n\nNema.\n\n\
+             > [!note]- Transkript\n\
+             > [00:00] Ja: ideja\n"
+        );
+        assert_eq!(front_keys(&out), CONTRACT_KEYS);
+        let back = parse_note(&out).unwrap();
+        assert_eq!(back.meta, meta);
+        assert_eq!(back.transcript, "[00:00] Ja: ideja");
+    }
+
+    #[test]
+    fn a_moment_note_matches_the_contract_and_rounds_minutes_up() {
+        let meta = NoteMeta::moment("Talk", started(), 90, Some("https://x.test/a?b=1"), "sr", None);
+        assert_eq!(meta.kind, "moment");
+        assert_eq!(meta.duration_min, 2);
+        assert_eq!(meta.mode, None);
+        assert!(meta.people.is_empty());
+        assert_eq!(meta.summary_engine, None);
+        let out = render_note(&meta, "![[x.png]]\n\nNema govora.", "");
+        assert_eq!(front_keys(&out), CONTRACT_KEYS);
+        assert!(out.contains("people: []\n"));
+        assert!(out.contains("summary_engine: null\n"));
+        assert!(out.contains("url: \"https://x.test/a?b=1\"\n"));
+        // An empty transcript (music, silence) still reads back.
+        let back = parse_note(&out).unwrap();
+        assert_eq!(back.meta, meta);
+        assert_eq!(back.transcript, "");
+        assert_eq!(back.summary_md, "![[x.png]]\n\nNema govora.");
+        for (secs, min) in [(1, 1), (60, 1), (61, 2), (180, 3), (0, 1)] {
+            assert_eq!(NoteMeta::moment("t", started(), secs, None, "sr", None).duration_min, min);
+        }
+    }
+
+    #[test]
+    fn append_section_inserts_before_the_callout_and_keeps_every_other_byte() {
+        let meta = meta_with(Some("claude"));
+        for lines in [Vec::new(), pad_lines()] {
+            let old = render_note_with_notes(&meta, "## Sažetak\n\nTekst.", &lines, TRANSCRIPT);
+            let new = append_section_text(&old, "Moj glas", "Ovo je komentar.\n").unwrap();
+            let cut = old.rfind("\n> [!note]- Transkript").unwrap() + 1;
+            assert_eq!(new, format!("{}## Moj glas\n\nOvo je komentar.\n\n{}", &old[..cut], &old[cut..]));
+            let note = parse_note(&new).unwrap();
+            assert!(note.summary_md.ends_with("## Moj glas\n\nOvo je komentar."), "{}", note.summary_md);
+            assert_eq!(note.transcript, TRANSCRIPT);
+            assert_eq!(note.my_notes.len(), lines.len());
+        }
+    }
+
+    #[test]
+    fn append_section_refuses_empty_text_and_a_note_without_a_callout() {
+        assert!(append_section_text("---\nx: 1\n---\n\n# T\n\nbody\n", "H", "text").is_err());
+        let old = render_note(&meta_with(None), "## Sažetak\n\nX", TRANSCRIPT);
+        assert!(append_section_text(&old, "H", "  \n").is_err());
+    }
+
+    #[test]
+    fn append_section_on_disk_is_atomic() {
+        let dir = temp_dir("append");
+        let path = write_note(&dir, started(), &meta_with(None), "## Sažetak\n\nX", TRANSCRIPT).unwrap();
+        append_section(&path, "Moj glas", "komentar").unwrap();
+        let note = read_note(&path).unwrap();
+        assert!(note.summary_md.contains("## Moj glas\n\nkomentar"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file is left");
+        let before = std::fs::read(&path).unwrap();
+        assert!(append_section(&path, "Moj glas", "").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn note_files_look_only_in_ideas_and_moments() {
+        let dir = temp_dir("files");
+        for sub in ["Ideas", "Moments", "Other", "Ideas/deep"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        for f in [
+            "a.md", ".hidden.md", "b.txt", "Ideas/i.md", "Ideas/.i.md.muninn-tmp", "Ideas/i.png",
+            "Ideas/deep/x.md", "Moments/m.MD", "Other/o.md",
+        ] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let names: Vec<String> = note_files(&dir)
+            .iter()
+            .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Sorted by path (uppercase before lowercase), so callers see a stable order.
+        assert_eq!(names, ["Ideas/i.md", "Moments/m.MD", "a.md"]);
+        assert!(note_files(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -25,15 +25,38 @@ use crate::notify::notify;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::keychain;
-use crate::summarize::{self, Summary};
+use crate::summarize::{self, Shape, Summary};
 use crate::transcribe::{self, Segment, Speaker};
 
 /// A `them` file this small holds no audio (a bare WAV header), as in meet.py.
 const MIN_TRACK_BYTES: u64 = 1024;
 
+/// What a saved moment knows about where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MomentCtx {
+    pub title: String,
+    pub url: Option<String>,
+    pub app: Option<String>,
+    /// The PNG already saved next to the future note (in `Moments/`).
+    pub screenshot: Option<PathBuf>,
+    pub seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobKind {
+    Meeting,
+    /// A mic-only idea: `me_path` is the only track.
+    Idea,
+    /// The dumped system audio of a moment: `me_path` is the `_moment.wav`.
+    Moment(MomentCtx),
+    /// A voice comment: `me_path` is the clip; its text is appended to the moment note.
+    Comment { note_path: PathBuf },
+}
+
 #[derive(Debug, Clone)]
 pub struct Job {
     pub id: u32,
+    pub kind: JobKind,
     pub title: String,
     pub started: DateTime<FixedOffset>,
     pub duration_ms: u32,
@@ -74,22 +97,16 @@ type TranscribeFn<'a> =
 /// Title, transcript and the user's notepad lines in; the summary out.
 type SummarizeFn<'a> = dyn Fn(&str, &str, &[ParsedNoteLine]) -> Result<Summary, AppError> + 'a;
 
-/// Runs one job to a written note. `transcribe` and `summarize` are parameters so the stage order
-/// can be tested without a model. A summary failure does not fail the job: the note is written
-/// with the error and the transcript.
-pub fn run_job(
-    job: &Job,
-    settings: &Settings,
-    transcribe: &mut TranscribeFn<'_>,
-    summarize: &SummarizeFn<'_>,
-    emit: &mut dyn FnMut(Stage),
-) -> Result<PathBuf, AppError> {
-    let mut tracks = vec![(Speaker::Me, job.me_path.as_path())];
-    if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
-        tracks.push((Speaker::Others, job.them_path.as_path()));
-    }
-    let n = tracks.len() as u32;
+/// Title (the model's for an idea), transcript in; an idea or a moment shaped out.
+type ShapeFn<'a> = dyn Fn(Shape, &str, &str) -> Result<Summary, AppError> + 'a;
 
+/// Transcribes each track in order and merges the segments. Progress is overall across tracks.
+fn transcribe_tracks(
+    tracks: Vec<(Speaker, &Path)>,
+    transcribe: &mut TranscribeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<Vec<Segment>, AppError> {
+    let n = tracks.len() as u32;
     let mut per_track = Vec::new();
     for (i, (speaker, path)) in tracks.into_iter().enumerate() {
         let base = i as u32 * 100 / n;
@@ -107,11 +124,165 @@ pub fn run_job(
         report(0);
         per_track.push(transcribe(speaker, path, &mut report)?);
     }
-    let segments = transcribe::merge(per_track);
+    Ok(transcribe::merge(per_track))
+}
+
+fn no_speech() -> AppError {
+    AppError::Transcribe {
+        message: "No speech detected. Check that the right devices were recorded.".to_owned(),
+    }
+}
+
+/// Runs one job to a written note. `transcribe`, `summarize` and `shape` are parameters so the
+/// stage order can be tested without a model. A summary failure does not fail the job: the note is
+/// written with the error and the transcript. `summarize` is the meeting's, `shape` the idea's and
+/// the moment's.
+pub fn run_job(
+    job: &Job,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    summarize: &SummarizeFn<'_>,
+    shape: &ShapeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    match &job.kind {
+        JobKind::Meeting => run_meeting(job, settings, transcribe, summarize, emit),
+        JobKind::Idea => run_idea(job, settings, transcribe, shape, emit),
+        JobKind::Moment(ctx) => run_moment(job, ctx, settings, transcribe, shape, emit),
+        JobKind::Comment { note_path } => run_comment(job, note_path, settings, transcribe, emit),
+    }
+}
+
+/// Whole minutes rounded up, at least 1: an idea or a clip is never "0 min".
+fn minutes_up(ms: u32) -> u32 {
+    ms.div_ceil(60_000).max(1)
+}
+
+fn run_idea(
+    job: &Job,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    shape: &ShapeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    let segments = transcribe_tracks(vec![(Speaker::Me, job.me_path.as_path())], transcribe, emit)?;
     if segments.is_empty() {
-        return Err(AppError::Transcribe {
-            message: "No speech detected. Check that the right devices were recorded.".to_owned(),
-        });
+        return Err(no_speech());
+    }
+    let transcript = transcribe::render_transcript(&segments);
+
+    emit(Stage::Summarizing);
+    let (title, body, engine) = match shape(Shape::Idea, &job.title, &transcript) {
+        Ok(s) => {
+            let (title, body) = summarize::split_idea_title(&s.markdown);
+            (title, body, s.engine)
+        }
+        Err(e) => (
+            notes::IDEA_TITLE.to_owned(),
+            summarize::failure_text(&e.to_string()),
+            settings.summarizer.as_str(),
+        ),
+    };
+    // A reply that was only a title still gets a note, with the transcript below.
+    let body = if body.trim().is_empty() { "Nema.".to_owned() } else { body };
+
+    emit(Stage::WritingNote);
+    let meta = NoteMeta::idea(
+        &title,
+        job.started,
+        minutes_up(job.duration_ms),
+        settings.language.label(),
+        Some(engine),
+    );
+    notes::write_note(&settings.notes_dir()?.join(notes::IDEAS_DIR), job.started, &meta, &body, &transcript)
+}
+
+/// `Izvor: <app> · <url>`, the parts that exist.
+fn source_line(ctx: &MomentCtx) -> Option<String> {
+    let parts: Vec<&str> = [ctx.app.as_deref(), ctx.url.as_deref()].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| format!("Izvor: {}", parts.join(" · ")))
+}
+
+fn run_moment(
+    job: &Job,
+    ctx: &MomentCtx,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    shape: &ShapeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    // The dump is system audio, but it has one voice label at most: "Oni".
+    let segments = transcribe_tracks(vec![(Speaker::Others, job.me_path.as_path())], transcribe, emit)?;
+    let transcript = transcribe::render_transcript(&segments);
+
+    // Music or silence is not an error: the screenshot and the source are the value.
+    let (summary, engine) = if segments.is_empty() {
+        ("Nema govora.".to_owned(), None)
+    } else {
+        emit(Stage::Summarizing);
+        match shape(Shape::Moment, &ctx.title, &transcript) {
+            Ok(s) => (s.markdown, Some(s.engine)),
+            Err(e) => (
+                format!("Sažetak nije uspeo: {e}"),
+                Some(settings.summarizer.as_str()),
+            ),
+        }
+    };
+
+    emit(Stage::WritingNote);
+    let mut body = String::new();
+    if let Some(png) = ctx.screenshot.as_ref().and_then(|p| p.file_name()) {
+        body.push_str(&format!("![[{}]]\n\n", png.to_string_lossy()));
+    }
+    if let Some(line) = source_line(ctx) {
+        body.push_str(&line);
+        body.push_str("\n\n");
+    }
+    body.push_str(summary.trim());
+    let meta = NoteMeta::moment(
+        &ctx.title,
+        job.started,
+        ctx.seconds,
+        ctx.url.as_deref(),
+        settings.language.label(),
+        engine,
+    );
+    notes::write_note(&settings.notes_dir()?.join(notes::MOMENTS_DIR), job.started, &meta, &body, &transcript)
+}
+
+fn run_comment(
+    job: &Job,
+    note_path: &Path,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    // Checked first: nothing is transcribed for a note we may not write.
+    let note = summarize::note_inside(&settings.notes_dir()?, note_path)?;
+    let segments = transcribe_tracks(vec![(Speaker::Me, job.me_path.as_path())], transcribe, emit)?;
+    if segments.is_empty() {
+        return Err(no_speech());
+    }
+    let text = segments.iter().map(|s| s.text.trim()).collect::<Vec<_>>().join(" ");
+    emit(Stage::WritingNote);
+    notes::append_section(&note, "Moj glas", &text)?;
+    Ok(note)
+}
+
+fn run_meeting(
+    job: &Job,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    summarize: &SummarizeFn<'_>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    let mut tracks = vec![(Speaker::Me, job.me_path.as_path())];
+    if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
+        tracks.push((Speaker::Others, job.them_path.as_path()));
+    }
+    let segments = transcribe_tracks(tracks, transcribe, emit)?;
+    if segments.is_empty() {
+        return Err(no_speech());
     }
     let transcript = transcribe::render_transcript(&segments);
 
@@ -206,6 +377,7 @@ impl Pipeline {
     /// Queues a job; returns its id. Jobs run one at a time, in order.
     pub fn enqueue(
         &self,
+        kind: JobKind,
         title: String,
         started: DateTime<FixedOffset>,
         duration_ms: u32,
@@ -216,6 +388,7 @@ impl Pipeline {
         self.tx
             .send(Job {
                 id,
+                kind,
                 title,
                 started,
                 duration_ms,
@@ -236,7 +409,7 @@ impl Pipeline {
         let started = started_from_raw_name(&me_path)
             .unwrap_or_else(|| chrono::Utc::now().with_timezone(&Belgrade).fixed_offset());
         let duration_ms = wav_duration_ms(&me_path)?;
-        self.enqueue(title, started, duration_ms, me_path, them_path)
+        self.enqueue(JobKind::Meeting, title, started, duration_ms, me_path, them_path)
     }
 
     /// Cancels the job that is running now (the transcriber stops within about a second).
@@ -325,7 +498,18 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             my_notes,
         ))
     };
-    match run_job(job, &settings, &mut transcriber, &summarizer, &mut emit) {
+    let shaper = |what: Shape, title: &str, transcript: &str| {
+        tauri::async_runtime::block_on(summarize::shape(
+            &settings,
+            &keychain::get_key,
+            what,
+            title,
+            transcript,
+            &settings.vocabulary,
+            date,
+        ))
+    };
+    match run_job(job, &settings, &mut transcriber, &summarizer, &shaper, &mut emit) {
         Ok(path) => {
             emit(Stage::Done {
                 note_path: path.to_string_lossy().into_owned(),
@@ -362,12 +546,24 @@ mod tests {
         }
         Job {
             id: 1,
+            kind: JobKind::Meeting,
             title: "Rivian prep".to_owned(),
             started: started_from_raw_name(&me).unwrap(),
             duration_ms: 38 * 60_000,
             me_path: me,
             them_path: them,
         }
+    }
+
+    /// The meeting tests below predate `shape`: they keep calling `run_job` with five arguments.
+    fn run_job(
+        job: &Job,
+        settings: &Settings,
+        transcribe: &mut TranscribeFn<'_>,
+        summarize: &SummarizeFn<'_>,
+        emit: &mut dyn FnMut(Stage),
+    ) -> Result<PathBuf, AppError> {
+        super::run_job(job, settings, transcribe, summarize, &|_, _, _| panic!("a meeting is not shaped"), emit)
     }
 
     fn settings(dir: &Path) -> Settings {
@@ -635,5 +831,249 @@ mod tests {
         std::fs::write(dir.join(models::VAD.name), b"x").unwrap();
         assert!(locate_models(&dir).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- M9: idea, moment, comment ----------
+
+    fn no_summary(_: &str, _: &str, _: &[ParsedNoteLine]) -> Result<Summary, AppError> {
+        panic!("only a meeting is summarized with the meeting prompt")
+    }
+
+    fn idea_job(dir: &Path) -> Job {
+        let me = dir.join("2026-11-19_1030_me.wav");
+        std::fs::write(&me, vec![0u8; 4096]).unwrap();
+        Job {
+            id: 2,
+            kind: JobKind::Idea,
+            title: "Ideja".to_owned(),
+            started: started_from_raw_name(&me).unwrap(),
+            duration_ms: 70_000,
+            me_path: me,
+            // An idea has no system track: this file never exists.
+            them_path: dir.join("2026-11-19_1030_them.wav"),
+        }
+    }
+
+    fn moment_ctx(dir: &Path) -> MomentCtx {
+        MomentCtx {
+            title: "Karpathy talk".to_owned(),
+            url: Some("https://x.test/v".to_owned()),
+            app: Some("Google Chrome".to_owned()),
+            screenshot: Some(dir.join("notes/Moments/2026-11-19 1100 Karpathy talk.png")),
+            seconds: 90,
+        }
+    }
+
+    fn moment_job(dir: &Path) -> Job {
+        let wav = dir.join("2026-11-19_1100_moment.wav");
+        std::fs::write(&wav, vec![0u8; 4096]).unwrap();
+        Job {
+            id: 3,
+            kind: JobKind::Moment(moment_ctx(dir)),
+            title: "Karpathy talk".to_owned(),
+            started: started_from_raw_name(&wav).unwrap(),
+            duration_ms: 90_000,
+            me_path: wav,
+            them_path: dir.join("none.wav"),
+        }
+    }
+
+    #[test]
+    fn an_idea_transcribes_me_only_and_lands_in_ideas() {
+        let dir = temp_dir("idea");
+        let job = idea_job(&dir);
+        let tracks = std::cell::RefCell::new(Vec::new());
+        let shaped = std::cell::RefCell::new(Vec::new());
+        let mut stages = Vec::new();
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut |speaker, _, progress| {
+                tracks.borrow_mut().push(speaker);
+                progress(100);
+                Ok(vec![seg(0.0, Speaker::Me, "naplata po satu")])
+            },
+            &no_summary,
+            &|what, title, transcript| {
+                shaped.borrow_mut().push((what, title.to_owned(), transcript.to_owned()));
+                Ok(Summary {
+                    markdown: "Naslov: Naplata po satu\n\n## What\nX\n\n## Next step\nNema.".to_owned(),
+                    engine: "claude",
+                })
+            },
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+
+        assert_eq!(*tracks.borrow(), [Speaker::Me], "mic only, even if a them file existed");
+        assert_eq!(shaped.borrow()[0], (Shape::Idea, "Ideja".to_owned(), "[00:00] Ja: naplata po satu".to_owned()));
+        assert_eq!(path, dir.join("notes/Ideas/2026-11-19 1030 Naplata po satu.md"));
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.meta.kind, "idea");
+        assert_eq!(note.meta.title, "Naplata po satu");
+        assert_eq!(note.meta.duration_min, 2, "70 s rounds up");
+        assert_eq!(note.meta.people, ["Ja"]);
+        assert_eq!(note.meta.mode, None);
+        assert_eq!(note.summary_md, "## What\nX\n\n## Next step\nNema.");
+        assert_eq!(note.transcript, "[00:00] Ja: naplata po satu");
+        assert_eq!(
+            stages,
+            vec![
+                Stage::Transcribing { track: Speaker::Me, percent: 0 },
+                Stage::Transcribing { track: Speaker::Me, percent: 100 },
+                Stage::Summarizing,
+                Stage::WritingNote,
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_idea_whose_summary_fails_is_still_written_with_the_error() {
+        let dir = temp_dir("idea-fail");
+        let job = idea_job(&dir);
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut fake,
+            &no_summary,
+            &|_, _, _| Err(AppError::Summarize { message: "no key".to_owned() }),
+            &mut |_| {},
+        )
+        .unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.meta.title, "Ideja");
+        assert!(note.summary_md.contains("Sažetak nije uspeo: summary failed: no key"));
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
+        assert!(note.transcript.contains("Ja: Cao"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_idea_with_no_speech_is_an_error_and_writes_nothing() {
+        let dir = temp_dir("idea-quiet");
+        let job = idea_job(&dir);
+        let err = super::run_job(&job, &settings(&dir), &mut |_, _, _| Ok(Vec::new()), &no_summary, &|_, _, _| panic!("nothing to shape"), &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(err, AppError::Transcribe { .. }));
+        assert!(!dir.join("notes").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_moment_with_an_empty_transcript_is_a_note_not_an_error() {
+        let dir = temp_dir("moment-empty");
+        let job = moment_job(&dir);
+        let mut stages = Vec::new();
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut |speaker, _, _| {
+                assert_eq!(speaker, Speaker::Others, "the dump is system audio");
+                Ok(Vec::new())
+            },
+            &no_summary,
+            &|_, _, _| panic!("silence is not sent to the model"),
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+        assert_eq!(path, dir.join("notes/Moments/2026-11-19 1100 Karpathy talk.md"));
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.meta.kind, "moment");
+        assert_eq!(note.meta.url.as_deref(), Some("https://x.test/v"));
+        assert_eq!(note.meta.duration_min, 2);
+        assert_eq!(note.meta.summary_engine, None);
+        assert_eq!(
+            note.summary_md,
+            "![[2026-11-19 1100 Karpathy talk.png]]\n\nIzvor: Google Chrome · https://x.test/v\n\nNema govora."
+        );
+        assert_eq!(note.transcript, "");
+        assert!(!stages.contains(&Stage::Summarizing));
+        assert_eq!(stages.last(), Some(&Stage::WritingNote));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_moment_with_speech_is_shaped_and_skips_missing_context() {
+        let dir = temp_dir("moment-speech");
+        let mut job = moment_job(&dir);
+        job.kind = JobKind::Moment(MomentCtx {
+            url: None,
+            app: None,
+            screenshot: None,
+            ..moment_ctx(&dir)
+        });
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut |_, _, _| Ok(vec![seg(3.0, Speaker::Others, "zanimljiv deo")]),
+            &no_summary,
+            &|what, title, _| {
+                assert_eq!((what, title), (Shape::Moment, "Karpathy talk"));
+                Ok(Summary { markdown: "Govori o agentima.".to_owned(), engine: "claude" })
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.summary_md, "Govori o agentima.", "no embed, no source line");
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
+        assert_eq!(note.transcript, "[00:03] Oni: zanimljiv deo");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_comment_appends_my_voice_to_the_moment_note_and_writes_no_new_note() {
+        let dir = temp_dir("comment");
+        let mut moment = moment_job(&dir);
+        let note_path = super::run_job(&moment, &settings(&dir), &mut |_, _, _| Ok(Vec::new()), &no_summary, &|_, _, _| panic!(), &mut |_| {}).unwrap();
+        let before = std::fs::read_to_string(&note_path).unwrap();
+
+        let clip = dir.join("2026-11-19_1105_me.wav");
+        std::fs::write(&clip, vec![0u8; 4096]).unwrap();
+        moment.kind = JobKind::Comment { note_path: note_path.clone() };
+        moment.me_path = clip;
+        let mut stages = Vec::new();
+        let done = super::run_job(
+            &moment,
+            &settings(&dir),
+            &mut |speaker, _, _| {
+                assert_eq!(speaker, Speaker::Me);
+                Ok(vec![seg(0.0, Speaker::Me, "proveri ovo"), seg(4.0, Speaker::Me, "sa timom")])
+            },
+            &no_summary,
+            &|_, _, _| panic!("a comment is not summarized"),
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+        assert_eq!(done, note_path.canonicalize().unwrap());
+        let after = std::fs::read_to_string(&note_path).unwrap();
+        assert!(after.contains("\n\n## Moj glas\n\nproveri ovo sa timom\n\n> [!note]- Transkript"), "{after}");
+        let cut = before.rfind("\n> [!note]- Transkript").unwrap() + 1;
+        assert!(after.starts_with(&before[..cut]) && after.ends_with(&before[cut..]));
+        assert_eq!(std::fs::read_dir(dir.join("notes/Moments")).unwrap().count(), 1, "still one note");
+        assert_eq!(stages.last(), Some(&Stage::WritingNote));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_comment_for_a_note_outside_the_notes_folder_is_refused_before_transcribing() {
+        let dir = temp_dir("comment-out");
+        let stray = dir.join("stray.md");
+        std::fs::write(&stray, "x").unwrap();
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let mut job = idea_job(&dir);
+        job.kind = JobKind::Comment { note_path: stray };
+        let err = super::run_job(&job, &settings(&dir), &mut |_, _, _| panic!("must not transcribe"), &no_summary, &|_, _, _| panic!(), &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(err, AppError::Note { .. }), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn minutes_round_up_and_are_at_least_one() {
+        for (ms, min) in [(0, 1), (1, 1), (60_000, 1), (60_001, 2), (90_000, 2), (180_000, 3)] {
+            assert_eq!(minutes_up(ms), min, "{ms}");
+        }
     }
 }

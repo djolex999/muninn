@@ -207,7 +207,8 @@ fn delete_file(conn: &Connection, path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Brings the index in line with the `*.md` files directly in `folder`: new and changed files
+/// Brings the index in line with the `*.md` files in `folder` and its `Ideas/` and `Moments/`
+/// subfolders (`notes::note_files`): new and changed files
 /// (by modification time and size) are read again, rows of deleted files are removed. Unreadable
 /// or malformed files are skipped and counted. A missing folder empties the index.
 pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError> {
@@ -227,31 +228,23 @@ pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     let mut skipped = 0u32;
     let mut seen: Vec<String> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&folder) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
-            let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
-            if !is_md || hidden {
-                continue;
-            }
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let path_s = path.to_string_lossy().into_owned();
-            let sig = (mtime_nanos(&meta), i64::try_from(meta.len()).unwrap_or(i64::MAX));
-            if known.get(&path_s) == Some(&sig) {
-                seen.push(path_s);
-                continue;
-            }
-            match index_file(&tx, &path, sig.0, sig.1) {
-                Ok(()) => seen.push(path_s),
-                Err(_) => {
-                    // A file that no longer parses must not keep its old rows.
-                    delete_file(&tx, &path_s)?;
-                    skipped += 1;
-                }
+    for path in notes::note_files(&folder) {
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let path_s = path.to_string_lossy().into_owned();
+        let sig = (mtime_nanos(&meta), i64::try_from(meta.len()).unwrap_or(i64::MAX));
+        if known.get(&path_s) == Some(&sig) {
+            seen.push(path_s);
+            continue;
+        }
+        match index_file(&tx, &path, sig.0, sig.1) {
+            Ok(()) => seen.push(path_s),
+            Err(_) => {
+                // A file that no longer parses must not keep its old rows.
+                delete_file(&tx, &path_s)?;
+                skipped += 1;
             }
         }
     }

@@ -8,10 +8,16 @@ use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
+use crate::shortcut;
 use crate::transcribe::Language;
 
 pub const MAX_VOCABULARY: usize = 200;
 pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+M";
+pub const DEFAULT_IDEA_SHORTCUT: &str = "CmdOrCtrl+Shift+I";
+pub const DEFAULT_MOMENT_SHORTCUT: &str = "CmdOrCtrl+Shift+S";
+pub const DEFAULT_MOMENT_SECONDS: u32 = 90;
+/// The lengths watch mode accepts (a 180 s buffer is 5.8 MB of i16 samples).
+pub const MOMENT_SECONDS_CHOICES: [u32; 3] = [60, 90, 180];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum Summarizer {
@@ -53,6 +59,12 @@ pub struct Settings {
     pub vocabulary: Vec<String>,
     /// Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks.
     pub ask_on_meeting: bool,
+    /// Global shortcut that starts and stops an idea recording (mic only, M9).
+    pub idea_shortcut: String,
+    /// Global shortcut that saves a moment; registered only while watch mode is on.
+    pub moment_shortcut: String,
+    /// How many seconds of system audio watch mode keeps: 60, 90 or 180.
+    pub moment_seconds: u32,
 }
 
 impl Default for Settings {
@@ -70,6 +82,9 @@ impl Default for Settings {
             open_at_login: false,
             vocabulary: Vec::new(),
             ask_on_meeting: true,
+            idea_shortcut: DEFAULT_IDEA_SHORTCUT.to_owned(),
+            moment_shortcut: DEFAULT_MOMENT_SHORTCUT.to_owned(),
+            moment_seconds: DEFAULT_MOMENT_SECONDS,
         }
     }
 }
@@ -102,12 +117,49 @@ impl Settings {
         if self.shortcut.is_empty() {
             return Err(settings_err("the shortcut must not be empty"));
         }
+        self.idea_shortcut = self.idea_shortcut.trim().to_owned();
+        if self.idea_shortcut.is_empty() {
+            return Err(settings_err("the idea shortcut must not be empty"));
+        }
+        self.moment_shortcut = self.moment_shortcut.trim().to_owned();
+        if self.moment_shortcut.is_empty() {
+            return Err(settings_err("the save-moment shortcut must not be empty"));
+        }
+        if !MOMENT_SECONDS_CHOICES.contains(&self.moment_seconds) {
+            return Err(settings_err("the moment length must be 60, 90 or 180 seconds"));
+        }
+        self.check_shortcuts_differ()?;
         self.mic_device = self
             .mic_device
             .map(|d| d.trim().to_owned())
             .filter(|d| !d.is_empty());
         self.vocabulary = clean_vocabulary(&self.vocabulary);
         Ok(self)
+    }
+
+    /// No two of the toggle, idea, moment and marked-moment shortcuts may be the same key. Compared
+    /// as parsed keys when they parse (so `Cmd+Shift+I` and `CmdOrCtrl+Shift+I` clash), else as text.
+    fn check_shortcuts_differ(&self) -> Result<(), AppError> {
+        let all = [
+            ("start/stop", self.shortcut.as_str()),
+            ("idea", self.idea_shortcut.as_str()),
+            ("save moment", self.moment_shortcut.as_str()),
+            ("marked moment", shortcut::MOMENT_SHORTCUT),
+        ];
+        for (i, (name_a, a)) in all.iter().enumerate() {
+            for (name_b, b) in &all[i + 1..] {
+                let same = match (shortcut::parse(a), shortcut::parse(b)) {
+                    (Ok(x), Ok(y)) => x == y,
+                    _ => a.eq_ignore_ascii_case(b),
+                };
+                if same {
+                    return Err(AppError::Settings {
+                        message: format!("the {name_a} and {name_b} shortcuts are the same key"),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reads `path`. A missing file gives defaults. An unparsable file is renamed to
@@ -349,5 +401,49 @@ mod tests {
         assert_eq!(clean_vocabulary(&words), ["GrowthQ", "Muninn"]);
         let many: Vec<String> = (0..300).map(|i| format!("term{i}")).collect();
         assert_eq!(clean_vocabulary(&many).len(), MAX_VOCABULARY);
+    }
+
+    #[test]
+    fn m9_defaults_and_old_files() {
+        let s = Settings::default();
+        assert_eq!(s.idea_shortcut, "CmdOrCtrl+Shift+I");
+        assert_eq!(s.moment_shortcut, "CmdOrCtrl+Shift+S");
+        assert_eq!(s.moment_seconds, 90);
+        assert!(s.normalize().is_ok());
+        let old: Settings = serde_json::from_str(r#"{"shortcut":"Alt+Shift+R"}"#).unwrap();
+        assert_eq!(old.moment_seconds, 90);
+    }
+
+    #[test]
+    fn moment_seconds_accepts_only_60_90_180() {
+        for ok in [60, 90, 180] {
+            let s = Settings { moment_seconds: ok, ..Settings::default() };
+            assert_eq!(s.normalize().unwrap().moment_seconds, ok);
+        }
+        for bad in [0, 30, 61, 120, 181, 600] {
+            let s = Settings { moment_seconds: bad, ..Settings::default() };
+            assert!(matches!(s.normalize(), Err(AppError::Settings { .. })), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_equal_shortcuts_are_rejected() {
+        let clash = |toggle: &str, idea: &str, moment: &str| {
+            Settings {
+                shortcut: toggle.to_owned(),
+                idea_shortcut: idea.to_owned(),
+                moment_shortcut: moment.to_owned(),
+                ..Settings::default()
+            }
+            .normalize()
+        };
+        assert!(clash("Alt+Shift+R", "CmdOrCtrl+Shift+I", "CmdOrCtrl+Shift+S").is_ok());
+        // toggle = idea, toggle = moment, idea = moment
+        assert!(matches!(clash("CmdOrCtrl+Shift+I", "CmdOrCtrl+Shift+I", "CmdOrCtrl+Shift+S"), Err(AppError::Settings { .. })));
+        assert!(matches!(clash("CmdOrCtrl+Shift+S", "CmdOrCtrl+Shift+I", "CmdOrCtrl+Shift+S"), Err(AppError::Settings { .. })));
+        assert!(matches!(clash("CmdOrCtrl+Shift+M", "Alt+I", "Alt+I"), Err(AppError::Settings { .. })));
+        // the marked-moment key (Cmd+M) is taken too, and spelling does not matter
+        assert!(matches!(clash("CmdOrCtrl+Shift+M", "CmdOrCtrl+M", "Alt+S"), Err(AppError::Settings { .. })));
+        assert!(matches!(clash("CmdOrCtrl+Shift+M", "Alt+I", "cmdorctrl+m"), Err(AppError::Settings { .. })));
     }
 }

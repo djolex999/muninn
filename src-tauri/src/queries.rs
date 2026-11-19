@@ -537,6 +537,50 @@ mod tests {
         assert_eq!(hit("zebrastripe giraffeword").len(), 1);
     }
 
+    #[test]
+    fn ideas_and_moments_in_their_subfolders_are_indexed_listed_and_in_the_digest() {
+        use chrono::TimeZone;
+        use crate::notes::{render_note, NoteMeta};
+        let dir = temp_dir("sub");
+        let at = chrono_tz::Europe::Belgrade.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap().fixed_offset();
+        let idea = render_note(
+            &NoteMeta::idea("Naplata po satu", at, 1, "sr", Some("claude")),
+            "## What\nZebrafish pricing\n\n## Next step\nNema.",
+            "[00:00] Ja: x",
+        );
+        let moment = render_note(
+            &NoteMeta::moment("Karpathy talk", at, 90, Some("https://x.test"), "sr", None),
+            "![[a.png]]\n\nNema govora.",
+            "",
+        );
+        std::fs::create_dir_all(dir.join("Ideas")).unwrap();
+        std::fs::create_dir_all(dir.join("Moments")).unwrap();
+        std::fs::create_dir_all(dir.join("Elsewhere")).unwrap();
+        write(&dir, "Ideas/2026-11-18 1200 Naplata po satu.md", &idea);
+        write(&dir, "Moments/2026-11-18 1200 Karpathy talk.md", &moment);
+        write(&dir, "Elsewhere/2026-11-18 1200 Ignored.md", &idea);
+        write(&dir, "2026-11-18 0900 Meeting.md", &note_text("2026-11-18T09:00:00+01:00", "Meeting", "meeting", "## Akcije\n", "t"));
+
+        let conn = index::open_in_memory().unwrap();
+        let report = index::reindex(&conn, &dir).unwrap();
+        assert_eq!((report.notes, report.skipped), (3, 0), "the foreign subfolder is not scanned");
+
+        let dg = weekly_digest_in(&conn, None, d(2026, 11, 19)).unwrap();
+        assert_eq!((dg.meeting_count, dg.idea_count, dg.moment_count), (1, 1, 1));
+        assert_eq!(dg.ideas[0].title, "Naplata po satu");
+        assert!(dg.ideas[0].path.ends_with("Ideas/2026-11-18 1200 Naplata po satu.md"));
+        assert_eq!(dg.moments[0].title, "Karpathy talk");
+
+        // Search finds the idea's text, and the list shows all three kinds.
+        assert_eq!(search_in(&conn, "zebrafish", 10).unwrap()[0].title, "Naplata po satu");
+        let list = crate::meetings::list_notes_in(&dir, None);
+        let kinds: Vec<&str> = list.items.iter().map(|i| i.kind.as_str()).collect();
+        assert_eq!(list.items.len(), 3, "{kinds:?}");
+        assert!(kinds.contains(&"idea") && kinds.contains(&"moment") && kinds.contains(&"meeting"));
+        assert_eq!(list.skipped, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn week_fixture(dates: &[(&str, &str)]) -> Connection {
         let dir = temp_dir("wk");
         for (i, (date, kind)) in dates.iter().enumerate() {

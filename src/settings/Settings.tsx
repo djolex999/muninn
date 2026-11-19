@@ -219,11 +219,17 @@ function ClaudeKeyRow() {
 
 // ---------- shortcut ----------
 
-function ShortcutField(props: { shortcut: string; error?: string | undefined; onCommit: (s: string) => Promise<boolean> }) {
+function ShortcutField(props: {
+  label: string;
+  hint?: ReactNode;
+  shortcut: string;
+  error?: string | undefined;
+  onCommit: (s: string) => Promise<boolean>;
+}) {
   const [capturing, setCapturing] = useState(false);
   const { onCommit } = props;
   return (
-    <Row label="Start / stop shortcut" error={props.error}>
+    <Row label={props.label} hint={props.hint} error={props.error}>
       <button
         className={capturing ? "st-btn st-btn--key st-btn--capturing" : "st-btn st-btn--key"}
         aria-label={`Change shortcut, currently ${shortcutGlyphs(props.shortcut)}`}
@@ -394,6 +400,12 @@ const LANGUAGES: readonly { value: Language; text: string }[] = [
   { value: "Auto", text: "Auto" },
 ];
 
+const MOMENT_LENGTHS: readonly { value: string; text: string }[] = [
+  { value: "60", text: "60 s" },
+  { value: "90", text: "90 s" },
+  { value: "180", text: "3 min" },
+];
+
 const ENGINES: readonly { value: Summarizer; title: string; text: string }[] = [
   {
     value: "Claude",
@@ -517,6 +529,7 @@ export function Settings() {
           onChange={(mic_device) => void commit("mic_device", { mic_device })}
         />
         <ShortcutField
+          label="Start / stop shortcut"
           shortcut={s.shortcut}
           error={errors["shortcut"]}
           onCommit={(shortcut) => commit("shortcut", { shortcut })}
@@ -557,6 +570,32 @@ export function Settings() {
           />
         </Row>
         <CalendarRow />
+        <ShortcutField
+          label="Idea shortcut"
+          hint="Records your microphone only; Muninn shapes it into a note in Ideas"
+          shortcut={s.idea_shortcut}
+          error={errors["idea_shortcut"]}
+          onCommit={(idea_shortcut) => commit("idea_shortcut", { idea_shortcut })}
+        />
+        <ShortcutField
+          label="Save moment shortcut"
+          hint="Works while watch mode is on (switch it on in the menu bar popover)"
+          shortcut={s.moment_shortcut}
+          error={errors["moment_shortcut"]}
+          onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
+        />
+        <Row
+          label="Moment length"
+          hint="How much system audio watch mode keeps in memory. Changing it empties the buffer."
+          error={errors["moment_seconds"]}
+        >
+          <Segmented
+            label="Moment length"
+            value={String(s.moment_seconds)}
+            options={MOMENT_LENGTHS}
+            onChange={(v) => void commit("moment_seconds", { moment_seconds: Number(v) })}
+          />
+        </Row>
       </Section>
 
       <Section title="Your voice and words">
