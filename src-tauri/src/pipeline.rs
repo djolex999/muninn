@@ -573,6 +573,52 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
 mod tests {
     use super::*;
 
+    /// A plain text scan, not a parse: in the production part of each source file (before its
+    /// test module), every `transcribe_track(` call's sixth argument must mention `vocabulary`,
+    /// never be an empty list. New call sites (M9 and M10 added consent.rs) must be added here.
+    #[test]
+    fn every_transcribe_track_call_passes_the_vocabulary() {
+        let sources = [
+            ("pipeline.rs", include_str!("pipeline.rs")),
+            ("consent.rs", include_str!("consent.rs")),
+            ("watch.rs", include_str!("watch.rs")),
+            ("moment.rs", include_str!("moment.rs")),
+            ("controller.rs", include_str!("controller.rs")),
+        ];
+        let mut calls = 0;
+        for (name, src) in sources {
+            let prod = src.split("#[cfg(test)]").next().unwrap();
+            for (at, _) in prod.match_indices("transcribe_track(") {
+                let args = &prod[at + "transcribe_track(".len()..];
+                let mut depth = 1;
+                let end = args
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        match c {
+                            '(' | '[' => depth += 1,
+                            ')' | ']' => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                    })
+                    .map_or(args.len(), |(i, _)| i);
+                let list: Vec<&str> = args[..end].split(',').map(str::trim).collect();
+                assert!(
+                    list.iter().any(|a| a.contains("vocabulary")),
+                    "{name}: a transcribe_track call has no vocabulary argument: {:?}",
+                    &args[..end]
+                );
+                assert!(
+                    !args[..end].contains("&[]"),
+                    "{name}: a transcribe_track call passes an empty list: {:?}",
+                    &args[..end]
+                );
+                calls += 1;
+            }
+        }
+        assert_eq!(calls, 2, "expected the pipeline and the consent check; update this test for a new call site");
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

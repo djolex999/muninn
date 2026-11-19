@@ -252,6 +252,24 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings_snapshot()
 }
 
+/// How many vocabulary terms there are and how many of them reach the transcriber.
+#[derive(Debug, Serialize, Type)]
+pub struct VocabularyStatus {
+    pub total: u32,
+    pub in_transcription: u32,
+}
+
+/// The Whisper prompt only fits the first terms; the Settings chips mark the rest.
+#[tauri::command]
+#[specta::specta]
+pub fn vocabulary_status(words: Vec<String>) -> VocabularyStatus {
+    VocabularyStatus {
+        total: u32::try_from(words.len()).unwrap_or(u32::MAX),
+        in_transcription: u32::try_from(crate::transcribe::transcription_term_count(&words))
+            .unwrap_or(u32::MAX),
+    }
+}
+
 /// Validates and saves settings, applying the shortcut and open-at-login side effects. If a
 /// side effect fails the error is returned and the previous settings stay in force and on disk.
 #[tauri::command]

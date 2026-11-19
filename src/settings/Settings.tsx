@@ -339,10 +339,17 @@ function CalendarRow() {
 
 function Vocabulary(props: { words: string[]; error?: string | undefined; onChange: (words: string[]) => Promise<boolean> }) {
   const [text, setText] = useState("");
+  // How many of the first terms fit the transcriber's prompt (Rust owns the budget).
+  const status = useQuery({
+    queryKey: ["vocabulary-status", props.words],
+    queryFn: () => commands.vocabularyStatus(props.words),
+    enabled: props.words.length > 0,
+  });
+  const cut = status.data?.in_transcription ?? props.words.length;
   const add = async () => {
     const word = text.trim();
     if (word === "") return;
-    // Duplicates are ignored here too (Rust cleans them again).
+    // A pasted list is split by Rust (comma, semicolon, newline); duplicates are dropped there.
     if (props.words.some((w) => w.toLowerCase() === word.toLowerCase())) {
       setText("");
       return;
@@ -353,13 +360,22 @@ function Vocabulary(props: { words: string[]; error?: string | undefined; onChan
     <div className="st-block">
       <div className="st-row__text">
         <span className="st-row__label">Vocabulary</span>
-        <span className="st-row__hint">Names and terms spelled right in transcripts and summaries</span>
+        <span className="st-row__hint">
+          Names and terms spelled right in transcripts and summaries. Paste a list separated by commas or new
+          lines.
+          {cut < props.words.length &&
+            ` The first ${cut} terms help transcription; all help summaries. Terms are kept in the order you added them.`}
+        </span>
         {props.error !== undefined && <span className="st-row__error">{props.error}</span>}
       </div>
       {props.words.length > 0 && (
         <ul className="st-chips">
-          {props.words.map((w) => (
-            <li key={w} className="st-chip">
+          {props.words.map((w, i) => (
+            <li
+              key={w}
+              className={i < cut ? "st-chip" : "st-chip st-chip--summary-only"}
+              title={i < cut ? undefined : "Helps summaries only: past the transcription limit"}
+            >
               {w}
               <button
                 className="st-chip__x"
@@ -380,6 +396,15 @@ function Vocabulary(props: { words: string[]; error?: string | undefined; onChan
           placeholder="Add a name or term"
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            // A text input flattens pasted newlines into spaces: turn them into commas first so a
+            // pasted list stays a list (Rust splits on commas).
+            const pasted = e.clipboardData.getData("text");
+            if (!/[\r\n]/.test(pasted)) return;
+            e.preventDefault();
+            const flat = pasted.trim().replace(/\s*[\r\n]+\s*/g, ", ");
+            setText((t) => (t.trim() === "" ? flat : `${t}, ${flat}`));
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") void add();
           }}

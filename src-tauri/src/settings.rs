@@ -133,6 +133,9 @@ impl Settings {
             .mic_device
             .map(|d| d.trim().to_owned())
             .filter(|d| !d.is_empty());
+        // Split first, then check each piece: a pasted list is many short terms. Checked before
+        // the 200 cap so a long term past the cap is not silently dropped.
+        check_term_lengths(&split_terms(&self.vocabulary))?;
         self.vocabulary = clean_vocabulary(&self.vocabulary);
         Ok(self)
     }
@@ -175,7 +178,11 @@ impl Settings {
             }
         };
         match serde_json::from_str::<Self>(&text) {
-            Ok(s) => s,
+            Ok(mut s) => {
+                // Cleaned, not normalized: normalize can fail, and that would reset the file.
+                s.vocabulary = clean_vocabulary(&s.vocabulary);
+                s
+            }
             Err(e) => {
                 let bad = path.with_extension("json.bad");
                 match std::fs::rename(path, &bad) {
@@ -235,16 +242,44 @@ fn settings_err(message: &str) -> AppError {
     }
 }
 
-/// Trimmed, no empties, no duplicates (case-insensitive, first spelling wins), at most 200.
+/// Every entry is split on `,`, `;` and newlines (a separator is never part of a name), control
+/// characters are dropped, then terms are trimmed, de-duplicated (case-insensitive, first
+/// spelling wins, order kept) and capped at 200. Does not reject anything: see `normalize`.
 pub fn clean_vocabulary(words: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
+    split_terms(words)
+        .into_iter()
+        .filter(|w| seen.insert(w.to_lowercase()))
+        .take(MAX_VOCABULARY)
+        .collect()
+}
+
+/// Splits on `,`, `;` and newlines, drops control characters, trims, drops empties.
+fn split_terms(words: &[String]) -> Vec<String> {
     words
         .iter()
-        .map(|w| w.trim())
-        .filter(|w| !w.is_empty() && seen.insert(w.to_lowercase()))
-        .take(MAX_VOCABULARY)
-        .map(str::to_owned)
+        .flat_map(|entry| entry.split([',', ';', '\n', '\r']))
+        .map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned())
+        .filter(|w| !w.is_empty())
         .collect()
+}
+
+/// A term longer than this (in characters, after splitting) is rejected by `normalize`.
+pub const MAX_TERM_CHARS: usize = 60;
+
+/// The first term over `MAX_TERM_CHARS`, as an error that names it.
+fn check_term_lengths(terms: &[String]) -> Result<(), AppError> {
+    match terms.iter().find(|t| t.chars().count() > MAX_TERM_CHARS) {
+        Some(term) => {
+            let shown: String = term.chars().take(30).collect();
+            Err(AppError::Settings {
+                message: format!(
+                    "the vocabulary term \"{shown}...\" is longer than {MAX_TERM_CHARS} characters"
+                ),
+            })
+        }
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -401,6 +436,87 @@ mod tests {
         assert_eq!(clean_vocabulary(&words), ["GrowthQ", "Muninn"]);
         let many: Vec<String> = (0..300).map(|i| format!("term{i}")).collect();
         assert_eq!(clean_vocabulary(&many).len(), MAX_VOCABULARY);
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn clean_vocabulary_splits_on_comma_semicolon_and_newline() {
+        let out = clean_vocabulary(&strings(&["Pripremi, Supabase;Muninn\nGrowthQ\r\nNext.js"]));
+        assert_eq!(out, ["Pripremi", "Supabase", "Muninn", "GrowthQ", "Next.js"]);
+    }
+
+    #[test]
+    fn clean_vocabulary_drops_control_characters() {
+        assert_eq!(clean_vocabulary(&strings(&["Mu\0ninn", "Grow\u{7}thQ", "\t"])), ["Muninn", "GrowthQ"]);
+    }
+
+    #[test]
+    fn clean_vocabulary_deduplicates_after_splitting_and_keeps_order() {
+        assert_eq!(clean_vocabulary(&strings(&["a, A", "b", "B; c", "a"])), ["a", "b", "c"]);
+        assert_eq!(clean_vocabulary(&strings(&["Zeta", "Alfa", "Beta"])), ["Zeta", "Alfa", "Beta"]);
+    }
+
+    #[test]
+    fn clean_vocabulary_caps_at_200_counted_after_splitting() {
+        let one_entry = (0..300).map(|i| format!("t{i}")).collect::<Vec<_>>().join(", ");
+        let out = clean_vocabulary(&[one_entry]);
+        assert_eq!(out.len(), MAX_VOCABULARY);
+        assert_eq!(out[0], "t0");
+        assert_eq!(out[199], "t199");
+    }
+
+    #[test]
+    fn clean_vocabulary_of_nothing_is_empty() {
+        assert!(clean_vocabulary(&[]).is_empty());
+        assert!(clean_vocabulary(&strings(&["", "   ", ",;\n", " , "])).is_empty());
+    }
+
+    fn with_vocabulary(words: &[&str]) -> Settings {
+        Settings { vocabulary: strings(words), ..Settings::default() }
+    }
+
+    #[test]
+    fn normalize_rejects_a_61_character_term_and_names_it() {
+        let long = "x".repeat(61);
+        let err = with_vocabulary(&["ok", &long]).normalize().unwrap_err();
+        let AppError::Settings { message } = err else { panic!("wrong error") };
+        assert!(message.contains(&"x".repeat(30)), "{message}");
+        assert!(message.contains("60"), "{message}");
+        assert!(with_vocabulary(&[&"x".repeat(60)]).normalize().is_ok());
+        // Counted in characters, not bytes.
+        assert!(with_vocabulary(&[&"š".repeat(60)]).normalize().is_ok());
+        assert!(with_vocabulary(&[&"š".repeat(61)]).normalize().is_err());
+    }
+
+    #[test]
+    fn normalize_accepts_a_list_that_is_only_valid_after_splitting() {
+        let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let pasted = format!("{a}, {b}; {c}"); // 124 characters as one entry
+        let out = with_vocabulary(&[&pasted]).normalize().unwrap().vocabulary;
+        assert_eq!(out, [a, b, c]);
+    }
+
+    #[test]
+    fn load_from_cleans_the_vocabulary() {
+        let dir = temp_dir("vocab");
+        let path = dir.join("settings.json");
+        let many: Vec<String> = (0..300).map(|i| format!("\"term{i}\"")).collect();
+        let text = format!(
+            r#"{{"vocabulary":["GrowthQ","growthq"," Muninn ","A, B",{}]}}"#,
+            many.join(",")
+        );
+        std::fs::write(&path, text).unwrap();
+        let s = Settings::load_from(&path);
+        assert_eq!(s.vocabulary.len(), MAX_VOCABULARY);
+        assert_eq!(&s.vocabulary[..4], ["GrowthQ", "Muninn", "A", "B"]);
+        // No `vocabulary` key: empty, and the file is not moved aside.
+        std::fs::write(&path, r#"{"shortcut":"Alt+Shift+R"}"#).unwrap();
+        assert!(Settings::load_from(&path).vocabulary.is_empty());
+        assert!(path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

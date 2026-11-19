@@ -61,6 +61,8 @@ export const commands = {
 	 */
 	rerunSummary: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<RerunResult>("rerun_summary", { notePath }, options),
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
+	/**  The Whisper prompt only fits the first terms; the Settings chips mark the rest. */
+	vocabularyStatus: (words: string[], options?: InvokeOptions) => __TAURI_INVOKE<VocabularyStatus>("vocabulary_status", { words }, options),
 	/**
 	 *  Validates and saves settings, applying the shortcut and open-at-login side effects. If a
 	 *  side effect fails the error is returned and the previous settings stay in force and on disk.
@@ -759,6 +761,12 @@ export type TranscriptLine = {
 	ts: string,
 	speaker: string,
 	text: string,
+};
+
+/**  How many vocabulary terms there are and how many of them reach the transcriber. */
+export type VocabularyStatus = {
+	total: number,
+	in_transcription: number,
 };
 
 export type WatchStatus = {

@@ -264,6 +264,11 @@ body:has(.settings) {
   background: #f0f0f2;
 }
 
+.st-chip--summary-only {
+  background: #f7f7f8;
+  color: var(--ink-2);
+}
+
 .st-chip__x {
   border: none;
   background: none;

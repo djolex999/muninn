@@ -1056,6 +1056,30 @@ mod tests {
     }
 
     #[test]
+    fn every_user_message_builder_carries_the_vocabulary_line_or_omits_it() {
+        let v = vec!["Muninn".to_owned(), "Đorđe".to_owned()];
+        let line = vocabulary_line(&v).unwrap();
+        let with: [(&str, String); 4] = [
+            ("meeting", build_user_message("T", "x", &v, day(), &[])),
+            ("in-person", build_in_person_message("T", "x", &v, day())),
+            ("idea", build_idea_message("x", &v, day())),
+            ("moment", build_moment_message("T", "x", &v)),
+        ];
+        for (name, msg) in &with {
+            assert!(msg.contains(&line), "{name} message lacks the vocabulary line");
+        }
+        let without: [(&str, String); 4] = [
+            ("meeting", build_user_message("T", "x", &[], day(), &[])),
+            ("in-person", build_in_person_message("T", "x", &[], day())),
+            ("idea", build_idea_message("x", &[], day())),
+            ("moment", build_moment_message("T", "x", &[])),
+        ];
+        for (name, msg) in &without {
+            assert!(!msg.contains("Ispravni nazivi"), "{name} message has a line without vocabulary");
+        }
+    }
+
+    #[test]
     fn split_idea_title_handles_title_none_and_trailing_spaces() {
         let (t, b) = split_idea_title("Naslov: Naplata po satu  \n\n## What\nX\n\n## Next step\nNema.\n");
         assert_eq!(t, "Naplata po satu");

@@ -87,10 +87,11 @@ pub struct Segment {
     pub text: String,
 }
 
-/// Base prompt plus vocabulary words, the vocabulary capped at `VOCABULARY_MAX_CHARS` on word
-/// boundaries (a word that does not fit ends the list).
-fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
+/// The terms that fit the Whisper budget joined by ", ", and how many that is. The one loop
+/// behind both `build_prompt` and `transcription_term_count`.
+fn fit_vocabulary(vocabulary: &[String]) -> (String, usize) {
     let mut vocab = String::new();
+    let mut kept = 0;
     for word in vocabulary.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
         let sep = if vocab.is_empty() { 0 } else { 2 };
         if vocab.chars().count() + sep + word.chars().count() > VOCABULARY_MAX_CHARS {
@@ -100,7 +101,20 @@ fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
             vocab.push_str(", ");
         }
         vocab.push_str(word);
+        kept += 1;
     }
+    (vocab, kept)
+}
+
+/// How many of the first terms reach the transcriber; the rest only help summaries.
+pub fn transcription_term_count(vocabulary: &[String]) -> usize {
+    fit_vocabulary(vocabulary).1
+}
+
+/// Base prompt plus vocabulary words, the vocabulary capped at `VOCABULARY_MAX_CHARS` on word
+/// boundaries (a word that does not fit ends the list).
+fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
+    let (vocab, _) = fit_vocabulary(vocabulary);
     let base = lang.base_prompt();
     let prompt = match (base.is_empty(), vocab.is_empty()) {
         (_, true) => base.to_string(),
@@ -406,6 +420,48 @@ mod tests {
         assert!(p.ends_with(|c: char| c.is_ascii_digit()), "cut mid-separator: {p:?}");
         // Whole words only: every piece is a full "recNNN".
         assert!(p.split(", ").all(|w| w.len() == 6));
+    }
+
+    #[test]
+    fn term_count_matches_what_build_prompt_keeps() {
+        let long_first = vec!["x".repeat(VOCABULARY_MAX_CHARS + 1), "kratko".to_owned()];
+        let lists: Vec<Vec<String>> = vec![
+            vec![],
+            vec!["Muninn".into()],
+            vec!["Đorđe".into(), "šljivovica".into(), "Čačak".into(), "ćevapi".into()],
+            (0..200).map(|i| format!("rec{i:03}")).collect(),
+            (0..120).map(|i| format!("šđčćž{i:03}")).collect(),
+            vec![" a ".into(), String::new(), "b".into()],
+            long_first.clone(),
+        ];
+        for list in &lists {
+            let n = transcription_term_count(list);
+            let kept: Vec<&str> = list.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).take(n).collect();
+            // build_prompt (no base) is exactly the kept terms joined, so n is what it keeps.
+            assert_eq!(build_prompt(Language::Auto, list), kept.join(", "));
+        }
+        assert_eq!(transcription_term_count(&long_first), 0, "a first term over the budget ends the list");
+        assert_eq!(transcription_term_count(&[]), 0);
+        let rec: Vec<String> = (0..200).map(|i| format!("rec{i:03}")).collect();
+        assert!(transcription_term_count(&rec) < 200 && transcription_term_count(&rec) > 0);
+    }
+
+    #[test]
+    fn prompt_has_no_nul_and_never_ends_with_a_separator() {
+        for lang in [Language::Auto, Language::Sr, Language::En] {
+            for list in [
+                vec![],
+                vec!["Mu\0ninn".to_owned(), "GrowthQ".to_owned()],
+                (0..200).map(|i| format!("rec{i:03}")).collect(),
+                vec!["x".repeat(VOCABULARY_MAX_CHARS + 1)],
+            ] {
+                let p = build_prompt(lang, &list);
+                assert!(!p.contains('\0'), "{p:?}");
+                assert!(!p.ends_with(',') && !p.ends_with(' '), "{p:?}");
+            }
+        }
+        // An empty list never makes a bare separator.
+        assert_eq!(build_prompt(Language::Auto, &[String::new(), "  ".to_owned()]), "");
     }
 
     /// Benchmark, needs the models in the app data folder and a recording; skipped otherwise.
