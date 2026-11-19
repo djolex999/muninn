@@ -341,3 +341,34 @@
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---- section nav (Meetings, Commitments, Digest) ---- */
+
+.mt-nav {
+  flex: 0 0 132px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 8px;
+  background: #fafafa;
+  border-right: 1px solid #e4e4e7;
+}
+
+.mt-nav__item {
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.mt-nav__item--active {
+  background: #ececef;
+  font-weight: 600;
+  color: var(--ink);
+}

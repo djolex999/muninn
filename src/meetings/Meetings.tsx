@@ -7,11 +7,21 @@ import {
   formatListTime,
   type DayGroup,
 } from "../shared/dates";
+import { Commitments } from "../commitments/Commitments";
+import { Digest } from "../digest/Digest";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { NoteViewPane } from "./NoteViewPane";
 import "./meetings.css";
 
 const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
+
+type Section = "meetings" | "commitments" | "digest";
+
+const SECTIONS: { id: Section; label: string }[] = [
+  { id: "meetings", label: "Meetings" },
+  { id: "commitments", label: "Commitments" },
+  { id: "digest", label: "Digest" },
+];
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -38,6 +48,7 @@ export function Meetings() {
   const [search, setSearch] = useState("");
   const query = useDebounced(search, 200);
   const [selected, setSelected] = useState<string | null>(null);
+  const [section, setSection] = useState<Section>("meetings");
   const searchRef = useRef<HTMLInputElement>(null);
   const notes = useNotes(query);
   useRefreshNotesOnDone();
@@ -49,7 +60,10 @@ export function Meetings() {
     let cancelled = false;
     const takePending = () =>
       commands.takePendingNote().then((p) => {
-        if (p && !cancelled) setSelected(p);
+        if (p && !cancelled) {
+          setSelected(p);
+          setSection("meetings");
+        }
       });
     void takePending();
     void events.noteRequested
@@ -81,6 +95,13 @@ export function Meetings() {
   // Nothing chosen yet (or the chosen note is not in this list): show the newest.
   const effective = selected !== null && items.some((i) => i.path === selected) ? selected : (items[0]?.path ?? null);
 
+  // Opening a note from Commitments or Digest: show it in Meetings, with no search filtering it out.
+  const openNote = (path: string) => {
+    setSearch("");
+    setSelected(path);
+    setSection("meetings");
+  };
+
   const now = new Date();
   const grouped = GROUPS.map((g) => ({
     group: g,
@@ -89,6 +110,25 @@ export function Meetings() {
 
   return (
     <div className="meetings">
+      <nav className="mt-nav" aria-label="Sections">
+        {SECTIONS.map((s) => (
+          <button
+            key={s.id}
+            className={s.id === section ? "mt-nav__item mt-nav__item--active" : "mt-nav__item"}
+            aria-current={s.id === section ? "page" : undefined}
+            onClick={() => setSection(s.id)}
+          >
+            {s.label}
+          </button>
+        ))}
+      </nav>
+
+      {section === "commitments" && <Commitments onOpenNote={openNote} />}
+      {section === "digest" && (
+        <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
+      )}
+      {section === "meetings" && (
+      <>
       <aside className="mt-side">
         <div className="mt-side__top">
           <span className="mt-side__title">Meetings</span>
@@ -146,6 +186,8 @@ export function Meetings() {
             skipped={notes.data?.skipped ?? 0}
           />
         </main>
+      )}
+      </>
       )}
     </div>
   );

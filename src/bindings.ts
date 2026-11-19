@@ -69,6 +69,22 @@ export const commands = {
 	openMeetings: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_meetings", { path }, options),
 	/**  The note the popover asked for before the Meetings window existed (cleared on read). */
 	takePendingNote: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_note", undefined, options),
+	/**  Brings the index up to date with the notes folder. */
+	reindexNotes: (options?: InvokeOptions) => __TAURI_INVOKE<IndexReport>("reindex_notes", undefined, options),
+	/**  Drops the index and reads every note again. */
+	rebuildIndex: (options?: InvokeOptions) => __TAURI_INVOKE<IndexReport>("rebuild_index", undefined, options),
+	listCommitments: (tab: CommitmentTab, options?: InvokeOptions) => __TAURI_INVOKE<Commitment_Serialize[]>("list_commitments", { tab }, options),
+	/**
+	 *  Ticks or unticks one action in its note file, then reads that file into the index again.
+	 *  `AppError::StaleAction` when the note changed under the UI (it should refetch).
+	 */
+	tickCommitment: (notePath: string, lineNo: number, expectedText: string, done: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("tick_commitment", { notePath, lineNo, expectedText, done }, options),
+	search: (query: string, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit[]>("search", { query, limit }, options),
+	/**
+	 *  The week (Monday to Sunday, Belgrade) that starts on or contains `week_start`; the current
+	 *  week when `None`.
+	 */
+	weeklyDigest: (weekStart: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Digest_Serialize>("weekly_digest", { weekStart }, options),
 	openWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_window", { label }, options),
 	/**
 	 *  Opens (or focuses) the notepad window. With a `path` it shows that note; without one it shows
@@ -94,9 +110,99 @@ export const events = {
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
 export type AppWindow = "meetings" | "settings" | "notepad";
+
+export type Commitment = Commitment_Serialize | Commitment_Deserialize;
+
+export type CommitmentTab = "IOwe" | "TheyOwe" | "Done";
+
+export type Commitment_Deserialize = {
+	note_path: string,
+	note_title: string,
+	note_date_iso: string,
+	line_no: number,
+	text: string,
+	/**  `YYYY-MM-DD`. */
+	due_iso?: string | null,
+	/**  Days past the due date; only for open items that are overdue. */
+	overdue_days?: number | null,
+	done: boolean,
+};
+
+export type Commitment_Serialize = {
+	note_path: string,
+	note_title: string,
+	note_date_iso: string,
+	line_no: number,
+	text: string,
+	/**  `YYYY-MM-DD`. */
+	due_iso: string | null,
+	/**  Days past the due date; only for open items that are overdue. */
+	overdue_days: number | null,
+	done: boolean,
+};
+
+export type Digest = Digest_Serialize | Digest_Deserialize;
+
+export type DigestItem = {
+	path: string,
+	title: string,
+	date_iso: string,
+};
+
+export type DigestMeeting = DigestMeeting_Serialize | DigestMeeting_Deserialize;
+
+export type DigestMeeting_Deserialize = {
+	path: string,
+	title: string,
+	date_iso: string,
+	duration_min: number,
+	mode?: string | null,
+	action_count: number,
+};
+
+export type DigestMeeting_Serialize = {
+	path: string,
+	title: string,
+	date_iso: string,
+	duration_min: number,
+	mode: string | null,
+	action_count: number,
+};
+
+export type Digest_Deserialize = {
+	/**  Monday, `YYYY-MM-DD`. */
+	week_start_iso: string,
+	/**  Sunday, `YYYY-MM-DD`. */
+	week_end_iso: string,
+	is_current_week: boolean,
+	meetings: DigestMeeting_Deserialize[],
+	meeting_count: number,
+	idea_count: number,
+	moment_count: number,
+	/**  Every action that is open now, not only this week's. */
+	open_commitments: number,
+	ideas: DigestItem[],
+	moments: DigestItem[],
+};
+
+export type Digest_Serialize = {
+	/**  Monday, `YYYY-MM-DD`. */
+	week_start_iso: string,
+	/**  Sunday, `YYYY-MM-DD`. */
+	week_end_iso: string,
+	is_current_week: boolean,
+	meetings: DigestMeeting_Serialize[],
+	meeting_count: number,
+	idea_count: number,
+	moment_count: number,
+	/**  Every action that is open now, not only this week's. */
+	open_commitments: number,
+	ideas: DigestItem[],
+	moments: DigestItem[],
+};
 
 export type DownloadProgress = {
 	file: string,
@@ -104,6 +210,13 @@ export type DownloadProgress = {
 	downloaded_bytes: number,
 	total_bytes: number,
 	done: boolean,
+};
+
+export type IndexReport = {
+	/**  Notes in the index after the run. */
+	notes: number,
+	/**  Files that could not be read or are not notes. */
+	skipped: number,
 };
 
 export type InputDevice = {
@@ -362,6 +475,14 @@ export type RecordingStatus_Serialize = {
 
 export type RerunResult = {
 	engine: string,
+};
+
+export type SearchHit = {
+	path: string,
+	title: string,
+	date_iso: string,
+	/**  A text excerpt; the matched words sit between `\u{1}` and `\u{2}`. */
+	snippet: string,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */

@@ -1,0 +1,162 @@
+.cm {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 28px 32px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.cm__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cm__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cm__title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+}
+
+.cm__sub {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.cm__tabs {
+  display: flex;
+  background: #f0f0f2;
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.cm__tab {
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.cm__tab--active {
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cm__table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+}
+
+.cm__table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.cm__table thead tr {
+  background: #f7f7f8;
+  text-align: left;
+}
+
+.cm__table th {
+  padding: 10px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.cm__table td {
+  padding: 14px 16px;
+  border-top: 1px solid #ececef;
+  vertical-align: middle;
+}
+
+.cm__check {
+  width: 40px;
+}
+
+.cm__check input {
+  width: 18px;
+  height: 18px;
+  accent-color: #1c1c1e;
+}
+
+.cm__text {
+  font-weight: 500;
+}
+
+.cm__link {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: #3a3a3f;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.cm__due {
+  color: #3a3a3f;
+  white-space: nowrap;
+}
+
+.cm__due--none {
+  color: var(--ink-2);
+}
+
+.cm__status {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #f0f0f2;
+  color: #3a3a3f;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Red text is for overdue only. */
+.cm__status--overdue {
+  color: #d92d20;
+}
+
+.cm__empty {
+  margin: 0;
+  padding: 32px 0;
+  text-align: center;
+  color: var(--ink-2);
+}
+
+.cm__error,
+.cm__notice {
+  margin: 0;
+  font-size: 13px;
+  color: #3a3a3f;
+}
+
+.cm__error {
+  color: var(--ink-2);
+}

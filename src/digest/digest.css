@@ -1,0 +1,257 @@
+.dg {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 28px 32px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.dg__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dg__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dg__range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dg__range-text {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.dg__step {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  line-height: 1;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.dg__step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dg__title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+}
+
+.dg__search {
+  flex: 0 1 380px;
+}
+
+.dg__search input {
+  width: 100%;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+}
+
+.dg__note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.dg__tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dg__tiles--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.dg__tile {
+  padding: 16px;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+}
+
+.dg__tile--link {
+  cursor: pointer;
+}
+
+.dg__tile-value {
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.dg__tile-label {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.dg__cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+
+.dg__col {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.dg__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dg__h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.dg__list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+}
+
+.dg__item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: none;
+  border-top: 1px solid #ececef;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.dg__item:first-child {
+  border-top: none;
+}
+
+.dg__item-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dg__item-day {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.dg__meetings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.dg__meeting {
+  flex: 1 1 240px;
+  padding: 14px 16px;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.dg__meeting-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dg__meeting-meta {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.dg__results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dg__hit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 16px;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  background: #fff;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.dg__hit-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dg__hit-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.dg__hit-date {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.dg__hit-snippet {
+  font-size: 13px;
+  color: #3a3a3f;
+}
+
+.dg__hit-snippet mark {
+  background: #fef0c7;
+  color: inherit;
+  border-radius: 2px;
+}

@@ -1,7 +1,9 @@
+mod actions;
 mod capture;
 mod commands;
 mod controller;
 mod error;
+mod index;
 mod keychain;
 mod meetings;
 mod models;
@@ -9,6 +11,7 @@ mod notepad;
 mod notes;
 mod notify;
 mod pipeline;
+mod queries;
 mod settings;
 mod shortcut;
 mod state;
@@ -55,6 +58,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             meetings::reveal_in_finder,
             meetings::open_meetings,
             meetings::take_pending_note,
+            queries::reindex_notes,
+            queries::rebuild_index,
+            queries::list_commitments,
+            queries::tick_commitment,
+            queries::search,
+            queries::weekly_digest,
             windows::open_window,
             windows::open_notepad,
             windows::take_pending_notepad,
@@ -100,6 +109,7 @@ pub fn run() {
             // Menu bar app: no Dock icon, no app menu.
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;
+            index::reindex_in_background(app.handle());
             // A shortcut that cannot be registered (taken, malformed) must not stop the app.
             if let Err(e) = shortcut::register(app.handle(), &shortcut) {
                 eprintln!("global shortcut not registered: {e}");

@@ -326,9 +326,12 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         ))
     };
     match run_job(job, &settings, &mut transcriber, &summarizer, &mut emit) {
-        Ok(path) => emit(Stage::Done {
-            note_path: path.to_string_lossy().into_owned(),
-        }),
+        Ok(path) => {
+            emit(Stage::Done {
+                note_path: path.to_string_lossy().into_owned(),
+            });
+            crate::index::reindex_in_background(app);
+        }
         Err(AppError::TranscribeCancelled) => emit(Stage::Cancelled),
         Err(e) => emit(Stage::Failed {
             message: e.to_string(),

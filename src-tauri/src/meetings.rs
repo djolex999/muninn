@@ -119,7 +119,7 @@ pub fn parse_transcript(transcript: &str) -> Vec<TranscriptLine> {
 
 /// The note's date as an instant. Accepts RFC 3339, or `YYYY-MM-DDTHH:MM[:SS]` (meet.py) as
 /// Belgrade local time.
-fn parse_date(date: &str) -> Option<DateTime<FixedOffset>> {
+pub fn parse_date(date: &str) -> Option<DateTime<FixedOffset>> {
     if let Ok(d) = DateTime::parse_from_rfc3339(date) {
         return Some(d);
     }
@@ -135,7 +135,7 @@ fn mtime(path: &Path) -> Option<DateTime<FixedOffset>> {
 }
 
 /// Title from the note, else the file name without its `YYYY-MM-DD HHMM ` prefix.
-fn title_of(note: &Note, path: &Path) -> String {
+pub fn title_of(note: &Note, path: &Path) -> String {
     if !note.meta.title.trim().is_empty() {
         return note.meta.title.clone();
     }
@@ -143,7 +143,7 @@ fn title_of(note: &Note, path: &Path) -> String {
     stem.get(16..).filter(|s| !s.trim().is_empty()).unwrap_or(stem).to_owned()
 }
 
-fn date_of(note: &Note, path: &Path) -> DateTime<FixedOffset> {
+pub fn date_of(note: &Note, path: &Path) -> DateTime<FixedOffset> {
     parse_date(&note.meta.date)
         .or_else(|| mtime(path))
         .unwrap_or_else(|| DateTime::<chrono::Utc>::UNIX_EPOCH.fixed_offset())
@@ -265,7 +265,7 @@ fn notes_dir(state: &AppState) -> Result<PathBuf, AppError> {
     state.settings_snapshot().notes_dir()
 }
 
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
     tauri::async_runtime::spawn_blocking(f)

@@ -1,0 +1,541 @@
+//! The SQLite index of the notes folder (derived data: the Markdown files are the truth).
+//! `notes`, `actions` and an FTS5 table `fts`; rebuilt from the files on demand.
+//!
+//! FTS5 comes from `libsqlite3-sys`'s `bundled` build, which compiles SQLite with
+//! `-DSQLITE_ENABLE_FTS5` (see the `fts5_is_compiled_in` test).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use specta::Type;
+
+use crate::actions;
+use crate::error::AppError;
+use crate::meetings::{date_of, title_of};
+use crate::notes::{self, Note};
+
+/// Bump when the schema changes: an older database is deleted and rebuilt.
+pub const SCHEMA_VERSION: i32 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE notes(
+    id TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    date_iso TEXT NOT NULL,
+    date_ts INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    duration_min INTEGER NOT NULL,
+    mode TEXT,
+    project TEXT,
+    language TEXT NOT NULL,
+    summary_engine TEXT,
+    mtime INTEGER NOT NULL,
+    size INTEGER NOT NULL
+);
+CREATE INDEX notes_date ON notes(date_ts);
+CREATE TABLE actions(
+    id INTEGER PRIMARY KEY,
+    note_path TEXT NOT NULL,
+    line_no INTEGER NOT NULL,
+    owner TEXT NOT NULL,
+    text TEXT NOT NULL,
+    due TEXT,
+    done INTEGER NOT NULL
+);
+CREATE INDEX actions_note ON actions(note_path);
+CREATE VIRTUAL TABLE fts USING fts5(
+    title, summary, my_notes, transcript, path UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub struct IndexReport {
+    /// Notes in the index after the run.
+    pub notes: u32,
+    /// Files that could not be read or are not notes.
+    pub skipped: u32,
+}
+
+fn db_err(e: impl std::fmt::Display) -> AppError {
+    AppError::Internal {
+        message: format!("index: {e}"),
+    }
+}
+
+fn create(conn: &Connection) -> Result<(), AppError> {
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
+    conn.execute_batch(SCHEMA).map_err(db_err)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(db_err)
+}
+
+fn is_current(conn: &Connection) -> bool {
+    conn.busy_timeout(std::time::Duration::from_secs(5)).is_ok()
+        && conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+            .is_ok_and(|v| v == SCHEMA_VERSION)
+        // A corrupt file can still report a version: touch the tables too.
+        && conn.query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0)).is_ok()
+}
+
+/// A fresh database in memory (tests).
+#[cfg(test)]
+pub fn open_in_memory() -> Result<Connection, AppError> {
+    let conn = Connection::open_in_memory().map_err(db_err)?;
+    create(&conn)?;
+    Ok(conn)
+}
+
+/// Opens (creating it if needed) the index file. A different `user_version` or an unreadable file
+/// is deleted and created again, since nothing in it is the only copy of anything.
+pub fn open(db_path: &Path) -> Result<Connection, AppError> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).map_err(AppError::io)?;
+    }
+    if db_path.exists() {
+        if let Ok(conn) = Connection::open(db_path) {
+            if is_current(&conn) {
+                return Ok(conn);
+            }
+        }
+        remove_db_files(db_path);
+    }
+    let conn = Connection::open(db_path).map_err(db_err)?;
+    create(&conn)?;
+    Ok(conn)
+}
+
+fn remove_db_files(db_path: &Path) {
+    let name = db_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(db_path.with_file_name(format!("{name}{suffix}")));
+    }
+}
+
+fn mtime_nanos(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// The id of a note without one (meet.py notes): its file name, lowercase ASCII with hyphens
+/// (`2026-11-17 1405 Title.md` becomes `2026-11-17-1405-title`).
+fn id_of(note: &Note, path: &Path) -> String {
+    if !note.meta.id.trim().is_empty() {
+        return note.meta.id.clone();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("note");
+    let slug = notes::slug(stem);
+    if slug.is_empty() { "note".to_owned() } else { slug }
+}
+
+/// Replaces everything stored about one note file.
+fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(), AppError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let note = notes::parse_note_loose(&text)?;
+    let path_s = path.to_string_lossy().into_owned();
+    let date = date_of(&note, path);
+    let title = title_of(&note, path);
+
+    delete_file(conn, &path_s)?;
+    conn.execute(
+        "INSERT INTO notes(id, path, title, date_iso, date_ts, kind, duration_min, mode, project, \
+         language, summary_engine, mtime, size) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+        params![
+            id_of(&note, path),
+            path_s,
+            title,
+            date.to_rfc3339(),
+            date.timestamp(),
+            note.meta.kind,
+            note.meta.duration_min,
+            note.meta.mode,
+            note.meta.project,
+            note.meta.language,
+            note.meta.summary_engine,
+            mtime,
+            size,
+        ],
+    )
+    .map_err(db_err)?;
+    let row_id = conn.last_insert_rowid();
+
+    let my_notes = note
+        .my_notes
+        .iter()
+        .map(notes::ParsedNoteLine::display)
+        .collect::<Vec<_>>()
+        .join("\n");
+    conn.execute(
+        "INSERT INTO fts(rowid, title, summary, my_notes, transcript, path) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![row_id, title, note.summary_md, my_notes, note.transcript, path_s],
+    )
+    .map_err(db_err)?;
+
+    let mut insert = conn
+        .prepare("INSERT INTO actions(note_path, line_no, owner, text, due, done) VALUES (?1,?2,?3,?4,?5,?6)")
+        .map_err(db_err)?;
+    for a in actions::parse_actions(&text) {
+        insert
+            .execute(params![
+                path_s,
+                a.line_no,
+                a.owner.as_str(),
+                a.text,
+                a.due.map(|d| d.format("%Y-%m-%d").to_string()),
+                a.done,
+            ])
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+fn delete_file(conn: &Connection, path: &str) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM notes WHERE path = ?1)",
+        params![path],
+    )
+    .map_err(db_err)?;
+    conn.execute("DELETE FROM actions WHERE note_path = ?1", params![path]).map_err(db_err)?;
+    conn.execute("DELETE FROM notes WHERE path = ?1", params![path]).map_err(db_err)?;
+    Ok(())
+}
+
+/// Brings the index in line with the `*.md` files directly in `folder`: new and changed files
+/// (by modification time and size) are read again, rows of deleted files are removed. Unreadable
+/// or malformed files are skipped and counted. A missing folder empties the index.
+pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError> {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    let mut known: HashMap<String, (i64, i64)> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT path, mtime, size FROM notes").map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))
+            .map_err(db_err)?;
+        for row in rows {
+            let (path, sig) = row.map_err(db_err)?;
+            known.insert(path, sig);
+        }
+    }
+
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let mut skipped = 0u32;
+    let mut seen: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&folder) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+            if !is_md || hidden {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let path_s = path.to_string_lossy().into_owned();
+            let sig = (mtime_nanos(&meta), i64::try_from(meta.len()).unwrap_or(i64::MAX));
+            if known.get(&path_s) == Some(&sig) {
+                seen.push(path_s);
+                continue;
+            }
+            match index_file(&tx, &path, sig.0, sig.1) {
+                Ok(()) => seen.push(path_s),
+                Err(_) => {
+                    // A file that no longer parses must not keep its old rows.
+                    delete_file(&tx, &path_s)?;
+                    skipped += 1;
+                }
+            }
+        }
+    }
+    let seen_set: std::collections::HashSet<&String> = seen.iter().collect();
+    for path in known.keys().filter(|p| !seen_set.contains(p)) {
+        delete_file(&tx, path)?;
+    }
+    tx.commit().map_err(db_err)?;
+    Ok(IndexReport {
+        notes: u32::try_from(seen.len()).unwrap_or(u32::MAX),
+        skipped,
+    })
+}
+
+/// Drops everything and indexes the folder again.
+pub fn rebuild(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError> {
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS notes;",
+    )
+    .map_err(db_err)?;
+    conn.execute_batch(SCHEMA).map_err(db_err)?;
+    reindex(conn, folder)
+}
+
+/// Reads one note file into the index again, whatever its stored signature.
+pub fn reindex_file(conn: &Connection, path: &Path) -> Result<(), AppError> {
+    let meta = std::fs::metadata(path).map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    index_file(&tx, path, mtime_nanos(&meta), i64::try_from(meta.len()).unwrap_or(i64::MAX))?;
+    tx.commit().map_err(db_err)
+}
+
+/// Where the index lives: `index.sqlite` in the app data directory.
+pub fn db_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    use tauri::Manager;
+    Ok(app.path().app_data_dir().map_err(AppError::io)?.join("index.sqlite"))
+}
+
+/// Reindexes in the background (startup, after a note is written). Never blocks the caller; the
+/// report is only logged when files were skipped.
+pub fn reindex_in_background(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(state) = app.try_state::<crate::state::AppState>() else {
+        return;
+    };
+    let (Ok(folder), Ok(db)) = (state.settings_snapshot().notes_dir(), db_path(app)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        match open(&db).and_then(|conn| reindex(&conn, &folder)) {
+            Ok(report) if report.skipped > 0 => {
+                eprintln!("index: skipped {} unreadable or malformed file(s)", report.skipped);
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("index: {e}"),
+        }
+    });
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("muninn-idx-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A contract note.
+    pub fn note_text(date: &str, title: &str, kind: &str, summary: &str, transcript: &str) -> String {
+        let quoted: String = transcript.lines().map(|l| format!("> {l}\n")).collect();
+        format!(
+            "---\nmuninn: 1\nsource: muninn\nkind: {kind}\nid: x\ndate: {date}\ntitle: \"{title}\"\n\
+duration_min: 30\nmode: online\npeople: []\nproject: null\nlanguage: sr\nsummary_engine: claude\n\
+consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {title}\n\n{summary}\n\n\
+> [!note]- Transkript\n{quoted}"
+        )
+    }
+
+    pub fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn fts5_is_compiled_in() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE VIRTUAL TABLE t USING fts5(x); INSERT INTO t(x) VALUES ('hello brave world');")
+            .unwrap();
+        let hit: String = conn
+            .query_row("SELECT x FROM t WHERE t MATCH 'brave'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hit, "hello brave world");
+        let none: Result<String, _> = conn.query_row("SELECT x FROM t WHERE t MATCH 'absent'", [], |r| r.get(0));
+        assert!(none.is_err());
+    }
+
+    fn sample(dir: &Path) {
+        write(
+            dir,
+            "2026-11-17 1405 Alpha.md",
+            &note_text(
+                "2026-11-17T14:05:00+01:00",
+                "Alpha",
+                "meeting",
+                "## Sažetak\nAbout pricing.\n\n## Akcije\n- [ ] Ja: Send quote (rok: 2026-11-20)\n- [x] Oni: Sign\n",
+                "[00:01] Ja: zdravo",
+            ),
+        );
+        write(
+            dir,
+            "2026-11-18 0900 Beta.md",
+            &note_text("2026-11-18T09:00:00+01:00", "Beta", "meeting", "## Akcije\nNema.\n", "[00:01] Oni: hello"),
+        );
+        write(dir, "broken.md", "no frontmatter here");
+        write(dir, "ignored.txt", "x");
+    }
+
+    #[test]
+    fn reindex_counts_notes_and_skips() {
+        let dir = temp_dir("basic");
+        sample(&dir);
+        let conn = open_in_memory().unwrap();
+        let r = reindex(&conn, &dir).unwrap();
+        assert_eq!(r, IndexReport { notes: 2, skipped: 1 });
+        assert_eq!(count(&conn, "notes"), 2);
+        assert_eq!(count(&conn, "fts"), 2);
+        assert_eq!(count(&conn, "actions"), 2);
+    }
+
+    #[test]
+    fn incremental_reindex_handles_modified_deleted_and_unchanged() {
+        let dir = temp_dir("incr");
+        sample(&dir);
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+
+        // Make "unchanged" detectable: a sentinel row edit that a re-read would overwrite.
+        conn.execute("UPDATE notes SET title = 'SENTINEL' WHERE title = 'Beta'", []).unwrap();
+
+        // Modified (size changes), deleted, and a new file.
+        write(
+            &dir,
+            "2026-11-17 1405 Alpha.md",
+            &note_text("2026-11-17T14:05:00+01:00", "Alpha two", "meeting", "## Akcije\n- [ ] Ja: Only one\n", "x"),
+        );
+        std::fs::remove_file(dir.join("broken.md")).unwrap();
+        write(
+            &dir,
+            "2026-11-19 1000 Gamma.md",
+            &note_text("2026-11-19T10:00:00+01:00", "Gamma", "meeting", "## Akcije\nNema.\n", "y"),
+        );
+        let r = reindex(&conn, &dir).unwrap();
+        assert_eq!(r, IndexReport { notes: 3, skipped: 0 });
+        let titles: Vec<String> = conn
+            .prepare("SELECT title FROM notes ORDER BY date_ts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(titles, vec!["Alpha two", "SENTINEL", "Gamma"]);
+        assert_eq!(count(&conn, "actions"), 1);
+        assert_eq!(count(&conn, "fts"), 3);
+
+        std::fs::remove_file(dir.join("2026-11-18 0900 Beta.md")).unwrap();
+        let r = reindex(&conn, &dir).unwrap();
+        assert_eq!(r.notes, 2);
+        assert_eq!(count(&conn, "notes"), 2);
+        assert_eq!(count(&conn, "fts"), 2);
+    }
+
+    fn dump(conn: &Connection) -> Vec<String> {
+        let mut out: Vec<String> = conn
+            .prepare("SELECT id||'|'||path||'|'||title||'|'||date_ts||'|'||kind FROM notes")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        out.extend(
+            conn.prepare("SELECT note_path||'|'||line_no||'|'||owner||'|'||text||'|'||ifnull(due,'-')||'|'||done FROM actions")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap),
+        );
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn rebuild_equals_incremental_result() {
+        let dir = temp_dir("rebuild");
+        sample(&dir);
+        let a = open_in_memory().unwrap();
+        reindex(&a, &dir).unwrap();
+        write(
+            &dir,
+            "2026-11-19 1000 Gamma.md",
+            &note_text("2026-11-19T10:00:00+01:00", "Gamma", "idea", "## Akcije\n- [ ] Oni: Call\n", "y"),
+        );
+        reindex(&a, &dir).unwrap();
+        let b = open_in_memory().unwrap();
+        rebuild(&b, &dir).unwrap();
+        assert_eq!(dump(&a), dump(&b));
+        // Rebuilding an already-filled index gives the same again.
+        rebuild(&a, &dir).unwrap();
+        assert_eq!(dump(&a), dump(&b));
+    }
+
+    #[test]
+    fn old_notes_without_the_muninn_key_index_as_meetings() {
+        let dir = temp_dir("old");
+        write(
+            &dir,
+            "2026-10-01 0930 Stari sastanak.md",
+            "---\ndate: 2026-10-01T09:30\ntitle: Stari sastanak\ntags: [meeting]\nduration_min: 12\n---\n\n# Stari sastanak\n\n## Akcije\n- [ ] Ja: Stara stvar\n",
+        );
+        let conn = open_in_memory().unwrap();
+        let r = reindex(&conn, &dir).unwrap();
+        assert_eq!(r.notes, 1);
+        let (id, kind): (String, String) = conn
+            .query_row("SELECT id, kind FROM notes", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(kind, "meeting");
+        assert_eq!(id, "2026-10-01-0930-stari-sastanak");
+        assert_eq!(count(&conn, "actions"), 1);
+    }
+
+    #[test]
+    fn a_file_that_stops_parsing_loses_its_rows() {
+        let dir = temp_dir("rot");
+        sample(&dir);
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        write(&dir, "2026-11-18 0900 Beta.md", "garbage now");
+        let r = reindex(&conn, &dir).unwrap();
+        assert_eq!(r, IndexReport { notes: 1, skipped: 2 });
+        assert_eq!(count(&conn, "fts"), 1);
+    }
+
+    #[test]
+    fn a_missing_folder_empties_the_index() {
+        let dir = temp_dir("gone");
+        sample(&dir);
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        let r = reindex(&conn, &dir.join("nope")).unwrap();
+        assert_eq!(r, IndexReport { notes: 0, skipped: 0 });
+        assert_eq!(count(&conn, "notes"), 0);
+    }
+
+    #[test]
+    fn old_or_unreadable_database_files_are_replaced() {
+        let dir = temp_dir("db");
+        let db = dir.join("index.sqlite");
+        // Garbage file.
+        std::fs::write(&db, b"this is not a database at all").unwrap();
+        let conn = open(&db).unwrap();
+        assert_eq!(count(&conn, "notes"), 0);
+        drop(conn);
+        // An older schema version.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.pragma_update(None, "user_version", 0).unwrap();
+        }
+        let conn = open(&db).unwrap();
+        let v: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        // The current version is kept.
+        conn.execute("INSERT INTO notes VALUES ('i','/p','t','d',0,'meeting',0,NULL,NULL,'sr',NULL,0,0)", [])
+            .unwrap();
+        drop(conn);
+        assert_eq!(count(&open(&db).unwrap(), "notes"), 1);
+    }
+}

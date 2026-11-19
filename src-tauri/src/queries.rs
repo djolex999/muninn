@@ -1,0 +1,653 @@
+//! What the Commitments and Digest views read from the index, and the commands that expose it.
+//! All dates are Europe/Belgrade. The inner functions take `today` so tests can fix it.
+
+use std::path::Path;
+
+use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono_tz::Europe::Belgrade;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, State};
+
+use crate::actions::{self, Owner};
+use crate::error::AppError;
+use crate::index::{self, IndexReport};
+use crate::meetings::blocking;
+use crate::state::AppState;
+
+fn db_err(e: impl std::fmt::Display) -> AppError {
+    AppError::Internal {
+        message: format!("index: {e}"),
+    }
+}
+
+/// Today's date in Europe/Belgrade.
+pub fn belgrade_today() -> NaiveDate {
+    Utc::now().with_timezone(&Belgrade).date_naive()
+}
+
+// ---------- commitments ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CommitmentTab {
+    IOwe,
+    TheyOwe,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Commitment {
+    pub note_path: String,
+    pub note_title: String,
+    pub note_date_iso: String,
+    pub line_no: u32,
+    pub text: String,
+    /// `YYYY-MM-DD`.
+    pub due_iso: Option<String>,
+    /// Days past the due date; only for open items that are overdue.
+    pub overdue_days: Option<u32>,
+    pub done: bool,
+}
+
+struct Row {
+    c: Commitment,
+    owner: Owner,
+    date_ts: i64,
+    due: Option<NaiveDate>,
+}
+
+fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.note_path, n.title, n.date_iso, n.date_ts, a.line_no, a.owner, a.text, a.due, a.done \
+             FROM actions a JOIN notes n ON n.path = a.note_path",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, u32>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, bool>(8)?,
+            ))
+        })
+        .map_err(db_err)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (note_path, note_title, note_date_iso, date_ts, line_no, owner, text, due_s, done) =
+            row.map_err(db_err)?;
+        let due = due_s.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+        let overdue_days = match due {
+            Some(d) if !done && d < today => u32::try_from((today - d).num_days()).ok(),
+            _ => None,
+        };
+        out.push(Row {
+            c: Commitment {
+                note_path,
+                note_title,
+                note_date_iso,
+                line_no,
+                text,
+                due_iso: due_s,
+                overdue_days,
+                done,
+            },
+            owner: Owner::from_str(&owner),
+            date_ts,
+            due,
+        });
+    }
+    Ok(out)
+}
+
+/// Open items: overdue first (most overdue first), then by due date, then without a date; ties by
+/// note date, newest first.
+fn open_order(r: &Row) -> (u8, Option<NaiveDate>, std::cmp::Reverse<i64>, u32) {
+    let group = if r.c.overdue_days.is_some() {
+        0
+    } else if r.due.is_some() {
+        1
+    } else {
+        2
+    };
+    (group, r.due, std::cmp::Reverse(r.date_ts), r.c.line_no)
+}
+
+pub fn list_commitments_in(
+    conn: &Connection,
+    tab: CommitmentTab,
+    today: NaiveDate,
+) -> Result<Vec<Commitment>, AppError> {
+    let rows = load_rows(conn, today)?;
+    let mut picked: Vec<Row> = rows
+        .into_iter()
+        .filter(|r| match tab {
+            CommitmentTab::IOwe => !r.c.done && r.owner == Owner::Me,
+            CommitmentTab::TheyOwe => !r.c.done && r.owner == Owner::Oni,
+            CommitmentTab::Done => r.c.done,
+        })
+        .collect();
+    match tab {
+        CommitmentTab::Done => picked.sort_by(|a, b| {
+            b.date_ts
+                .cmp(&a.date_ts)
+                .then_with(|| a.c.note_path.cmp(&b.c.note_path))
+                .then_with(|| a.c.line_no.cmp(&b.c.line_no))
+        }),
+        _ => picked.sort_by(|a, b| {
+            open_order(a)
+                .cmp(&open_order(b))
+                .then_with(|| a.c.note_path.cmp(&b.c.note_path))
+        }),
+    }
+    Ok(picked.into_iter().map(|r| r.c).collect())
+}
+
+// ---------- search ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct SearchHit {
+    pub path: String,
+    pub title: String,
+    pub date_iso: String,
+    /// A text excerpt; the matched words sit between `\u{1}` and `\u{2}`.
+    pub snippet: String,
+}
+
+/// The user's text as an FTS5 query that cannot be a syntax error: every whitespace-separated
+/// token becomes a quoted phrase (so `AND`, `OR`, `NEAR`, `*`, `:` and quotes are plain text),
+/// the last one gets a prefix `*`. Tokens without a letter or digit are dropped. `None` when
+/// nothing is left.
+pub fn match_query(input: &str) -> Option<String> {
+    let tokens: Vec<String> = input
+        .split_whitespace()
+        .filter(|t| t.chars().any(char::is_alphanumeric))
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    let (last, rest) = tokens.split_last()?;
+    let mut parts: Vec<String> = rest.to_vec();
+    parts.push(format!("{last}*"));
+    Some(parts.join(" "))
+}
+
+pub fn search_in(conn: &Connection, query: &str, limit: u32) -> Result<Vec<SearchHit>, AppError> {
+    let Some(q) = match_query(query) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.path, n.title, n.date_iso, snippet(fts, -1, char(1), char(2), '…', 14) \
+             FROM fts JOIN notes n ON n.rowid = fts.rowid \
+             WHERE fts MATCH ?1 ORDER BY rank LIMIT ?2",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![q, limit], |r| {
+            Ok(SearchHit {
+                path: r.get(0)?,
+                title: r.get(1)?,
+                date_iso: r.get(2)?,
+                snippet: r.get(3)?,
+            })
+        })
+        .map_err(db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+}
+
+// ---------- weekly digest ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct DigestMeeting {
+    pub path: String,
+    pub title: String,
+    pub date_iso: String,
+    pub duration_min: u32,
+    pub mode: Option<String>,
+    pub action_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct DigestItem {
+    pub path: String,
+    pub title: String,
+    pub date_iso: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Digest {
+    /// Monday, `YYYY-MM-DD`.
+    pub week_start_iso: String,
+    /// Sunday, `YYYY-MM-DD`.
+    pub week_end_iso: String,
+    pub is_current_week: bool,
+    pub meetings: Vec<DigestMeeting>,
+    pub meeting_count: u32,
+    pub idea_count: u32,
+    pub moment_count: u32,
+    /// Every action that is open now, not only this week's.
+    pub open_commitments: u32,
+    pub ideas: Vec<DigestItem>,
+    pub moments: Vec<DigestItem>,
+}
+
+pub fn monday_of(d: NaiveDate) -> NaiveDate {
+    d - Duration::days(i64::from(d.weekday().num_days_from_monday()))
+}
+
+/// The instant of 00:00 Belgrade time on `d`.
+fn midnight_ts(d: NaiveDate) -> Result<i64, AppError> {
+    let naive = d.and_hms_opt(0, 0, 0).ok_or_else(|| AppError::Internal {
+        message: "invalid date".to_owned(),
+    })?;
+    Belgrade
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|t| t.timestamp())
+        .ok_or_else(|| AppError::Internal {
+            message: format!("no midnight on {d} in Europe/Belgrade"),
+        })
+}
+
+fn count_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+pub fn weekly_digest_in(
+    conn: &Connection,
+    week_start: Option<&str>,
+    today: NaiveDate,
+) -> Result<Digest, AppError> {
+    let anchor = match week_start {
+        Some(s) => NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| AppError::Note {
+            message: format!("`{s}` is not a YYYY-MM-DD date"),
+        })?,
+        None => today,
+    };
+    let start = monday_of(anchor);
+    let end = start + Duration::days(6);
+    let from = midnight_ts(start)?;
+    let to = midnight_ts(start + Duration::days(7))?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.path, n.title, n.date_iso, n.kind, n.duration_min, n.mode, \
+             (SELECT count(*) FROM actions a WHERE a.note_path = n.path) \
+             FROM notes n WHERE n.date_ts >= ?1 AND n.date_ts < ?2 ORDER BY n.date_ts, n.path",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![from, to], |r| {
+            Ok((
+                DigestMeeting {
+                    path: r.get(0)?,
+                    title: r.get(1)?,
+                    date_iso: r.get(2)?,
+                    duration_min: r.get(4)?,
+                    mode: r.get(5)?,
+                    action_count: r.get(6)?,
+                },
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(db_err)?;
+    let (mut meetings, mut ideas, mut moments) = (Vec::new(), Vec::new(), Vec::new());
+    for row in rows {
+        let (m, kind) = row.map_err(db_err)?;
+        let item = || DigestItem {
+            path: m.path.clone(),
+            title: m.title.clone(),
+            date_iso: m.date_iso.clone(),
+        };
+        match kind.as_str() {
+            "idea" => ideas.push(item()),
+            "moment" => moments.push(item()),
+            _ => meetings.push(m),
+        }
+    }
+    let open: i64 = conn
+        .query_row("SELECT count(*) FROM actions WHERE done = 0", [], |r| r.get(0))
+        .map_err(db_err)?;
+    Ok(Digest {
+        week_start_iso: start.format("%Y-%m-%d").to_string(),
+        week_end_iso: end.format("%Y-%m-%d").to_string(),
+        is_current_week: start == monday_of(today),
+        meeting_count: count_u32(meetings.len()),
+        idea_count: count_u32(ideas.len()),
+        moment_count: count_u32(moments.len()),
+        open_commitments: u32::try_from(open).unwrap_or(u32::MAX),
+        meetings,
+        ideas,
+        moments,
+    })
+}
+
+// ---------- commands ----------
+
+fn open_index(app: &AppHandle) -> Result<rusqlite::Connection, AppError> {
+    index::open(&index::db_path(app)?)
+}
+
+fn notes_dir(state: &AppState) -> Result<std::path::PathBuf, AppError> {
+    state.settings_snapshot().notes_dir()
+}
+
+/// Brings the index up to date with the notes folder.
+#[tauri::command]
+#[specta::specta]
+pub async fn reindex_notes(app: AppHandle, state: State<'_, AppState>) -> Result<IndexReport, AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || index::reindex(&open_index(&app)?, &dir)).await
+}
+
+/// Drops the index and reads every note again.
+#[tauri::command]
+#[specta::specta]
+pub async fn rebuild_index(app: AppHandle, state: State<'_, AppState>) -> Result<IndexReport, AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || index::rebuild(&open_index(&app)?, &dir)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_commitments(app: AppHandle, tab: CommitmentTab) -> Result<Vec<Commitment>, AppError> {
+    blocking(move || list_commitments_in(&open_index(&app)?, tab, belgrade_today())).await
+}
+
+/// Ticks or unticks one action in its note file, then reads that file into the index again.
+/// `AppError::StaleAction` when the note changed under the UI (it should refetch).
+#[tauri::command]
+#[specta::specta]
+pub async fn tick_commitment(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    line_no: u32,
+    expected_text: String,
+    done: bool,
+) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || {
+        let path = actions::set_action_done(&dir, Path::new(&note_path), line_no, &expected_text, done)?;
+        index::reindex_file(&open_index(&app)?, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search(app: AppHandle, query: String, limit: u32) -> Result<Vec<SearchHit>, AppError> {
+    blocking(move || search_in(&open_index(&app)?, &query, limit.min(100))).await
+}
+
+/// The week (Monday to Sunday, Belgrade) that starts on or contains `week_start`; the current
+/// week when `None`.
+#[tauri::command]
+#[specta::specta]
+pub async fn weekly_digest(app: AppHandle, week_start: Option<String>) -> Result<Digest, AppError> {
+    blocking(move || weekly_digest_in(&open_index(&app)?, week_start.as_deref(), belgrade_today())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::tests::{note_text, temp_dir, write};
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    fn texts(v: &[Commitment]) -> Vec<&str> {
+        v.iter().map(|c| c.text.as_str()).collect()
+    }
+
+    fn fixture() -> (Connection, std::path::PathBuf) {
+        let dir = temp_dir("q");
+        write(
+            &dir,
+            "a.md",
+            &note_text(
+                "2026-11-10T10:00:00+01:00",
+                "Old call",
+                "meeting",
+                "## Akcije\n- [ ] Ja: far overdue (rok: 2026-11-01)\n- [ ] Ja: no date old\n- [ ] Oni: they late (rok: 2026-11-12)\n- [x] Ja: finished\n- [ ] Someone: other owner\n- [x] Someone: other done\n",
+                "[00:01] Ja: x",
+            ),
+        );
+        write(
+            &dir,
+            "b.md",
+            &note_text(
+                "2026-11-18T09:00:00+01:00",
+                "New call",
+                "meeting",
+                "## Akcije\n- [ ] Ja: today item (rok: 2026-11-19)\n- [ ] Ja: later (rok: 2026-11-25)\n- [ ] Ja: sooner (rok: 2026-11-20)\n- [ ] Ja: overdue less (rok: 2026-11-17)\n- [ ] Ja: no date new\n- [ ] Oni: they later (rok: 2026-11-30)\n",
+                "[00:01] Oni: hello",
+            ),
+        );
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        (conn, dir)
+    }
+
+    #[test]
+    fn i_owe_sorts_overdue_then_due_then_undated_newest_first() {
+        let (conn, _dir) = fixture();
+        let v = list_commitments_in(&conn, CommitmentTab::IOwe, d(2026, 11, 19)).unwrap();
+        assert_eq!(
+            texts(&v),
+            vec![
+                "far overdue",
+                "overdue less",
+                "today item",
+                "sooner",
+                "later",
+                "no date new",
+                "no date old",
+            ]
+        );
+        assert_eq!(v[0].overdue_days, Some(18));
+        assert_eq!(v[1].overdue_days, Some(2));
+        assert_eq!(v[2].overdue_days, None); // due today is not overdue
+        assert_eq!(v[2].due_iso.as_deref(), Some("2026-11-19"));
+        assert_eq!(v[5].due_iso, None);
+        assert_eq!(v[0].note_title, "Old call");
+        // 17 frontmatter lines, `---`, blank, `# Old call`, blank, `## Akcije`, then the first action.
+        assert_eq!(v[0].line_no, 23);
+    }
+
+    #[test]
+    fn they_owe_and_done_tabs() {
+        let (conn, _dir) = fixture();
+        let they = list_commitments_in(&conn, CommitmentTab::TheyOwe, d(2026, 11, 19)).unwrap();
+        assert_eq!(texts(&they), vec!["they late", "they later"]);
+        assert_eq!(they[0].overdue_days, Some(7));
+        // Other owners are in neither open tab, and show in Done only when ticked.
+        let all_open: Vec<String> = [CommitmentTab::IOwe, CommitmentTab::TheyOwe]
+            .into_iter()
+            .flat_map(|t| list_commitments_in(&conn, t, d(2026, 11, 19)).unwrap())
+            .map(|c| c.text)
+            .collect();
+        assert!(!all_open.iter().any(|t| t == "Someone: other owner"));
+        let done = list_commitments_in(&conn, CommitmentTab::Done, d(2026, 11, 19)).unwrap();
+        assert_eq!(texts(&done), vec!["finished", "Someone: other done"]);
+        assert!(done.iter().all(|c| c.done && c.overdue_days.is_none()));
+    }
+
+    #[test]
+    fn match_query_is_safe() {
+        assert_eq!(match_query("C++"), Some("\"C++\"*".to_owned()));
+        assert_eq!(match_query("\""), None);
+        assert_eq!(match_query("   "), None);
+        assert_eq!(match_query(""), None);
+        assert_eq!(match_query("OR"), Some("\"OR\"*".to_owned()));
+        assert_eq!(match_query("pricing AND qu"), Some("\"pricing\" \"AND\" \"qu\"*".to_owned()));
+        assert_eq!(match_query("say \"hi\" now"), Some("\"say\" \"\"\"hi\"\"\" \"now\"*".to_owned()));
+        assert_eq!(match_query("a:b NEAR( x*"), Some("\"a:b\" \"NEAR(\" \"x*\"*".to_owned()));
+    }
+
+    #[test]
+    fn hostile_input_never_errors() {
+        let (conn, _dir) = fixture();
+        for q in ["C++", "\"", "OR", "AND", "NEAR(", "a\"b", "*", "-", "title:x", "(", "^foo", "x OR", ""] {
+            assert!(search_in(&conn, q, 10).is_ok(), "query {q:?} failed");
+        }
+    }
+
+    #[test]
+    fn search_hits_every_column() {
+        let dir = temp_dir("fts");
+        write(
+            &dir,
+            "t.md",
+            &note_text("2026-11-18T09:00:00+01:00", "Zebrastripe title", "meeting", "## Sažetak\nGiraffeword in summary.\n", "[00:01] Ja: okapiword spoken"),
+        );
+        // `## Moje beleške` is split out of the summary into my_notes.
+        write(
+            &dir,
+            "n.md",
+            &note_text(
+                "2026-11-18T10:00:00+01:00",
+                "Other",
+                "meeting",
+                "## Sažetak\nPlain.\n\n## Moje beleške\n- [00:05] {decision} narwhalword chosen\n",
+                "[00:01] Ja: x",
+            ),
+        );
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        let hit = |q: &str| search_in(&conn, q, 10).unwrap();
+        assert_eq!(hit("zebrastripe")[0].title, "Zebrastripe title"); // title
+        assert_eq!(hit("giraffeword")[0].title, "Zebrastripe title"); // summary
+        assert_eq!(hit("okapiword")[0].title, "Zebrastripe title"); // transcript
+        let mine = hit("narwhalword");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].title, "Other"); // my notes
+        assert!(mine[0].snippet.contains("\u{1}narwhalword\u{2}"), "{}", mine[0].snippet);
+        // Prefix on the last token, diacritics folded.
+        assert_eq!(hit("giraffe")[0].title, "Zebrastripe title");
+        assert_eq!(hit("sazetak").len(), 2);
+        assert!(hit("nothingmatches").is_empty());
+        assert_eq!(hit("zebrastripe giraffeword").len(), 1);
+    }
+
+    fn week_fixture(dates: &[(&str, &str)]) -> Connection {
+        let dir = temp_dir("wk");
+        for (i, (date, kind)) in dates.iter().enumerate() {
+            write(
+                &dir,
+                &format!("n{i}.md"),
+                &note_text(date, &format!("N{i}"), kind, "## Akcije\n- [ ] Ja: open\n- [x] Oni: shut\n", "t"),
+            );
+        }
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        conn
+    }
+
+    #[test]
+    fn digest_week_boundaries_and_kinds() {
+        let conn = week_fixture(&[
+            ("2026-11-15T23:59:00+01:00", "meeting"), // Sunday, previous week
+            ("2026-11-16T00:00:00+01:00", "meeting"), // Monday 00:00
+            ("2026-11-22T23:59:00+01:00", "meeting"), // Sunday 23:59
+            ("2026-11-23T00:00:00+01:00", "meeting"), // next Monday
+            ("2026-11-18T12:00:00+01:00", "idea"),
+            ("2026-11-19T12:00:00+01:00", "moment"),
+        ]);
+        let dg = weekly_digest_in(&conn, None, d(2026, 11, 19)).unwrap();
+        assert_eq!((dg.week_start_iso.as_str(), dg.week_end_iso.as_str()), ("2026-11-16", "2026-11-22"));
+        assert!(dg.is_current_week);
+        let titles: Vec<_> = dg.meetings.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, vec!["N1", "N2"]);
+        assert_eq!((dg.meeting_count, dg.idea_count, dg.moment_count), (2, 1, 1));
+        assert_eq!(dg.ideas[0].title, "N4");
+        assert_eq!(dg.moments[0].title, "N5");
+        assert_eq!(dg.meetings[0].action_count, 2);
+        assert_eq!(dg.meetings[0].mode.as_deref(), Some("online"));
+        // Open commitments are everything open now (6 notes, 1 open each).
+        assert_eq!(dg.open_commitments, 6);
+
+        // An explicit week, snapped to its Monday; the current-week flag follows `today`.
+        let prev = weekly_digest_in(&conn, Some("2026-11-18"), d(2026, 11, 25)).unwrap();
+        assert_eq!(prev.week_start_iso, "2026-11-16");
+        assert!(!prev.is_current_week);
+        let earlier = weekly_digest_in(&conn, Some("2026-11-09"), d(2026, 11, 19)).unwrap();
+        assert_eq!(earlier.meeting_count, 1);
+        assert_eq!(earlier.meetings[0].title, "N0");
+        assert!(weekly_digest_in(&conn, Some("nonsense"), d(2026, 11, 19)).is_err());
+    }
+
+    #[test]
+    fn digest_a_note_at_the_week_edge_uses_belgrade_time_not_its_stored_offset() {
+        // 22:30 UTC on Sunday is 23:30 in Belgrade (still this week); 23:30 UTC is Monday 00:30.
+        let conn = week_fixture(&[
+            ("2026-11-22T22:30:00+00:00", "meeting"),
+            ("2026-11-22T23:30:00+00:00", "meeting"),
+        ]);
+        let dg = weekly_digest_in(&conn, Some("2026-11-16"), d(2026, 11, 19)).unwrap();
+        assert_eq!(dg.meetings.len(), 1);
+        assert_eq!(dg.meetings[0].title, "N0");
+    }
+
+    #[test]
+    fn digest_weeks_across_the_october_dst_change() {
+        // Europe/Belgrade went back to +01:00 on Sunday 2026-10-25 at 03:00: that week has 169 hours.
+        let conn = week_fixture(&[
+            ("2026-10-25T23:59:00+01:00", "meeting"), // Sunday 23:59, in week 10-19
+            ("2026-10-26T00:00:00+01:00", "meeting"), // Monday 00:00, next week
+            ("2026-10-19T00:00:00+02:00", "meeting"), // Monday 00:00 in CEST
+            ("2026-10-18T23:59:00+02:00", "meeting"), // Sunday before
+        ]);
+        let wk = weekly_digest_in(&conn, Some("2026-10-19"), d(2026, 11, 19)).unwrap();
+        let titles: Vec<_> = wk.meetings.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, vec!["N2", "N0"]);
+        let next = weekly_digest_in(&conn, Some("2026-10-26"), d(2026, 11, 19)).unwrap();
+        assert_eq!(next.meetings.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["N1"]);
+        let before = weekly_digest_in(&conn, Some("2026-10-12"), d(2026, 11, 19)).unwrap();
+        assert_eq!(before.meetings.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["N3"]);
+    }
+
+    #[test]
+    fn digest_weeks_across_the_march_dst_change() {
+        // Went forward to +02:00 on Sunday 2026-03-29 at 02:00: that week has 167 hours.
+        let conn = week_fixture(&[
+            ("2026-03-29T23:59:00+02:00", "meeting"), // Sunday 23:59, week of 03-23
+            ("2026-03-30T00:00:00+02:00", "meeting"), // Monday 00:00 CEST, next week
+            ("2026-03-23T00:00:00+01:00", "meeting"), // Monday 00:00 CET
+            ("2026-03-22T23:59:00+01:00", "meeting"), // Sunday before
+        ]);
+        let wk = weekly_digest_in(&conn, Some("2026-03-23"), d(2026, 4, 2)).unwrap();
+        assert_eq!(wk.meetings.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["N2", "N0"]);
+        let next = weekly_digest_in(&conn, Some("2026-03-30"), d(2026, 4, 2)).unwrap();
+        assert_eq!(next.meetings.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["N1"]);
+        assert_eq!(next.week_end_iso, "2026-04-05");
+    }
+
+    #[test]
+    fn monday_of_works_for_every_weekday() {
+        for day in 16..=22 {
+            assert_eq!(monday_of(d(2026, 11, day)), d(2026, 11, 16));
+        }
+    }
+
+    #[test]
+    fn tick_updates_the_file_and_the_index() {
+        let (conn, dir) = fixture();
+        let path = dir.join("b.md").canonicalize().unwrap();
+        let before = list_commitments_in(&conn, CommitmentTab::IOwe, d(2026, 11, 19)).unwrap();
+        let target = before.iter().find(|c| c.text == "sooner").unwrap();
+        let p = actions::set_action_done(&dir, &path, target.line_no, &target.text, true).unwrap();
+        index::reindex_file(&conn, &p).unwrap();
+        let after = list_commitments_in(&conn, CommitmentTab::IOwe, d(2026, 11, 19)).unwrap();
+        assert!(!texts(&after).contains(&"sooner"));
+        let done = list_commitments_in(&conn, CommitmentTab::Done, d(2026, 11, 19)).unwrap();
+        assert!(texts(&done).contains(&"sooner"));
+    }
+}
