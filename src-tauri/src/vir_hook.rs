@@ -28,7 +28,7 @@ use tauri_specta::Event;
 
 use crate::detect::{PromptKind, PromptSpec};
 use crate::error::AppError;
-use crate::settings::VirSend;
+use crate::settings::{Summarizer, VirSend};
 use crate::state::AppState;
 use crate::{index, prompt, vir_store};
 
@@ -674,6 +674,13 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+/// Vir is switched on by itself only when the user has not decided AND summaries run on Claude.
+/// Ollama mode promises that nothing leaves the machine, and what `vir ingest` does with a
+/// transcript is unknown, so there the user has to turn Vir on in Settings.
+fn should_auto_enable(vir_enabled: Option<bool>, summarizer: Summarizer) -> bool {
+    vir_enabled.is_none() && summarizer == Summarizer::Claude
+}
+
 /// Re-runs the login-shell lookup, caches it, and auto-enables Vir when the user has not decided
 /// (`None`) and `vir` was found. An explicit choice is never overridden.
 fn refresh_detection(app: &AppHandle) {
@@ -682,7 +689,7 @@ fn refresh_detection(app: &AppHandle) {
     state.vir.set_detected(detected.clone());
     if detected.vir.is_some() {
         let mut settings = state.settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if settings.vir_enabled.is_none() {
+        if should_auto_enable(settings.vir_enabled, settings.summarizer) {
             let mut next = settings.clone();
             next.vir_enabled = Some(true);
             match next.save(app) {
@@ -728,6 +735,16 @@ pub fn vir_retry_now(app: AppHandle, state: State<'_, AppState>) {
 mod tests {
     use super::*;
     use crate::index::tests::temp_dir;
+
+    #[test]
+    fn vir_is_never_switched_on_by_itself_in_ollama_mode() {
+        // E5
+        assert!(should_auto_enable(None, Summarizer::Claude));
+        assert!(!should_auto_enable(None, Summarizer::Ollama));
+        // An explicit choice is never overridden, either way.
+        assert!(!should_auto_enable(Some(false), Summarizer::Claude));
+        assert!(!should_auto_enable(Some(true), Summarizer::Claude));
+    }
     use std::cell::{Cell, RefCell};
 
     // ----- parse_login_shell_output -----

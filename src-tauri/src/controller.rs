@@ -159,7 +159,7 @@ fn spawn_clip_timer(app: AppHandle, id: u32) {
         if !still_running {
             return;
         }
-        match tauri::async_runtime::block_on(stop(&app, StopMode::Keep)) {
+        match tauri::async_runtime::block_on(stop_if(&app, id, StopMode::Keep)) {
             // The user pressed Stop at the same moment: the other path did the work.
             Ok(_) | Err(AppError::Busy | AppError::NotRecording) => {}
             Err(e) => {
@@ -197,14 +197,40 @@ fn is_moment_note(notes_dir: &Path, canonical_note: &Path) -> bool {
 /// Stops and closes both WAVs. `Keep` also queues the note pipeline (progress arrives as
 /// `PipelineUpdate`); `Discard` deletes both files.
 pub async fn stop(app: &AppHandle, mode: StopMode) -> Result<RecordingResult, AppError> {
+    stop_session(app, None, mode).await
+}
+
+/// Like `stop`, but only if the running recording is session `id`. Background timers and the
+/// consent watcher use it: a recording that started after theirs must never be stopped by them
+/// (a different session counts as `NotRecording`).
+pub async fn stop_if(app: &AppHandle, id: u32, mode: StopMode) -> Result<RecordingResult, AppError> {
+    stop_session(app, Some(id), mode).await
+}
+
+/// Whether a stop that expects session `expected` (`None`: any) may take the recording whose id
+/// is `current`.
+fn may_stop(current: Option<u32>, expected: Option<u32>) -> bool {
+    match (current, expected) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(c), Some(e)) => c == e,
+    }
+}
+
+async fn stop_session(
+    app: &AppHandle,
+    expected: Option<u32>,
+    mode: StopMode,
+) -> Result<RecordingResult, AppError> {
     let state = app.state::<AppState>();
     let _busy = state.busy.acquire()?;
-    let active = state
-        .recording
-        .lock()
-        .map_err(lock_err)?
-        .take()
-        .ok_or(AppError::NotRecording)?;
+    let active = {
+        let mut recording = state.recording.lock().map_err(lock_err)?;
+        if !may_stop(recording.as_ref().map(|a| a.id()), expected) {
+            return Err(AppError::NotRecording);
+        }
+        recording.take().ok_or(AppError::NotRecording)?
+    };
     let kind = active.kind();
     let session_id = active.id();
     let comment_target = active.comment_target().map(Path::to_path_buf);
@@ -549,6 +575,17 @@ fn emit_changed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scoped_stop_never_takes_another_session() {
+        // E1: the consent watcher and the clip timer stop only their own session.
+        use super::may_stop;
+        assert!(may_stop(Some(3), None), "an unscoped stop takes whatever runs");
+        assert!(may_stop(Some(3), Some(3)));
+        assert!(!may_stop(Some(4), Some(3)), "a newer recording is not theirs");
+        assert!(!may_stop(None, Some(3)));
+        assert!(!may_stop(None, None));
+    }
+
     use super::*;
 
     #[test]

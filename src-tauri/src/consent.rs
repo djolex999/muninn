@@ -139,8 +139,8 @@ pub enum Answer {
 
 const YES: &[&str] = &["da", "vazi", "moze", "ok", "okej", "okay", "naravno", "yes", "slazem"];
 const NO: &[&str] = &["ne", "nemoj", "necu", "no", "nikako"];
-/// The asker's sentence starts with this word.
-const ASK_START: &str = "snimam";
+/// The asker's sentence starts with a word that begins like this (`snimam`, as Whisper may spell it).
+const ASK_START_PREFIX: &str = "snim";
 const ASK_END_WORD: &str = "vazi";
 
 #[derive(Debug, PartialEq)]
@@ -196,10 +196,16 @@ fn analyze(segments: &[Segment]) -> (Answer, Option<usize>) {
     let toks = tokens(segments);
     // The asker said the question into the same mic. It starts at `snimam` and ends at the first
     // `?` or the first `važi` after it; only what comes after that can be the answer. A question
-    // that never ends leaves nothing to look at. Without `snimam` every token counts (limit: an
-    // asker who words it differently and says "važi?" is heard as a yes).
-    let from = match toks.iter().position(|(t, _)| *t == Tok::Word(ASK_START.to_owned())) {
-        None => 0,
+    // that never ends leaves nothing to look at. Whisper may write the first word differently
+    // (`Sniman`, `Snimamo`), so any word that starts with `snim` opens the ask. If it is missing
+    // altogether (dropped, or worded differently), a `važi` right before a `?` still closes the
+    // asker's sentence: failing closed beats counting the asker's own "važi?" as the answer.
+    let is_ask_start = |t: &Tok| matches!(t, Tok::Word(w) if w.starts_with(ASK_START_PREFIX));
+    let from = match toks.iter().position(|(t, _)| is_ask_start(t)) {
+        None => toks
+            .windows(2)
+            .position(|w| w[0].0 == Tok::Word(ASK_END_WORD.to_owned()) && w[1].0 == Tok::Question)
+            .map_or(0, |i| i + 2),
         Some(start) => toks[start + 1..]
             .iter()
             .position(|(t, _)| *t == Tok::Question || *t == Tok::Word(ASK_END_WORD.to_owned()))
@@ -437,7 +443,7 @@ fn spawn_watcher(app: AppHandle, id: u32) {
         };
         let result = ensure_checked(&app, id, &me_path);
         let Some(text) = result.refusal_text() else { return };
-        discard_running(&app, &text);
+        discard_running(&app, id, &text);
     });
     if let Err(e) = spawned {
         eprintln!("consent check not started: {e}");
@@ -453,11 +459,12 @@ fn lock_recording(state: &AppState, id: u32) -> Option<(u32, PathBuf)> {
         .and_then(|g| g.as_ref().filter(|a| a.id() == id).map(|a| (a.elapsed_ms(), a.me_path().to_path_buf())))
 }
 
-/// Stops and discards the running recording, then says why. A user who pressed Stop or Discard
-/// at the same moment already did the work (and reports it), so nothing is added then.
-fn discard_running(app: &AppHandle, text: &str) {
+/// Stops and discards the running recording if it is still session `id`, then says why. A user
+/// who pressed Stop or Discard at the same moment already did the work (and reports it), so
+/// nothing is added then; and a different recording that started since is never touched.
+fn discard_running(app: &AppHandle, id: u32, text: &str) {
     for _ in 0..DISCARD_TRIES {
-        match tauri::async_runtime::block_on(controller::stop(app, StopMode::Discard)) {
+        match tauri::async_runtime::block_on(controller::stop_if(app, id, StopMode::Discard)) {
             Ok(_) => return notify(app, text),
             Err(AppError::Busy) => std::thread::sleep(POLL),
             Err(AppError::NotRecording) => return,
@@ -524,8 +531,33 @@ mod tests {
     #[test]
     fn without_the_ask_a_plain_yes_counts() {
         assert_eq!(answer(&[(3.0, "Da.")]), Answer::Yes { at_s: 3.0 });
-        // Documented limit: no `snimam` means the asker's own "važi" counts.
-        assert_eq!(answer(&[(2.0, "Hoću da zapišem, važi?")]), Answer::Yes { at_s: 2.0 });
+        // No ask at all, but a "važi?" closes the asker's sentence: it is not the answer.
+        assert_eq!(answer(&[(2.0, "Hoću da zapišem, važi?")]), Answer::Unclear);
+        assert_eq!(answer(&[(2.0, "Hoću da zapišem, važi?"), (5.0, "Da.")]), Answer::Yes { at_s: 5.0 });
+    }
+
+    #[test]
+    fn a_misheard_ask_never_turns_the_askers_own_vazi_into_a_yes() {
+        // E3: Whisper wrote `Sniman`, `Snimamo` or `Snima`; the asker's "važi?" must not count.
+        for ask in [
+            "Sniman radi beleški, važi?",
+            "Snimamo radi beleški, važi?",
+            "Snima radi beleški, važi?",
+            "Radi beleški, važi?",
+        ] {
+            assert_eq!(answer(&[(0.5, ask)]), Answer::Unclear, "{ask}");
+            assert_eq!(answer(&[(0.5, ask), (4.0, "Važi.")]), Answer::Yes { at_s: 4.0 }, "{ask}");
+            assert_eq!(answer(&[(0.5, ask), (4.0, "Ne.")]), Answer::No, "{ask}");
+        }
+    }
+
+    #[test]
+    fn the_watcher_discards_only_its_own_session() {
+        // E1: the discard must go through `stop_if(id)`, never the unscoped `stop`.
+        let src = include_str!("consent.rs");
+        let body = src.split("fn discard_running").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(body.contains("controller::stop_if(app, id,"), "{body}");
+        assert!(!body.contains("controller::stop("), "{body}");
     }
 
     #[test]

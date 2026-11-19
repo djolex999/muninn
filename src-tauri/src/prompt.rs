@@ -260,6 +260,18 @@ fn prompt_id_of(notification_id: i32) -> Option<u32> {
         .flatten()
 }
 
+/// The prompt a notification click may answer. The notification id carries the prompt's id modulo
+/// 1,000,000: a readable id that is not ours, or belongs to an older prompt (a banner left in
+/// Notification Center), answers nothing, so an old "Send" can never answer a newer question.
+/// An unreadable notification is judged by its action alone.
+fn action_target(notification_id: Option<i32>, current: Option<u32>) -> Option<u32> {
+    let current = current?;
+    match notification_id {
+        None => Some(current),
+        Some(n) => (prompt_id_of(n)? == current % 1_000_000).then_some(current),
+    }
+}
+
 fn on_notification_action(app: &AppHandle, performed: &ActionPerformed) {
     let state = app.state::<AppState>();
     let current = state
@@ -267,17 +279,7 @@ fn on_notification_action(app: &AppHandle, performed: &ActionPerformed) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .current_id();
-    // The id in the notification is the prompt's id modulo 1,000,000; the open prompt is the
-    // only one that can still be answered, so it is the match target. A notification that is
-    // readable and not ours is ignored; an unreadable one is judged by its action alone.
-    let ours = match performed.notification().map(|n| n.id()) {
-        Some(n) => prompt_id_of(n).is_some(),
-        None => true,
-    };
-    if !ours {
-        return;
-    }
-    let Some(id) = current else {
+    let Some(id) = action_target(performed.notification().map(|n| n.id()), current) else {
         return;
     };
     match classify_action(performed.action_id()) {
@@ -469,6 +471,20 @@ mod tests {
             assert_eq!(classify_action(a), ActionKind::Answer(PromptAnswer::NotNow), "{a}");
         }
         assert_eq!(classify_action("dismiss"), ActionKind::Other);
+    }
+
+    #[test]
+    fn an_old_banner_cannot_answer_a_newer_prompt() {
+        // E2: prompt 5 timed out, prompt 6 is open; a click on prompt 5's banner is ignored.
+        assert_eq!(action_target(Some(NOTIFICATION_ID_BASE + 5), Some(6)), None);
+        assert_eq!(action_target(Some(NOTIFICATION_ID_BASE + 6), Some(6)), Some(6));
+        // The id wraps at 1,000,000, as `show` builds it.
+        assert_eq!(action_target(Some(NOTIFICATION_ID_BASE + 2), Some(1_000_002)), Some(1_000_002));
+        // Not a prompt notification, or nothing open.
+        assert_eq!(action_target(Some(12), Some(6)), None);
+        assert_eq!(action_target(Some(NOTIFICATION_ID_BASE + 6), None), None);
+        // Unreadable: judged by its action alone.
+        assert_eq!(action_target(None, Some(6)), Some(6));
     }
 
     #[test]

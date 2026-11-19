@@ -182,19 +182,17 @@ pub fn frontmost_context() -> Context {
 
 // ---------- screenshot ----------
 
-/// `screencapture -x -R x,y,w,h <png>` for a window with bounds, else `-x -m <png>` (the main
-/// display). `-x` keeps the shutter sound off.
-pub fn screenshot_args(bounds: Option<Bounds>, png: &Path) -> Vec<OsString> {
-    let mut args = vec![OsString::from("-x")];
-    match bounds {
-        Some(b) => {
-            args.push("-R".into());
-            args.push(format!("{},{},{},{}", b.x, b.y, b.w, b.h).into());
-        }
-        None => args.push("-m".into()),
-    }
-    args.push(png.as_os_str().to_owned());
-    args
+/// `screencapture -x -R x,y,w,h <png>` for the frontmost window. Without its bounds there are no
+/// arguments (`None`): the whole display would put whatever sits next to that window (a chat, a
+/// bank) into the vault, so the moment is saved without a picture. `-x` keeps the shutter sound off.
+pub fn screenshot_args(bounds: Option<Bounds>, png: &Path) -> Option<Vec<OsString>> {
+    let b = bounds?;
+    Some(vec![
+        OsString::from("-x"),
+        "-R".into(),
+        format!("{},{},{},{}", b.x, b.y, b.w, b.h).into(),
+        png.as_os_str().to_owned(),
+    ])
 }
 
 /// Runs `program` and returns its stdout; kills it when `timeout` passes. A non-zero exit is an error.
@@ -345,6 +343,8 @@ fn take_screenshot(
     started: chrono::DateTime<chrono::FixedOffset>,
     bounds: Option<Bounds>,
 ) -> Option<PathBuf> {
+    // Checked before anything is created: no window bounds, no picture.
+    bounds?;
     if let Err(e) = std::fs::create_dir_all(moments_dir) {
         eprintln!("moment: {}: {e}", moments_dir.display());
         return None;
@@ -352,7 +352,8 @@ fn take_screenshot(
     let name = notes::note_file_name(title, started);
     let base = name.strip_suffix(".md").unwrap_or(&name);
     let png = moments_dir.join(format!("{}.png", free_stem(moments_dir, base)));
-    let result = run_with_timeout(SCREENCAPTURE, &screenshot_args(bounds, &png), SCREENSHOT_TIMEOUT);
+    let args = screenshot_args(bounds, &png)?;
+    let result = run_with_timeout(SCREENCAPTURE, &args, SCREENSHOT_TIMEOUT);
     let has_picture = std::fs::metadata(&png).is_ok_and(|m| m.len() > 0);
     match (result, has_picture) {
         (Ok(_), true) => Some(png),
@@ -658,17 +659,27 @@ mod tests {
     }
 
     #[test]
-    fn the_screenshot_command_uses_the_window_or_the_main_display() {
+    fn the_screenshot_command_is_the_window_never_the_whole_display() {
         let png = Path::new("/n/Moments/x.png");
         assert_eq!(
             screenshot_args(Some(Bounds { x: 0, y: 25, w: 1440, h: 875 }), png),
-            ["-x", "-R", "0,25,1440,875", "/n/Moments/x.png"].map(OsString::from)
+            Some(["-x", "-R", "0,25,1440,875", "/n/Moments/x.png"].map(OsString::from).to_vec())
         );
-        assert_eq!(screenshot_args(None, png), ["-x", "-m", "/n/Moments/x.png"].map(OsString::from));
+        // E4: no window bounds (Zoom, Slack, Mail...) means no picture, not the main display.
+        assert_eq!(screenshot_args(None, png), None);
         assert_eq!(
-            screenshot_args(Some(Bounds { x: -1440, y: 0, w: 1440, h: 900 }), png)[2],
+            screenshot_args(Some(Bounds { x: -1440, y: 0, w: 1440, h: 900 }), png).unwrap()[2],
             OsString::from("-1440,0,1440,900")
         );
+    }
+
+    #[test]
+    fn without_bounds_no_screenshot_is_taken_and_nothing_is_created() {
+        let dir = std::env::temp_dir().join(format!("muninn-e4-{}", std::process::id()));
+        let moments = dir.join("Moments");
+        let started = chrono::Utc::now().fixed_offset();
+        assert_eq!(take_screenshot(&moments, "Zoom call", started, None), None);
+        assert!(!moments.exists());
     }
 
     #[test]
