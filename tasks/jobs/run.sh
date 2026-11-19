@@ -28,7 +28,7 @@ while IFS= read -r need; do
   command -v "$need" >/dev/null || { echo "$job needs '$need' (install it first, e.g. brew install $need)" >&2; exit 1; }
 done < <(grep '^Needs:' "$spec" | sed 's/^Needs:[[:space:]]*//')
 # Only these installs can ever be allowed, in exactly these forms.
-rust_ok='reqwest|sha2|futures-util|whisper-rs|chrono|chrono-tz|keyring|rusqlite|tauri-plugin-(global-shortcut|notification|autostart|dialog|opener)'
+rust_ok='reqwest|sha2|futures-util|whisper-rs|chrono|chrono-tz|keyring|rusqlite|objc2-event-kit|tauri-plugin-(global-shortcut|notification|autostart|dialog|opener)'
 js_ok='@tanstack/react-query|react-markdown|remark-gfm|@tauri-apps/plugin-(global-shortcut|notification|autostart|dialog|opener)'
 allow_re="^Bash\((cargo add --manifest-path src-tauri/Cargo\.toml ($rust_ok)|pnpm add ($js_ok)):\*\)$"
 deps=()
@@ -68,11 +68,11 @@ mkdir -p .klin/tmp && echo "$before_manifest" > ".klin/tmp/manifest-$job.hash"
 
 # Files no job may change: the checks the chain trusts, these scripts, the rules and specs, build scripts, local config.
 deny=("Bash(git commit:*)" "Bash(git push:*)" "Bash(rm:*)" "Bash(brew:*)" "Bash(npm:*)" "Bash(curl:*)")
-for f in "scripts/**" "tasks/jobs/run.sh" "tasks/jobs/chain.sh" "tasks/jobs/_rules.md" "tasks/jobs/plan.md" "tasks/jobs/sandbox.sh" "src-tauri/build.rs" ".claude/**" ".cargo/**" \
+for f in "scripts/**" "tasks/jobs/run.sh" "tasks/jobs/chain.sh" "tasks/jobs/_rules.md" "tasks/jobs/plan.md" "tasks/jobs/plan2.md" "tasks/jobs/sandbox.sh" "src-tauri/build.rs" ".claude/**" ".cargo/**" \
          ".git/**" "node_modules/**" "src-tauri/target/**" "src-tauri/Cargo.toml" "package.json" "pnpm-lock.yaml"; do
   deny+=("Edit($f)" "Write($f)")
 done
-if [ "$job" = "plan" ]; then
+if [[ "$job" == plan* ]]; then
   tools=("Read" "Glob" "Grep" "Write(tasks/jobs/**)" "Edit(tasks/jobs/**)" "Bash(ls:*)")
   deny+=("Edit(tasks/jobs/LOG.md)" "Write(tasks/jobs/LOG.md)")
 elif [[ "$job" == review* ]]; then
