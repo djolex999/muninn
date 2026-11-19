@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Muninn, commitments</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,-apple-system,system-ui,sans-serif;color:#1C1C1E;background:#FFFFFF;-webkit-font-smoothing:antialiased}
+a{color:#1C1C1E}a:hover{color:#000}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 780px; box-sizing: border-box; padding: 28px 32px 40px 32px; display: flex; flex-direction: column; gap: 20px">
+
+<div style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.5px">Commitments</h1>
+<span style="font-size: 13px; color: #5C5C63">Every action item from every note. Ticking here updates the note.</span>
+</div>
+<div role="tablist" aria-label="Filter" style="display: flex; background: #F0F0F2; border-radius: 8px; padding: 2px; gap: 2px">
+<button role="tab" aria-selected="true" style="height: 32px; padding: 0 14px; border: none; border-radius: 6px; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.12); font-size: 13px; font-weight: 600">I owe · 4</button>
+<button role="tab" aria-selected="false" style="height: 32px; padding: 0 14px; border: none; border-radius: 6px; background: transparent; font-size: 13px; color: #5C5C63">They owe · 3</button>
+<button role="tab" aria-selected="false" style="height: 32px; padding: 0 14px; border: none; border-radius: 6px; background: transparent; font-size: 13px; color: #5C5C63">Done</button>
+</div>
+</div>
+
+<div style="overflow-x: auto; border: 1px solid #E4E4E7; border-radius: 12px">
+<table style="width: 100%; min-width: 760px; border-collapse: collapse; font-size: 14px">
+<thead>
+<tr style="background: #F7F7F8; text-align: left">
+<th scope="col" style="padding: 10px 16px; width: 40px"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Done</span></th>
+<th scope="col" style="padding: 10px 16px; font-size: 12px; font-weight: 600; color: #5C5C63">Commitment</th>
+<th scope="col" style="padding: 10px 16px; font-size: 12px; font-weight: 600; color: #5C5C63">From meeting</th>
+<th scope="col" style="padding: 10px 16px; font-size: 12px; font-weight: 600; color: #5C5C63">Due</th>
+<th scope="col" style="padding: 10px 16px; font-size: 12px; font-weight: 600; color: #5C5C63">Status</th>
+</tr>
+</thead>
+<tbody lang="sr">
+<tr style="border-top: 1px solid #ECECEF">
+<td style="padding: 14px 16px"><input type="checkbox" aria-label="Mark done" style="width: 18px; height: 18px; accent-color: #1C1C1E"></td>
+<td style="padding: 14px 16px; font-weight: 500">Pošaljem ponudu i procenu rokova</td>
+<td style="padding: 14px 16px"><a href="Meetings.dc.html" style="color: #3A3A3F">Client call, intake</a></td>
+<td style="padding: 14px 16px; color: #3A3A3F">Mon 16 Nov</td>
+<td style="padding: 14px 16px"><span style="font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #FEF0C7; color: #93370D">Overdue 2 days</span></td>
+</tr>
+<tr style="border-top: 1px solid #ECECEF">
+<td style="padding: 14px 16px"><input type="checkbox" aria-label="Mark done" style="width: 18px; height: 18px; accent-color: #1C1C1E"></td>
+<td style="padding: 14px 16px; font-weight: 500">Pošaljem CV i link na repo</td>
+<td style="padding: 14px 16px"><a href="Meetings.dc.html" style="color: #3A3A3F">Rivian prep</a></td>
+<td style="padding: 14px 16px; color: #3A3A3F">Fri 20 Nov</td>
+<td style="padding: 14px 16px"><span style="font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #F0F0F2; color: #3A3A3F">In 2 days</span></td>
+</tr>
+<tr style="border-top: 1px solid #ECECEF">
+<td style="padding: 14px 16px"><input type="checkbox" aria-label="Mark done" style="width: 18px; height: 18px; accent-color: #1C1C1E"></td>
+<td style="padding: 14px 16px; font-weight: 500">Pređem indeksiranje i transakcije u PostgreSQL-u</td>
+<td style="padding: 14px 16px"><a href="Meetings.dc.html" style="color: #3A3A3F">Rivian prep</a></td>
+<td style="padding: 14px 16px; color: #5C5C63">No date</td>
+<td style="padding: 14px 16px"><span style="font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #F0F0F2; color: #3A3A3F">Open</span></td>
+</tr>
+<tr style="border-top: 1px solid #ECECEF">
+<td style="padding: 14px 16px"><input type="checkbox" aria-label="Mark done" style="width: 18px; height: 18px; accent-color: #1C1C1E"></td>
+<td style="padding: 14px 16px; font-weight: 500">Podelim beleške sa timom posle demoa</td>
+<td style="padding: 14px 16px"><a href="Meetings.dc.html" style="color: #3A3A3F">Studio weekly</a></td>
+<td style="padding: 14px 16px; color: #5C5C63">No date</td>
+<td style="padding: 14px 16px"><span style="font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #F0F0F2; color: #3A3A3F">Open</span></td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<div style="padding: 14px 16px; background: #F7F7F8; border-radius: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="font-size: 13px; color: #3A3A3F">Before your next call with the same people, Muninn shows the open items here.</span>
+<button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Send "I owe" to Linear</button>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":780}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

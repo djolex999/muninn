@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Muninn, meeting detected prompts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Inter,-apple-system,system-ui,sans-serif;color:#1C1C1E;-webkit-font-smoothing:antialiased}
+a{color:#1C1C1E}a:hover{color:#000}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 420px; height: 560px; box-sizing: border-box; padding: 20px; background: #DCDCE1; display: flex; flex-direction: column; gap: 16px">
+
+<span style="font-size: 12px; font-weight: 600; color: #3A3A3F">Online call detected (mic in use + calendar)</span>
+<div role="alertdialog" aria-label="Meeting detected" style="background: rgba(255,255,255,0.96); border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.18); padding: 14px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; gap: 12px; align-items: flex-start">
+<div style="width: 36px; height: 36px; border-radius: 9px; background: #1C1C1E; display: flex; align-items: center; justify-content: center; flex-shrink: 0"><div style="width: 10px; height: 10px; border-radius: 50%; background: #D92D20"></div></div>
+<div style="display: flex; flex-direction: column; gap: 3px; flex-grow: 1">
+<div style="display: flex; justify-content: space-between"><span style="font-size: 13px; font-weight: 700">Muninn</span><span style="font-size: 12px; color: #5C5C63">now</span></div>
+<span style="font-size: 14px; font-weight: 600">Snimam? Rivian prep is starting</span>
+<span style="font-size: 13px; color: #3A3A3F">Google Meet is using your mic. Two tracks, nothing joins the call.</span>
+</div>
+</div>
+<div style="display: flex; gap: 8px">
+<a href="Recording.dc.html" style="flex-grow: 1; height: 36px; border-radius: 9px; background: #D92D20; color: #FFFFFF; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center; text-decoration: none">Record</a>
+<button style="flex-grow: 1; height: 36px; border: 1px solid #D4D4D8; border-radius: 9px; background: #FFFFFF; font-size: 13px; font-weight: 500">Not now</button>
+</div>
+</div>
+
+<span style="font-size: 12px; font-weight: 600; color: #3A3A3F; margin-top: 8px">In-person meeting (calendar event with an address)</span>
+<div role="alertdialog" aria-label="In-person meeting" style="background: rgba(255,255,255,0.96); border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.18); padding: 14px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; gap: 12px; align-items: flex-start">
+<div style="width: 36px; height: 36px; border-radius: 9px; background: #1C1C1E; display: flex; align-items: center; justify-content: center; flex-shrink: 0"><div style="width: 10px; height: 10px; border-radius: 50%; background: #D92D20"></div></div>
+<div style="display: flex; flex-direction: column; gap: 3px; flex-grow: 1">
+<div style="display: flex; justify-content: space-between"><span style="font-size: 13px; font-weight: 700">Muninn</span><span style="font-size: 12px; color: #5C5C63">16:00</span></div>
+<span style="font-size: 14px; font-weight: 600">Mentor coffee, Kafeterija</span>
+<span style="font-size: 13px; color: #3A3A3F">Record in person? Muninn asks for consent first and keeps the lid-open reminder on screen.</span>
+</div>
+</div>
+<div style="display: flex; gap: 8px">
+<a href="Consent.dc.html" style="flex-grow: 1; height: 36px; border-radius: 9px; background: #1C1C1E; color: #FFFFFF; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center; text-decoration: none">Ask and record</a>
+<button style="flex-grow: 1; height: 36px; border: 1px solid #D4D4D8; border-radius: 9px; background: #FFFFFF; font-size: 13px; font-weight: 500">Skip</button>
+</div>
+</div>
+
+<p style="margin: auto 0 0 0; font-size: 12px; line-height: 1.5; color: #3A3A3F">Muninn never starts recording on its own. Detection only asks.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":420,"height":560}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

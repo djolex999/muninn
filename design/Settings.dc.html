@@ -77,6 +77,82 @@ input,button,select{font-family:inherit}
 </label>
 </section>
 
+<section aria-labelledby="s-cap" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; display: flex; flex-direction: column">
+<h2 id="s-cap" style="margin: 0; padding: 14px 16px 6px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Capture</h2>
+<label style="padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; box-sizing: border-box">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Ask when a meeting is detected</span><span style="font-size: 12px; color: #5C5C63">Mic in use by Zoom, Meet, Teams, FaceTime, or a calendar event with an address</span></span>
+<input type="checkbox" role="switch" checked style="width: 18px; height: 18px; accent-color: #1C1C1E">
+</label>
+<div style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="font-size: 14px; font-weight: 500">Idea shortcut</span>
+<button aria-label="Change idea shortcut, currently Command Shift I" style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #F7F7F8; font-size: 13px; font-weight: 600">⌘ ⇧ I</button>
+</div>
+<div style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="font-size: 14px; font-weight: 500">Save moment shortcut</span>
+<button aria-label="Change moment shortcut, currently Command Shift S" style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #F7F7F8; font-size: 13px; font-weight: 600">⌘ ⇧ S</button>
+</div>
+<div style="padding: 10px 16px 14px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Moment length</span><span style="font-size: 12px; color: #5C5C63">Kept in memory only while watch mode is on</span></span>
+<div role="group" aria-label="Moment length" style="display: flex; background: #F0F0F2; border-radius: 8px; padding: 2px; gap: 2px">
+<button aria-pressed="false" style="height: 30px; padding: 0 12px; border: none; border-radius: 6px; background: transparent; font-size: 13px; color: #5C5C63">60 s</button>
+<button aria-pressed="true" style="height: 30px; padding: 0 12px; border: none; border-radius: 6px; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.12); font-size: 13px; font-weight: 600">90 s</button>
+<button aria-pressed="false" style="height: 30px; padding: 0 12px; border: none; border-radius: 6px; background: transparent; font-size: 13px; color: #5C5C63">3 min</button>
+</div>
+</div>
+</section>
+
+<section aria-labelledby="s-voice" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; display: flex; flex-direction: column">
+<h2 id="s-voice" style="margin: 0; padding: 14px 16px 6px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Your voice and words</h2>
+<div style="padding: 10px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Voice profile</span><span style="font-size: 12px; color: #5C5C63">Recorded 18 Nov · labels you as "Me" in person</span></span>
+<button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Re-record 30 s</button>
+</div>
+<div style="padding: 10px 16px 14px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-direction: column; gap: 10px">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Vocabulary</span><span style="font-size: 12px; color: #5C5C63">Names and terms spelled right in transcripts and summaries</span></span>
+<div style="display: flex; flex-wrap: wrap; gap: 6px">
+<span style="font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #F0F0F2">Supabase</span>
+<span style="font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #F0F0F2">Pripremi</span>
+<span style="font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #F0F0F2">Tauri</span>
+<span style="font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #F0F0F2">GrowthQ Lab</span>
+<span style="font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #F0F0F2">serbeval</span>
+<span style="font-size: 13px; padding: 4px 10px; border-radius: 999px; background: #F0F0F2">Rivian</span>
+</div>
+<div style="display: flex; gap: 8px">
+<label for="vocab" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Add a term</label>
+<input id="vocab" type="text" placeholder="Add a name or term" style="flex-grow: 1; height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid #D4D4D8; border-radius: 8px; font-size: 13px">
+<button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Add</button>
+</div>
+</div>
+</section>
+
+<section aria-labelledby="s-int" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; display: flex; flex-direction: column">
+<h2 id="s-int" style="margin: 0; padding: 14px 16px 6px 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase; color: #5C5C63">Integrations</h2>
+<label style="padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; box-sizing: border-box">
+<span style="display: flex; align-items: center; gap: 12px">
+<span style="width: 36px; height: 36px; border-radius: 9px; background: #1C1C1E; color: #FFFFFF; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex-shrink: 0">V</span>
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="display: flex; align-items: center; gap: 8px"><span style="font-size: 14px; font-weight: 600">Vir</span><span style="font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 5px; background: #ECFDF3; color: #067647">Detected</span></span><span style="font-size: 12px; color: #5C5C63">Optional. Sends each note to your Vir knowledge base.</span></span>
+</span>
+<input type="checkbox" role="switch" checked style="width: 18px; height: 18px; accent-color: #1C1C1E">
+</label>
+<div style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 12px; font-weight: 500; color: #5C5C63">What Vir adds</span>
+<ul style="margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; color: #3A3A3F">
+<li>Ask about meetings from Claude Code (MCP)</li>
+<li>Ideas join your idea threads</li>
+<li>Weekly digest includes coding sessions</li>
+</ul>
+</div>
+<label style="padding: 10px 16px; border-top: 1px solid #F0F0F2; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; box-sizing: border-box">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 500">Send</span><span style="font-size: 12px; color: #5C5C63">Meetings, ideas and moments</span></span>
+<select style="height: 32px; padding: 0 10px; border: 1px solid #D4D4D8; border-radius: 8px; font-size: 13px; background: #FFFFFF"><option>Everything</option><option>Meetings only</option><option>Ideas only</option><option>Ask each time</option></select>
+</label>
+<div style="padding: 10px 16px 14px 16px; border-top: 1px solid #F0F0F2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; font-weight: 500">Last sync 22:41 · Rivian prep</span><span style="font-size: 12px; color: #5C5C63">vir CLI found on PATH · 1 retry queued</span></span>
+<button style="height: 32px; padding: 0 12px; border: 1px solid #D4D4D8; border-radius: 8px; background: #FFFFFF; font-size: 13px; font-weight: 500">Retry now</button>
+</div>
+<p style="margin: 0; padding: 0 16px 14px 16px; font-size: 12px; color: #5C5C63">Notes are always saved in Muninn first. If Vir is off or fails, nothing is lost.</p>
+</section>
+
 <section aria-labelledby="s-model" style="background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px; padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
 <div style="display: flex; flex-direction: column; gap: 2px">
 <h2 id="s-model" style="margin: 0; font-size: 14px; font-weight: 500">Transcription model</h2>
