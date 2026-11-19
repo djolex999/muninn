@@ -7,11 +7,11 @@ Read first: CLAUDE.md, handoff.md, tasks/lessons.md, tasks/todo.md, BRIEF.md (th
 ## You may
 - Edit and create files in this repo (src, src-tauri, scripts, tasks/jobs/LOG.md).
 - Run: `./scripts/check.sh`, `cargo test --manifest-path src-tauri/Cargo.toml`, `pnpm tsc --noEmit`, git status/diff/log, ls, afinfo. No python, no other interpreters.
-- Add ONLY the crates your job file lists, with exactly the `cargo add --manifest-path src-tauri/Cargo.toml <crate>` form shown there.
+- Dependencies named in your job header are ALREADY installed by the runner with fixed flags. Do NOT run `cargo add` or `pnpm add`, and do not edit Cargo.toml, package.json or lockfiles; read the crate sources instead. (Job text that says to run `cargo add` is superseded by this rule.)
 
 ## You must not
 - Commit, push, delete files you did not create, install anything else (no brew, npm, pnpm add, other crates), edit `.env*`, touch `meet.py` or `design/`, or put any key or secret anywhere.
-- Rely on memory for crate APIs. Read the crate source in `~/.cargo/registry/src/*/<crate>-<version>/` (run `cargo fetch` via an allowed cargo add first) before using an API. Lesson: this repo had three API surprises already (rubato 5, tauri-specta rc, cpal 0.18).
+- Rely on memory for crate APIs. Read the crate source in `~/.cargo/registry/src/*/<crate>-<version>/` (run `cargo fetch` first) before using an API. Lesson: this repo had three API surprises already (rubato 5, tauri-specta rc, cpal 0.18).
 
 ## Always
 - TypeScript strict, no `any`. Named exports. Errors through `AppError` (src-tauri/src/error.rs), no blanket try/catch, no `println!` as error handling. Bindings come from `cargo test export_bindings` (never hand-edit src/bindings.ts). f32 is `number | null` in TS.
@@ -33,4 +33,4 @@ Outcome first. Then each check with its actual result. Then every file you chang
 7. Spending: the whole chain has a hard total of $97; per-job caps are in each job header. Stay inside the job's scope.
 
 ## Job header (top of each job file, read by tasks/jobs/run.sh)
-`Budget: <usd>` once, `Allow: <tool pattern>` per extra allowed command (for example a `cargo add` form), `Needs: <binary>` per required binary.
+`Budget: <usd>` once, `Allow: <cargo add or pnpm add pattern>` per dependency to install (only the NAME is used: the runner installs it with fixed flags), `Needs: <binary>` per required binary.

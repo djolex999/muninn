@@ -31,11 +31,14 @@ done < <(grep '^Needs:' "$spec" | sed 's/^Needs:[[:space:]]*//')
 rust_ok='reqwest|sha2|futures-util|whisper-rs|chrono|chrono-tz|keyring|rusqlite|tauri-plugin-(global-shortcut|notification|autostart|dialog|opener)'
 js_ok='@tanstack/react-query|react-markdown|remark-gfm|@tauri-apps/plugin-(global-shortcut|notification|autostart|dialog|opener)'
 allow_re="^Bash\((cargo add --manifest-path src-tauri/Cargo\.toml ($rust_ok)|pnpm add ($js_ok)):\*\)$"
-allow=()
+deps=()
 while IFS= read -r a; do
   [ -z "$a" ] && continue
   [[ "$a" =~ $allow_re ]] || { echo "refusing: unapproved Allow line in $spec: $a" >&2; exit 4; }
-  allow+=("$a")
+  # The Allow line only NAMES a dependency. The runner installs it (below); the job gets no install permission.
+  name="${BASH_REMATCH[2]:-${BASH_REMATCH[4]:-}}"
+  [ -n "$name" ] || { echo "could not read a dependency name from: $a" >&2; exit 4; }
+  deps+=("$name")
 done < <(grep '^Allow:' "$spec" | sed 's/^Allow:[[:space:]]*//')
 
 mkdir -p .klin/tmp .klin/reports
@@ -44,9 +47,28 @@ spent="$( [ -f "$ledger" ] && awk -F, '{s+=$3} END{printf "%.2f", s+0}' "$ledger
 awk -v s="$spent" -v b="$budget" -v c="$cap" 'BEGIN{exit !(s+b>c)}' && { echo "refusing: spent $spent + budget $budget would pass the total cap $cap" >&2; exit 2; }
 echo ">> $job: budget $budget USD, spent so far $spent of $cap"
 
+# ---- the runner installs approved dependencies itself, with fixed flags (the model never runs cargo add / pnpm add) ----
+install_dep() {
+  local name="$1"
+  case "$name" in
+    @*) grep -q "\"$name\"" package.json && return 0; pnpm add "$name" ;;
+    *)  grep -Eq "^$name[[:space:]]*=" src-tauri/Cargo.toml && return 0
+        case "$name" in
+          reqwest)    cargo add --manifest-path src-tauri/Cargo.toml reqwest --no-default-features --features stream,rustls ;;
+          whisper-rs) cargo add --manifest-path src-tauri/Cargo.toml whisper-rs --features metal ;;
+          rusqlite)   cargo add --manifest-path src-tauri/Cargo.toml rusqlite --features bundled ;;
+          *)          cargo add --manifest-path src-tauri/Cargo.toml "$name" ;;
+        esac ;;
+  esac
+}
+for d in ${deps[@]+"${deps[@]}"}; do echo ">> installing $d"; install_dep "$d"; done
+manifest_hash() { shasum src-tauri/Cargo.toml package.json 2>/dev/null | shasum | cut -d' ' -f1; }
+before_manifest="$(manifest_hash)"
+
 # Files no job may change: the checks the chain trusts, these scripts, the rules and specs, build scripts, local config.
 deny=("Bash(git commit:*)" "Bash(git push:*)" "Bash(rm:*)" "Bash(brew:*)" "Bash(npm:*)" "Bash(curl:*)")
-for f in "scripts/**" "tasks/jobs/run.sh" "tasks/jobs/chain.sh" "tasks/jobs/_rules.md" "tasks/jobs/plan.md" "src-tauri/build.rs" ".claude/**" ".cargo/**"; do
+for f in "scripts/**" "tasks/jobs/run.sh" "tasks/jobs/chain.sh" "tasks/jobs/_rules.md" "tasks/jobs/plan.md" "src-tauri/build.rs" ".claude/**" ".cargo/**" \
+         ".git/**" "node_modules/**" "src-tauri/target/**" "src-tauri/Cargo.toml" "package.json" "pnpm-lock.yaml"; do
   deny+=("Edit($f)" "Write($f)")
 done
 if [ "$job" = "plan" ]; then
@@ -60,13 +82,22 @@ else
   deny+=("Edit(tasks/jobs/m*.md)" "Write(tasks/jobs/m*.md)" "Edit(tasks/jobs/ORDER.txt)" "Write(tasks/jobs/ORDER.txt)")
 fi
 
+# macOS sandbox for the whole job process tree: it cannot read other secrets (ssh, aws, gpg, gh, netrc, keychains, the key file).
+sb=()
+if [ "${JOBS_NO_SANDBOX:-0}" != "1" ]; then
+  profile="(version 1)(allow default)(deny file-read* (subpath \"$HOME/.ssh\") (subpath \"$HOME/.aws\") (subpath \"$HOME/.gnupg\") (subpath \"$HOME/.config/gh\") (literal \"$HOME/.netrc\") (literal \"$HOME/.anthropic-api-key\") (subpath \"$HOME/Library/Keychains\"))"
+  sandbox-exec -p "$profile" /usr/bin/true 2>/dev/null || { echo "sandbox-exec cannot apply the profile here; fix it or set JOBS_NO_SANDBOX=1 to run without" >&2; exit 8; }
+  sb=(sandbox-exec -p "$profile")
+fi
 out=".klin/tmp/job-$job.json"
-ANTHROPIC_API_KEY="$(cat "$HOME/.anthropic-api-key")" claude -p \
+ANTHROPIC_API_KEY="$(cat "$HOME/.anthropic-api-key")" ${sb[@]+"${sb[@]}"} claude -p \
   "Follow tasks/jobs/_rules.md and $spec. Do the whole job, then give the final report." \
   --model sonnet --max-budget-usd "$budget" --permission-mode acceptEdits --output-format json \
-  --allowedTools "${tools[@]}" ${allow[@]+"${allow[@]}"} \
+  --allowedTools "${tools[@]}" \
   --disallowedTools "${deny[@]}" \
   > "$out" || true
+
+if [ "$(manifest_hash)" != "$before_manifest" ]; then echo "STOP: $job changed src-tauri/Cargo.toml or package.json (only the runner may)" >&2; git diff --stat -- src-tauri/Cargo.toml package.json >&2; exit 6; fi
 
 python3 - "$out" "$job" "$ledger" ".klin/reports/$job.txt" <<'PY'
 import json, sys, datetime
