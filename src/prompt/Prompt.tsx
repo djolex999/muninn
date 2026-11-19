@@ -23,12 +23,13 @@ export function Prompt() {
   if (prompt === null) return <div className="prompt" />;
 
   const inPerson = prompt.kind === "InPerson";
+  const vir = prompt.kind === "VirAsk";
   const answer = (choice: "Record" | "NotNow") => {
     commands.answerPrompt(prompt.id, choice).catch((e: unknown) => setError(describeError(e)));
   };
 
   return (
-    <div className="prompt" role="alertdialog" aria-label={inPerson ? "In-person meeting" : "Meeting detected"}>
+    <div className="prompt" role="alertdialog" aria-label={vir ? "Send to Vir" : inPerson ? "In-person meeting" : "Meeting detected"}>
       <div className="prompt__head">
         <div className="prompt__tile" aria-hidden="true">
           <div className="prompt__dot" />
@@ -45,13 +46,13 @@ export function Prompt() {
       </div>
       <div className="prompt__buttons">
         <button
-          className={inPerson ? "prompt__btn prompt__btn--dark" : "prompt__btn prompt__btn--record"}
+          className={inPerson || vir ? "prompt__btn prompt__btn--dark" : "prompt__btn prompt__btn--record"}
           onClick={() => answer("Record")}
         >
-          {inPerson ? "Ask and record" : "Record"}
+          {vir ? "Send" : inPerson ? "Ask and record" : "Record"}
         </button>
         <button className="prompt__btn" onClick={() => answer("NotNow")}>
-          {inPerson ? "Skip" : "Not now"}
+          {vir || inPerson ? "Skip" : "Not now"}
         </button>
       </div>
     </div>

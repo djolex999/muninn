@@ -9,6 +9,7 @@ use crate::notepad::Notepad;
 use crate::pipeline::Pipeline;
 use crate::prompt::PromptSlot;
 use crate::settings::Settings;
+use crate::vir_hook::VirState;
 use crate::watch::WatchState;
 
 /// App-wide state. Recording lives here, in Rust; the webview is only a view of it.
@@ -34,6 +35,8 @@ pub struct AppState {
     pub consent_check: Mutex<()>,
     /// Watch mode (M9): always off at launch.
     pub watch: WatchState,
+    /// Vir hand-over (M12): detection cache and busy count.
+    pub vir: VirState,
 }
 
 impl AppState {
@@ -51,6 +54,7 @@ impl AppState {
             in_person: Mutex::new(InPersonRun::default()),
             consent_check: Mutex::new(()),
             watch: WatchState::default(),
+            vir: VirState::default(),
         }
     }
 

@@ -489,6 +489,27 @@ fn notification_body(title: &str, stage: &Stage) -> Option<String> {
     }
 }
 
+/// The note kind the Vir hand-over filters on. `None`: this job writes no new note.
+fn vir_kind(kind: &JobKind) -> Option<&'static str> {
+    match kind {
+        JobKind::Meeting | JobKind::InPerson { .. } => Some("meeting"),
+        JobKind::Idea => Some("idea"),
+        JobKind::Moment(_) => Some("moment"),
+        JobKind::Comment { .. } => None,
+    }
+}
+
+/// The title the note ended up with: its file name without the `YYYY-MM-DD HHMM ` prefix (an
+/// idea's title comes from the model, so the job's own title can differ).
+fn vir_title(path: &Path, fallback: &str) -> String {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    stem.get(16..)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
 fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let mut emit = |stage: Stage| publish(app, shared, job, stage);
     emit(Stage::AudioSaved);
@@ -554,6 +575,11 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
                 note_path: path.to_string_lossy().into_owned(),
             });
             crate::index::reindex_in_background(app);
+            // Optional and off this thread: a missing or broken `vir` can never touch the note.
+            // A voice comment only extends a moment note that was already handed over.
+            if let Some(kind) = vir_kind(&job.kind) {
+                crate::vir_hook::after_note(app, &path, kind, &vir_title(&path, &job.title));
+            }
             // Asked for on the in-person screen: the draft opens once; a failure only notifies.
             if matches!(job.kind, JobKind::InPerson { mail_after: true, .. }) {
                 if let Err(e) = crate::mail::draft_summary_mail(app, &path) {
@@ -572,6 +598,22 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vir_hand_over_kind_and_title() {
+        let mut job_kinds = [
+            (JobKind::Meeting, Some("meeting")),
+            (JobKind::InPerson { consent_at: "00:07".to_owned(), mail_after: false }, Some("meeting")),
+            (JobKind::Idea, Some("idea")),
+            (JobKind::Comment { note_path: PathBuf::from("/n/m.md") }, None),
+        ];
+        for (kind, expected) in &mut job_kinds {
+            assert_eq!(vir_kind(kind), *expected);
+        }
+        let path = Path::new("/n/Ideas/2026-11-19 1030 Naplata po satu.md");
+        assert_eq!(vir_title(path, "Ideja"), "Naplata po satu", "the note's own title, not the job's");
+        assert_eq!(vir_title(Path::new("/n/short.md"), "Fallback"), "Fallback");
+    }
 
     /// A plain text scan, not a parse: in the production part of each source file (before its
     /// test module), every `transcribe_track(` call's sixth argument must mention `vocabulary`,

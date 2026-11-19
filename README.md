@@ -74,6 +74,7 @@ The Keychain may also ask once per build to allow access to the Claude key: choo
 - Each meeting becomes `YYYY-MM-DD HHMM Title.md` in your notes folder: front matter, summary, action items, and the transcript in a collapsed callout. Recent notes are in the popover and the Meetings window.
 - Raw audio is kept in `~/Meetings/raw` as `YYYY-MM-DD_HHMM_me.wav` and `_them.wav`. The "delete audio after note" setting is off by default.
 - "Record in person" records the room with the mic only, after you ask for consent out loud and Muninn hears a yes in the first 20 seconds (no yes: the recording is discarded). The consent clip is kept as `_consent.wav`. All lines carry one label, `Govornik`, which you can rename in the note. In-person mode needs the Mac awake with the lid open: the built-in mic turns off when it closes.
+- Vir (optional): after a note is written, Muninn can hand the file to the `vir` command line tool in the background (Settings > Integrations). It never delays or fails a note: a failed hand-over waits in a retry queue (`Retry now`, and once at launch). The command is a template, default `vir ingest --source muninn {file}`, run without a shell, so `{file}` can hold spaces. A Finder-launched app has a minimal PATH and `vir` (an npm tool that needs `node`) is not on it, so Muninn asks your login shell (`zsh -lic`) once for where `vir` is and for its PATH, and passes that PATH to the command. The default arguments are a guess: check them against your Vir.
 
 ## Troubleshooting
 

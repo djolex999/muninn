@@ -109,6 +109,11 @@ export const commands = {
 	 *  week when `None`.
 	 */
 	weeklyDigest: (weekStart: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Digest_Serialize>("weekly_digest", { weekStart }, options),
+	virStatus: (options?: InvokeOptions) => __TAURI_INVOKE<VirStatus_Serialize>("vir_status", undefined, options),
+	/**  Re-runs the detection (a login shell, up to 10 s) and returns the new status. */
+	virDetect: (options?: InvokeOptions) => __TAURI_INVOKE<VirStatus_Serialize>("vir_detect", undefined, options),
+	/**  Runs every queued item once, in the background. Does nothing while a hand-over is running. */
+	virRetryNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("vir_retry_now", undefined, options),
 	openWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_window", { label }, options),
 	/**
 	 *  Opens (or focuses) the notepad window. With a `path` it shows that note; without one it shows
@@ -156,6 +161,7 @@ export const events = {
 	pipelineUpdate: makeEvent<PipelineUpdate, PipelineUpdate>("pipeline-update"),
 	promptChanged: makeEvent<PromptChanged_Serialize, PromptChanged_Deserialize>("prompt-changed"),
 	recordingChanged: makeEvent<RecordingChanged_Serialize, RecordingChanged_Deserialize>("recording-changed"),
+	virChanged: makeEvent<VirChanged, VirChanged>("vir-changed"),
 };
 
 /* Types */
@@ -566,7 +572,9 @@ export type PromptInfo = {
 	body: string,
 };
 
-export type PromptKind = "Online" | "InPerson";
+export type PromptKind = "Online" | "InPerson" | 
+/**  "Send <note> to Vir?" (M12): Send or Skip, carried in `PromptSpec::vir_note`. */
+"VirAsk";
 
 /**
  *  Emitted whenever a recording starts or ends, so a popover that did not cause it (the
@@ -691,6 +699,14 @@ export type Settings_Deserialize = {
 	moment_shortcut?: string,
 	/**  How many seconds of system audio watch mode keeps: 60, 90 or 180. */
 	moment_seconds?: number,
+	/**
+	 *  Hand each note to the `vir` command line tool (M12). `None`: not decided yet, so a later
+	 *  install is picked up; a user choice is always `Some` and never overridden.
+	 */
+	vir_enabled?: boolean | null,
+	vir_send?: VirSend,
+	/**  Program and arguments; `{file}` is replaced by the note path. Never run through a shell. */
+	vir_command?: string,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -723,6 +739,14 @@ export type Settings_Serialize = {
 	moment_shortcut: string,
 	/**  How many seconds of system audio watch mode keeps: 60, 90 or 180. */
 	moment_seconds: number,
+	/**
+	 *  Hand each note to the `vir` command line tool (M12). `None`: not decided yet, so a later
+	 *  install is picked up; a user choice is always `Some` and never overridden.
+	 */
+	vir_enabled: boolean | null,
+	vir_send: VirSend,
+	/**  Program and arguments; `{file}` is replaced by the note path. Never run through a shell. */
+	vir_command: string,
 };
 
 export type Speaker = "Me" | "Others" | 
@@ -761,6 +785,48 @@ export type TranscriptLine = {
 	ts: string,
 	speaker: string,
 	text: string,
+};
+
+/**  The Settings page refetches `vir_status` when this fires. */
+export type VirChanged = {
+	busy: boolean,
+};
+
+/**  Which notes go to Vir (M12). */
+export type VirSend = "Everything" | "MeetingsOnly" | "IdeasOnly" | "Ask";
+
+export type VirStatus = VirStatus_Serialize | VirStatus_Deserialize;
+
+export type VirStatus_Deserialize = {
+	/**  `vir` was found through the login shell. */
+	detected: boolean,
+	vir_path?: string | null,
+	/**  The user's switch (`vir_enabled == Some(true)`). */
+	enabled: boolean,
+	/**  The saved command's program resolves, so a hand-over could start. */
+	command_resolves: boolean,
+	/**  Unix seconds. `u32` (good until 2106) because specta refuses to export `i64`. */
+	last_sync_ts?: number | null,
+	last_sync_title?: string | null,
+	queued: number,
+	last_error?: string | null,
+	busy: boolean,
+};
+
+export type VirStatus_Serialize = {
+	/**  `vir` was found through the login shell. */
+	detected: boolean,
+	vir_path: string | null,
+	/**  The user's switch (`vir_enabled == Some(true)`). */
+	enabled: boolean,
+	/**  The saved command's program resolves, so a hand-over could start. */
+	command_resolves: boolean,
+	/**  Unix seconds. `u32` (good until 2106) because specta refuses to export `i64`. */
+	last_sync_ts: number | null,
+	last_sync_title: string | null,
+	queued: number,
+	last_error: string | null,
+	busy: boolean,
 };
 
 /**  How many vocabulary terms there are and how many of them reach the transcriber. */

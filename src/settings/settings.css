@@ -298,3 +298,61 @@ body:has(.settings) {
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+
+/* Integrations: Vir */
+.st-vir__head {
+  padding: 10px 16px;
+  min-height: 60px;
+}
+
+.st-vir__id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.st-vir__tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #1c1c1e;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.st-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #f0f0f2;
+  color: var(--ink-2);
+}
+
+.st-badge--ok {
+  background: #ecfdf3;
+  color: #067647;
+}
+
+.st-note {
+  margin: 0;
+  padding: 0 16px 14px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.st-advanced {
+  border-top: 1px solid #f0f0f2;
+  padding: 10px 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.st-advanced > summary {
+  cursor: pointer;
+}

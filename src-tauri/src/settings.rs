@@ -19,6 +19,15 @@ pub const DEFAULT_MOMENT_SECONDS: u32 = 90;
 /// The lengths watch mode accepts (a 180 s buffer is 5.8 MB of i16 samples).
 pub const MOMENT_SECONDS_CHOICES: [u32; 3] = [60, 90, 180];
 
+/// Which notes go to Vir (M12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum VirSend {
+    Everything,
+    MeetingsOnly,
+    IdeasOnly,
+    Ask,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum Summarizer {
     Claude,
@@ -65,6 +74,12 @@ pub struct Settings {
     pub moment_shortcut: String,
     /// How many seconds of system audio watch mode keeps: 60, 90 or 180.
     pub moment_seconds: u32,
+    /// Hand each note to the `vir` command line tool (M12). `None`: not decided yet, so a later
+    /// install is picked up; a user choice is always `Some` and never overridden.
+    pub vir_enabled: Option<bool>,
+    pub vir_send: VirSend,
+    /// Program and arguments; `{file}` is replaced by the note path. Never run through a shell.
+    pub vir_command: String,
 }
 
 impl Default for Settings {
@@ -85,6 +100,9 @@ impl Default for Settings {
             idea_shortcut: DEFAULT_IDEA_SHORTCUT.to_owned(),
             moment_shortcut: DEFAULT_MOMENT_SHORTCUT.to_owned(),
             moment_seconds: DEFAULT_MOMENT_SECONDS,
+            vir_enabled: None,
+            vir_send: VirSend::Everything,
+            vir_command: crate::vir_hook::DEFAULT_COMMAND.to_owned(),
         }
     }
 }
@@ -129,6 +147,9 @@ impl Settings {
             return Err(settings_err("the moment length must be 60, 90 or 180 seconds"));
         }
         self.check_shortcuts_differ()?;
+        self.vir_command = self.vir_command.trim().to_owned();
+        crate::vir_hook::check_template(&self.vir_command)
+            .map_err(|message| AppError::Settings { message })?;
         self.mic_device = self
             .mic_device
             .map(|d| d.trim().to_owned())
@@ -310,6 +331,35 @@ mod tests {
         assert_eq!(s.mic_device, None);
         assert_eq!(s.shortcut, "CmdOrCtrl+Shift+M");
         assert!(s.vocabulary.is_empty());
+    }
+
+    #[test]
+    fn vir_defaults_and_older_json_without_the_vir_keys() {
+        let s = Settings::default();
+        assert_eq!(s.vir_enabled, None, "not decided yet: a later install is picked up");
+        assert_eq!(s.vir_send, VirSend::Everything);
+        assert_eq!(s.vir_command, "vir ingest --source muninn {file}");
+        let old: Settings = serde_json::from_str(r#"{"notes_folder":"/tmp/n","language":"En"}"#).unwrap();
+        assert_eq!(old.vir_enabled, None);
+        assert_eq!(old.vir_send, VirSend::Everything);
+        assert_eq!(old.vir_command, s.vir_command);
+        assert_eq!(old.notes_folder, "/tmp/n");
+        // `None` survives a save and a load: only a user choice ever becomes `Some`.
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(back.vir_enabled, None);
+        let chosen = Settings { vir_enabled: Some(false), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.vir_enabled, Some(false));
+    }
+
+    #[test]
+    fn normalize_checks_the_vir_command() {
+        let with = |cmd: &str| Settings { vir_command: cmd.to_owned(), ..Settings::default() }.normalize();
+        for bad in ["", "   ", "vir ingest", "\"\" {file}", "vir \"{file}"] {
+            assert!(matches!(with(bad), Err(AppError::Settings { .. })), "{bad:?} must be rejected");
+        }
+        assert_eq!(with("  vir add {file}  ").unwrap().vir_command, "vir add {file}", "trimmed");
+        assert!(with("/opt/bin/vir ingest --source muninn {file}").is_ok());
     }
 
     #[test]

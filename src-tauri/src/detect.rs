@@ -185,6 +185,8 @@ pub fn classify_event(event: &CalEvent) -> EventClass {
 pub enum PromptKind {
     Online,
     InPerson,
+    /// "Send <note> to Vir?" (M12): Send or Skip, carried in `PromptSpec::vir_note`.
+    VirAsk,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +198,8 @@ pub struct PromptSpec {
     pub event_title: Option<String>,
     /// What raised it, for the log: `mic:Zoom` or `calendar`.
     pub source: String,
+    /// The note a `VirAsk` prompt is about; `None` for the other kinds.
+    pub vir_note: Option<crate::vir_hook::NoteRef>,
 }
 
 /// What was already asked. `step` is pure: the clock and the world are arguments.
@@ -307,6 +311,7 @@ fn online_prompt(kind: AppKind, events: &[CalEvent], now_ts: i64) -> PromptSpec 
             ),
             event_title: Some(e.title.trim().to_owned()),
             source,
+            vir_note: None,
         },
         None => PromptSpec {
             kind: PromptKind::Online,
@@ -314,6 +319,7 @@ fn online_prompt(kind: AppKind, events: &[CalEvent], now_ts: i64) -> PromptSpec 
             body: format!("{} is using your mic.", kind.mention()),
             event_title: None,
             source,
+            vir_note: None,
         },
     }
 }
@@ -335,6 +341,7 @@ fn in_person_prompt(event: &CalEvent) -> PromptSpec {
         body: "Record in person? Muninn asks for consent first.".to_owned(),
         event_title: (!title.is_empty()).then(|| title.to_owned()),
         source: "calendar".to_owned(),
+        vir_note: None,
     }
 }
 

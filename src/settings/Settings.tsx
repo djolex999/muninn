@@ -1,9 +1,18 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { commands, type CalAuth, type Language, type Settings_Serialize, type Summarizer } from "../bindings";
+import {
+  commands,
+  events,
+  type CalAuth,
+  type Language,
+  type Settings_Serialize,
+  type Summarizer,
+  type VirSend,
+} from "../bindings";
+import { useEvent } from "../notepad/hooks";
 import { describeError } from "../popover/useRecorder";
 import { useNotes } from "../shared/useNotes";
-import { useSettings } from "../shared/useSettings";
+import { SETTINGS_KEY, useSettings } from "../shared/useSettings";
 import { captureShortcut, shortcutGlyphs } from "./shortcut";
 import "./settings.css";
 
@@ -108,7 +117,7 @@ function DebouncedText(props: {
   );
 }
 
-function Switch(props: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Switch(props: { label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
   return (
     <input
       className="st-switch"
@@ -116,6 +125,7 @@ function Switch(props: { label: string; checked: boolean; onChange: (v: boolean)
       role="switch"
       aria-label={props.label}
       checked={props.checked}
+      disabled={props.disabled === true}
       onChange={(e) => props.onChange(e.target.checked)}
     />
   );
@@ -440,6 +450,158 @@ const ENGINES: readonly { value: Summarizer; title: string; text: string }[] = [
   { value: "Ollama", title: "Local (Ollama)", text: "Nothing leaves this Mac. Use for client and NDA calls." },
 ];
 
+// ---------- Vir (optional) ----------
+
+const VIR_STATUS_KEY = ["vir-status"] as const;
+const VIR_SEND_OPTIONS: readonly { value: VirSend; text: string }[] = [
+  { value: "Everything", text: "Everything" },
+  { value: "MeetingsOnly", text: "Meetings only" },
+  { value: "IdeasOnly", text: "Ideas only" },
+  { value: "Ask", text: "Ask each time" },
+];
+
+function clockTime(unixSeconds: number): string {
+  return new Date(unixSeconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** Vir is optional and never in the way of a note: this only shows what Rust reports. */
+function VirIntegration(props: { settings: Settings_Serialize; errors: Errors; commit: Commit }) {
+  const { settings: s, errors, commit } = props;
+  const client = useQueryClient();
+  const status = useQuery({ queryKey: VIR_STATUS_KEY, queryFn: () => commands.virStatus(), staleTime: 0 });
+  const [checking, setChecking] = useState(false);
+  const [detectError, setDetectError] = useState<string | undefined>(undefined);
+
+  // Rust re-detects, sends and retries on its own: refetch the status, and the settings too
+  // (a first detection switches Vir on).
+  useEvent(events.virChanged, () => {
+    void client.invalidateQueries({ queryKey: VIR_STATUS_KEY });
+    void client.invalidateQueries({ queryKey: SETTINGS_KEY });
+  });
+
+  const recheck = useCallback(async () => {
+    setChecking(true);
+    setDetectError(undefined);
+    try {
+      client.setQueryData(VIR_STATUS_KEY, await commands.virDetect());
+    } catch (e) {
+      setDetectError(describeError(e));
+    } finally {
+      setChecking(false);
+    }
+  }, [client]);
+
+  // Opening Settings looks again, so a Vir installed since launch shows up.
+  useEffect(() => {
+    void recheck();
+  }, [recheck]);
+
+  const v = status.data;
+  const usable = v !== undefined && (v.detected || v.command_resolves);
+  const queued = v?.queued ?? 0;
+  const lastSync =
+    v?.last_sync_ts == null ? "Never synced" : `Last sync ${clockTime(v.last_sync_ts)} · ${v.last_sync_title ?? ""}`;
+  const found =
+    v === undefined
+      ? "Checking…"
+      : v.detected
+        ? `vir CLI found at ${v.vir_path ?? ""}${queued > 0 ? ` · ${queued} retry queued` : ""}`
+        : `vir CLI not found${queued > 0 ? ` · ${queued} retry queued` : ""}`;
+
+  return (
+    <>
+      <div className="st-row st-vir__head">
+        <div className="st-vir__id">
+          <span className="st-vir__tile" aria-hidden="true">
+            V
+          </span>
+          <div className="st-row__text">
+            <span className="st-row__label">
+              Vir{" "}
+              {v !== undefined && (
+                <span className={v.detected ? "st-badge st-badge--ok" : "st-badge"}>
+                  {v.detected ? "Detected" : "Not found"}
+                </span>
+              )}
+            </span>
+            <span className="st-row__hint">Optional. Sends each note to your Vir knowledge base.</span>
+            {!usable && v !== undefined && (
+              <span className="st-row__hint">Switch it on after Vir is installed, or fix the command under Advanced.</span>
+            )}
+            {errors["vir_enabled"] !== undefined && <span className="st-row__error">{errors["vir_enabled"]}</span>}
+          </div>
+        </div>
+        <Switch
+          label="Send notes to Vir"
+          checked={s.vir_enabled === true}
+          disabled={v !== undefined && !usable && s.vir_enabled !== true}
+          onChange={(vir_enabled) => void commit("vir_enabled", { vir_enabled })}
+        />
+      </div>
+      <Row label="Send" hint="Meetings, ideas and moments" error={errors["vir_send"]}>
+        <select
+          className="st-select"
+          aria-label="Which notes go to Vir"
+          value={s.vir_send}
+          onChange={(e) => void commit("vir_send", { vir_send: e.target.value as VirSend })}
+        >
+          {VIR_SEND_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.text}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <div className="st-row">
+        <div className="st-row__text">
+          <span className="st-row__label">{lastSync}</span>
+          <span className="st-row__hint">{found}</span>
+          {v?.last_error != null && <span className="st-row__error">{v.last_error}</span>}
+          {(detectError ?? (status.isError ? describeError(status.error) : undefined)) !== undefined && (
+            <span className="st-row__error">{detectError ?? describeError(status.error)}</span>
+          )}
+        </div>
+        <div className="st-inline">
+          {v?.detected === false && (
+            <button className="st-btn" disabled={checking} onClick={() => void recheck()}>
+              {checking ? "Checking…" : "Re-check"}
+            </button>
+          )}
+          <button
+            className="st-btn"
+            disabled={v === undefined || v.busy || queued === 0}
+            onClick={() => void commands.virRetryNow()}
+          >
+            {v?.busy === true ? "Sending…" : "Retry now"}
+          </button>
+        </div>
+      </div>
+      <p className="st-note">Notes are always saved in Muninn first. If Vir is off or fails, nothing is lost.</p>
+      <details className="st-advanced">
+        <summary>Advanced</summary>
+        <Row
+          label="Command"
+          hint={
+            <>
+              <span className="st-mono">{"{file}"}</span> is replaced by the note&apos;s full path. The command is not run
+              in a shell, so paths with spaces are safe. The default is a guess: check it against your Vir.
+            </>
+          }
+          error={errors["vir_command"]}
+        >
+          <DebouncedText
+            value={s.vir_command}
+            label="Vir command"
+            mono
+            width={320}
+            onCommit={(vir_command) => commit("vir_command", { vir_command })}
+          />
+        </Row>
+      </details>
+    </>
+  );
+}
+
 export function Settings() {
   const { settings, error: loadError, save } = useSettings();
   const notes = useNotes("");
@@ -629,6 +791,10 @@ export function Settings() {
           error={errors["vocabulary"]}
           onChange={(vocabulary) => commit("vocabulary", { vocabulary })}
         />
+      </Section>
+
+      <Section title="Integrations">
+        <VirIntegration settings={s} errors={errors} commit={commit} />
       </Section>
     </div>
   );

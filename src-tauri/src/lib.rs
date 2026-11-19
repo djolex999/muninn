@@ -24,6 +24,8 @@ mod state;
 mod summarize;
 mod transcribe;
 mod tray;
+mod vir_hook;
+mod vir_store;
 mod watch;
 mod windows;
 
@@ -80,6 +82,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             queries::tick_commitment,
             queries::search,
             queries::weekly_digest,
+            vir_hook::vir_status,
+            vir_hook::vir_detect,
+            vir_hook::vir_retry_now,
             windows::open_window,
             windows::open_notepad,
             windows::take_pending_notepad,
@@ -105,6 +110,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             pipeline::PipelineUpdate,
             prompt::InPersonRequested,
             prompt::PromptChanged,
+            vir_hook::VirChanged,
             windows::NotepadRequested
         ])
 }
@@ -153,6 +159,7 @@ pub fn run() {
                 eprintln!("{e}");
             }
             detect::start(app.handle());
+            vir_hook::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())

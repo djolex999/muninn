@@ -17,6 +17,7 @@ use crate::detect::{PromptKind, PromptSpec, PROMPT_TITLE};
 use crate::error::AppError;
 use crate::notify::notify;
 use crate::state::AppState;
+use crate::vir_hook::{self, NoteRef};
 use crate::{tray, windows};
 
 /// A prompt nobody answers counts as "Not now" after this long.
@@ -28,6 +29,7 @@ const NOTIFICATION_ID_SPAN: i32 = 1_000_000;
 
 const ONLINE_ACTIONS: &str = "meeting-online";
 const IN_PERSON_ACTIONS: &str = "meeting-in-person";
+const VIR_ACTIONS: &str = "vir-ask";
 const ACTION_RECORD: &str = "record";
 const ACTION_NOT_NOW: &str = "not-now";
 
@@ -64,6 +66,8 @@ pub enum Outcome {
     Start(String),
     /// Hand over to the in-person start screen with this event title.
     InPerson(String),
+    /// "Send" on the Vir prompt: hand this note to Vir.
+    SendVir(NoteRef),
     /// Answered with "Not now" / "Skip": nothing happens.
     Dismissed,
     /// Not the current prompt (already answered, or replaced): nothing happens.
@@ -113,6 +117,9 @@ impl PromptSlot {
             (PromptAnswer::Record, PromptKind::InPerson) => {
                 Outcome::InPerson(spec.event_title.unwrap_or_else(|| SHORTCUT_TITLE.to_owned()))
             }
+            (PromptAnswer::Record, PromptKind::VirAsk) => {
+                spec.vir_note.map_or(Outcome::Dismissed, Outcome::SendVir)
+            }
         }
     }
 }
@@ -125,6 +132,7 @@ pub fn apply_answer(
     answer: PromptAnswer,
     start: impl FnOnce(String),
     in_person: impl FnOnce(String),
+    send_vir: impl FnOnce(NoteRef),
 ) -> bool {
     let outcome = slot
         .lock()
@@ -133,6 +141,7 @@ pub fn apply_answer(
     match outcome {
         Outcome::Start(title) => start(title),
         Outcome::InPerson(title) => in_person(title),
+        Outcome::SendVir(note) => send_vir(note),
         Outcome::Dismissed => {}
         Outcome::Stale => return false,
     }
@@ -166,6 +175,7 @@ pub fn answer(app: &AppHandle, id: u32, answer: PromptAnswer) {
             let _ = InPersonRequested { title }.emit(app);
             tray::show_popover(app);
         },
+        |note| vir_hook::send_after_ask(app, note),
     );
     if counted {
         windows::close_prompt(app);
@@ -177,8 +187,8 @@ pub fn answer(app: &AppHandle, id: u32, answer: PromptAnswer) {
 pub fn show(app: &AppHandle, spec: PromptSpec) {
     let state = app.state::<AppState>();
     let kind = spec.kind;
-    let notification_title = if spec.title == PROMPT_TITLE {
-        PROMPT_TITLE.to_owned()
+    let notification_title = if spec.title == PROMPT_TITLE || kind == PromptKind::VirAsk {
+        spec.title.clone()
     } else {
         format!("{PROMPT_TITLE} {}", spec.title)
     };
@@ -203,6 +213,7 @@ pub fn show(app: &AppHandle, spec: PromptSpec) {
         .action_type_id(match kind {
             PromptKind::Online => ONLINE_ACTIONS,
             PromptKind::InPerson => IN_PERSON_ACTIONS,
+            PromptKind::VirAsk => VIR_ACTIONS,
         })
         .show();
     if let Err(e) = shown {
@@ -235,7 +246,7 @@ enum ActionKind {
 fn classify_action(action_id: &str) -> ActionKind {
     match action_id.to_lowercase().as_str() {
         "tap" => ActionKind::Tap,
-        "record" | "ask and record" => ActionKind::Answer(PromptAnswer::Record),
+        "record" | "ask and record" | "send" => ActionKind::Answer(PromptAnswer::Record),
         "not-now" | "not now" | "skip" => ActionKind::Answer(PromptAnswer::NotNow),
         _ => ActionKind::Other,
     }
@@ -294,6 +305,7 @@ pub fn register_notification_actions(app: &AppHandle) -> Result<(), AppError> {
         .register_action_types(vec![
             set(ONLINE_ACTIONS, "Record", "Not now"),
             set(IN_PERSON_ACTIONS, "Ask and record", "Skip"),
+            set(VIR_ACTIONS, "Send", "Skip"),
         ])
         .map_err(notification_err)?;
     let handle = app.clone();
@@ -345,7 +357,12 @@ mod tests {
             body: "Zoom is using your mic.".to_owned(),
             event_title: event_title.map(str::to_owned),
             source: "mic:Zoom".to_owned(),
+            vir_note: None,
         }
+    }
+
+    fn vir_note() -> NoteRef {
+        NoteRef { path: "/n/a.md".to_owned(), kind: "meeting".to_owned(), title: "A".to_owned() }
     }
 
     /// Runs an answer with counting closures: (counted, starts, in_persons, titles seen).
@@ -369,8 +386,24 @@ mod tests {
                 people.set(people.get() + 1);
                 titles.borrow_mut().push(t);
             },
+            |n| titles.borrow_mut().push(format!("vir:{}", n.path)),
         );
         (counted, starts.get(), people.get(), titles.into_inner())
+    }
+
+    #[test]
+    fn the_vir_prompt_sends_only_on_send_and_skip_sends_nothing() {
+        let slot = Mutex::new(PromptSlot::default());
+        let ask = PromptSpec {
+            kind: PromptKind::VirAsk,
+            vir_note: Some(vir_note()),
+            ..spec(PromptKind::VirAsk, None)
+        };
+        let id = slot.lock().unwrap().open(ask.clone());
+        assert_eq!(run(&slot, id, PromptAnswer::Record), (true, 0, 0, vec!["vir:/n/a.md".to_owned()]));
+        assert_eq!(run(&slot, id, PromptAnswer::Record), (false, 0, 0, vec![]), "answered once");
+        let id = slot.lock().unwrap().open(ask);
+        assert_eq!(run(&slot, id, PromptAnswer::NotNow), (true, 0, 0, vec![]), "Skip and the 60 s timer send nothing");
     }
 
     #[test]
@@ -429,7 +462,7 @@ mod tests {
     #[test]
     fn notification_actions_are_read_by_id_and_by_title() {
         assert_eq!(classify_action("tap"), ActionKind::Tap);
-        for a in ["record", "Record", "Ask and record"] {
+        for a in ["record", "Record", "Ask and record", "Send"] {
             assert_eq!(classify_action(a), ActionKind::Answer(PromptAnswer::Record), "{a}");
         }
         for a in ["not-now", "Not now", "Skip"] {
