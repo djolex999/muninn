@@ -23,6 +23,11 @@ pub enum AppError {
     Transcribe { message: String },
     #[error("transcription cancelled")]
     TranscribeCancelled,
+    #[error("summary failed: {message}")]
+    #[allow(dead_code)] // constructed by the M3 summarizers; the pipeline test builds it today
+    Summarize { message: String },
+    #[error("note error: {message}")]
+    Note { message: String },
     #[error("file error: {message}")]
     Io { message: String },
     #[error("internal error: {message}")]

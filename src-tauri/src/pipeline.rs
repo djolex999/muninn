@@ -1,0 +1,491 @@
+//! After Stop: transcribe both tracks, summarize (stub until M3), write the note. One job at a
+//! time on a worker thread; a new recording may start while a job runs. Every stage is emitted
+//! as a typed `PipelineUpdate`, and the last one is kept so a re-created popover can resync.
+//!
+//! The audio is never deleted here (M4 decides that). A missing model, a failure or a cancel
+//! keeps both WAVs, and `reprocess` can run them again.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
+use chrono_tz::Europe::Belgrade;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::AppHandle;
+use tauri_specta::Event;
+
+use crate::error::AppError;
+use crate::models;
+use crate::notes::{self, NoteMeta};
+use crate::settings::Settings;
+use crate::summarize;
+use crate::transcribe::{self, Segment, Speaker};
+
+/// A `them` file this small holds no audio (a bare WAV header), as in meet.py.
+const MIN_TRACK_BYTES: u64 = 1024;
+
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub id: u32,
+    pub title: String,
+    pub started: DateTime<FixedOffset>,
+    pub duration_ms: u32,
+    pub me_path: PathBuf,
+    pub them_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "stage")]
+pub enum Stage {
+    AudioSaved,
+    /// `percent` is overall transcription progress (0 to 100) across the tracks being
+    /// transcribed; `track` is the one running now.
+    Transcribing { track: Speaker, percent: u8 },
+    Summarizing,
+    WritingNote,
+    Done { note_path: String },
+    Failed { message: String },
+    Cancelled,
+    /// No Whisper or VAD model on disk. The audio is kept; download the model, then reprocess.
+    ModelMissing,
+}
+
+/// One progress event. Carries the job's identity so the UI needs no other state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Event)]
+pub struct PipelineUpdate {
+    pub job_id: u32,
+    pub title: String,
+    pub duration_ms: u32,
+    pub me_path: String,
+    pub them_path: String,
+    pub stage: Stage,
+}
+
+type TranscribeFn<'a> =
+    dyn FnMut(Speaker, &Path, &mut dyn FnMut(u8)) -> Result<Vec<Segment>, AppError> + 'a;
+
+/// Runs one job to a written note. `transcribe` and `summarize` are parameters so the stage order
+/// can be tested without a model. A summary failure does not fail the job: the note is written
+/// with the error and the transcript.
+pub fn run_job(
+    job: &Job,
+    settings: &Settings,
+    transcribe: &mut TranscribeFn<'_>,
+    summarize: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    emit: &mut dyn FnMut(Stage),
+) -> Result<PathBuf, AppError> {
+    let mut tracks = vec![(Speaker::Me, job.me_path.as_path())];
+    if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
+        tracks.push((Speaker::Others, job.them_path.as_path()));
+    }
+    let n = tracks.len() as u32;
+
+    let mut per_track = Vec::new();
+    for (i, (speaker, path)) in tracks.into_iter().enumerate() {
+        let base = i as u32 * 100 / n;
+        let mut last = u8::MAX;
+        let mut report = |p: u8| {
+            let overall = (base + u32::from(p.min(100)) / n).min(100) as u8;
+            if overall != last {
+                last = overall;
+                emit(Stage::Transcribing {
+                    track: speaker,
+                    percent: overall,
+                });
+            }
+        };
+        report(0);
+        per_track.push(transcribe(speaker, path, &mut report)?);
+    }
+    let segments = transcribe::merge(per_track);
+    if segments.is_empty() {
+        return Err(AppError::Transcribe {
+            message: "No speech detected. Check that the right devices were recorded.".to_owned(),
+        });
+    }
+    let transcript = transcribe::render_transcript(&segments);
+
+    emit(Stage::Summarizing);
+    // M3: the real summarizers will also say which engine produced the text.
+    let (summary_md, engine): (String, Option<&str>) = match summarize(&job.title, &transcript) {
+        Ok(md) => (md, None),
+        Err(e) => (summarize::failure_text(&e.to_string()), None),
+    };
+
+    emit(Stage::WritingNote);
+    let duration_min = (f64::from(job.duration_ms) / 60_000.0).round() as u32;
+    let meta = NoteMeta::meeting(
+        &job.title,
+        job.started,
+        duration_min,
+        settings.language.label(),
+        engine,
+        false,
+    );
+    notes::write_note(&settings.notes_dir()?, job.started, &meta, &summary_md, &transcript)
+}
+
+/// The Whisper and VAD model paths, if both are on disk.
+fn locate_models(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    (models::is_present(dir, &models::TURBO) && models::is_present(dir, &models::VAD))
+        .then(|| (dir.join(models::TURBO.name), dir.join(models::VAD.name)))
+}
+
+/// Parses `YYYY-MM-DD_HHMM` (optionally `SS` and `_n`) from a raw file name like
+/// `2026-11-19_0905_me.wav`, as Belgrade time.
+fn started_from_raw_name(path: &Path) -> Option<DateTime<FixedOffset>> {
+    let name = path.file_name()?.to_str()?;
+    let stamp = name.get(..15)?;
+    let seconds = name.get(15..17).filter(|s| s.bytes().all(|b| b.is_ascii_digit()));
+    let naive = match seconds {
+        Some(s) => NaiveDateTime::parse_from_str(&format!("{stamp}{s}"), "%Y-%m-%d_%H%M%S").ok()?,
+        None => NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H%M").ok()?,
+    };
+    Some(Belgrade.from_local_datetime(&naive).earliest()?.fixed_offset())
+}
+
+/// Length of a 16 kHz track from its header.
+fn wav_duration_ms(path: &Path) -> Result<u32, AppError> {
+    let reader = hound::WavReader::open(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let ms = u64::from(reader.duration()) * 1000 / u64::from(reader.spec().sample_rate.max(1));
+    Ok(u32::try_from(ms).unwrap_or(u32::MAX))
+}
+
+struct Shared {
+    cancel: AtomicBool,
+    next_id: AtomicU32,
+    last: Mutex<Option<PipelineUpdate>>,
+}
+
+/// Handle to the worker thread, kept in app state.
+pub struct Pipeline {
+    tx: mpsc::Sender<Job>,
+    shared: Arc<Shared>,
+}
+
+impl Pipeline {
+    pub fn start(app: AppHandle) -> Result<Self, AppError> {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let shared = Arc::new(Shared {
+            cancel: AtomicBool::new(false),
+            next_id: AtomicU32::new(1),
+            last: Mutex::new(None),
+        });
+        let worker_shared = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("pipeline".to_owned())
+            .spawn(move || {
+                for job in rx {
+                    worker_shared.cancel.store(false, Ordering::SeqCst);
+                    process(&app, &worker_shared, &job);
+                }
+            })
+            .map_err(AppError::io)?;
+        Ok(Self { tx, shared })
+    }
+
+    /// Queues a job; returns its id. Jobs run one at a time, in order.
+    pub fn enqueue(
+        &self,
+        title: String,
+        started: DateTime<FixedOffset>,
+        duration_ms: u32,
+        me_path: PathBuf,
+        them_path: PathBuf,
+    ) -> Result<u32, AppError> {
+        let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
+        self.tx
+            .send(Job {
+                id,
+                title,
+                started,
+                duration_ms,
+                me_path,
+                them_path,
+            })
+            .map_err(|_| AppError::Internal {
+                message: "pipeline worker is gone".to_owned(),
+            })?;
+        Ok(id)
+    }
+
+    /// Runs the two saved WAVs again (after a failure, a cancel or a missing model).
+    pub fn reprocess(&self, me_path: PathBuf, them_path: PathBuf, title: String) -> Result<u32, AppError> {
+        if !me_path.is_file() {
+            return Err(AppError::io(format!("{} does not exist", me_path.display())));
+        }
+        let started = started_from_raw_name(&me_path)
+            .unwrap_or_else(|| chrono::Utc::now().with_timezone(&Belgrade).fixed_offset());
+        let duration_ms = wav_duration_ms(&me_path)?;
+        self.enqueue(title, started, duration_ms, me_path, them_path)
+    }
+
+    /// Cancels the job that is running now (the transcriber stops within about a second).
+    pub fn cancel(&self) {
+        self.shared.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn last_update(&self) -> Option<PipelineUpdate> {
+        self.shared.last.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+fn publish(app: &AppHandle, shared: &Shared, job: &Job, stage: Stage) {
+    let update = PipelineUpdate {
+        job_id: job.id,
+        title: job.title.clone(),
+        duration_ms: job.duration_ms,
+        me_path: job.me_path.to_string_lossy().into_owned(),
+        them_path: job.them_path.to_string_lossy().into_owned(),
+        stage,
+    };
+    if let Ok(mut last) = shared.last.lock() {
+        *last = Some(update.clone());
+    }
+    // A UI that missed an event resyncs from `last`: ignore emit failures.
+    let _ = update.emit(app);
+}
+
+fn process(app: &AppHandle, shared: &Shared, job: &Job) {
+    let mut emit = |stage: Stage| publish(app, shared, job, stage);
+    emit(Stage::AudioSaved);
+
+    let models = match models::models_dir(app) {
+        Ok(dir) => locate_models(&dir),
+        Err(e) => {
+            emit(Stage::Failed {
+                message: e.to_string(),
+            });
+            return;
+        }
+    };
+    let Some((model, vad)) = models else {
+        emit(Stage::ModelMissing);
+        return;
+    };
+
+    let settings = Settings::default();
+    let lang = settings.language;
+    let mut transcriber = |speaker: Speaker, wav: &Path, progress: &mut dyn FnMut(u8)| {
+        transcribe::transcribe_track(
+            &model,
+            &vad,
+            wav,
+            speaker,
+            lang,
+            &[],
+            progress,
+            &shared.cancel,
+        )
+    };
+    let stub = |_: &str, _: &str| Ok(summarize::stub());
+    match run_job(job, &settings, &mut transcriber, &stub, &mut emit) {
+        Ok(path) => emit(Stage::Done {
+            note_path: path.to_string_lossy().into_owned(),
+        }),
+        Err(AppError::TranscribeCancelled) => emit(Stage::Cancelled),
+        Err(e) => emit(Stage::Failed {
+            message: e.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("muninn-pipe-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn job(dir: &Path, with_them: bool) -> Job {
+        let me = dir.join("2026-11-19_0905_me.wav");
+        let them = dir.join("2026-11-19_0905_them.wav");
+        std::fs::write(&me, vec![0u8; 4096]).unwrap();
+        if with_them {
+            std::fs::write(&them, vec![0u8; 4096]).unwrap();
+        }
+        Job {
+            id: 1,
+            title: "Rivian prep".to_owned(),
+            started: started_from_raw_name(&me).unwrap(),
+            duration_ms: 38 * 60_000,
+            me_path: me,
+            them_path: them,
+        }
+    }
+
+    fn settings(dir: &Path) -> Settings {
+        Settings {
+            notes_folder: dir.join("notes").to_string_lossy().into_owned(),
+            ..Settings::default()
+        }
+    }
+
+    fn seg(start_s: f64, speaker: Speaker, text: &str) -> Segment {
+        Segment {
+            start_s,
+            end_s: start_s + 1.0,
+            speaker,
+            text: text.to_owned(),
+        }
+    }
+
+    /// Fake transcriber: reports 50 and 100 percent, returns one line per speaker.
+    fn fake(speaker: Speaker, _: &Path, progress: &mut dyn FnMut(u8)) -> Result<Vec<Segment>, AppError> {
+        progress(50);
+        progress(100);
+        Ok(match speaker {
+            Speaker::Me => vec![seg(5.0, Speaker::Me, "Cao")],
+            Speaker::Others => vec![seg(0.0, Speaker::Others, "Zdravo")],
+        })
+    }
+
+    #[test]
+    fn stages_run_in_order_and_the_note_is_written() {
+        let dir = temp_dir("order");
+        let job = job(&dir, true);
+        let mut stages = Vec::new();
+        let path = run_job(
+            &job,
+            &settings(&dir),
+            &mut fake,
+            &|_, _| Ok(summarize::stub()),
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+
+        assert_eq!(
+            stages,
+            vec![
+                Stage::Transcribing { track: Speaker::Me, percent: 0 },
+                Stage::Transcribing { track: Speaker::Me, percent: 25 },
+                Stage::Transcribing { track: Speaker::Me, percent: 50 },
+                Stage::Transcribing { track: Speaker::Others, percent: 50 },
+                Stage::Transcribing { track: Speaker::Others, percent: 75 },
+                Stage::Transcribing { track: Speaker::Others, percent: 100 },
+                Stage::Summarizing,
+                Stage::WritingNote,
+            ]
+        );
+        assert!(path.ends_with("notes/2026-11-19 0905 Rivian prep.md"));
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.meta.duration_min, 38);
+        assert_eq!(note.meta.date, "2026-11-19T09:05:00+01:00");
+        assert_eq!(note.transcript, "[00:00] Oni: Zdravo\n[00:05] Ja: Cao");
+        assert!(note.summary_md.contains("Sažetak nije uključen (M3)."));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn without_a_them_file_only_me_is_transcribed_over_the_full_range() {
+        let dir = temp_dir("solo");
+        let job = job(&dir, false);
+        let mut stages = Vec::new();
+        run_job(&job, &settings(&dir), &mut fake, &|_, _| Ok(summarize::stub()), &mut |s| {
+            stages.push(s)
+        })
+        .unwrap();
+        let percents: Vec<u8> = stages
+            .iter()
+            .filter_map(|s| match s {
+                Stage::Transcribing { track: Speaker::Me, percent } => Some(*percent),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(percents, [0, 50, 100]);
+        assert!(!stages.iter().any(|s| matches!(s, Stage::Transcribing { track: Speaker::Others, .. })));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failing_summary_still_writes_the_note_with_the_error() {
+        let dir = temp_dir("sumfail");
+        let job = job(&dir, true);
+        let path = run_job(
+            &job,
+            &settings(&dir),
+            &mut fake,
+            &|_, _| {
+                Err(AppError::Summarize {
+                    message: "no key".to_owned(),
+                })
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert!(note.summary_md.contains("Sažetak nije uspeo: summary failed: no key"));
+        assert!(note.transcript.contains("Ja: Cao"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_speech_fails_and_writes_no_note() {
+        let dir = temp_dir("nospeech");
+        let job = job(&dir, true);
+        let err = run_job(
+            &job,
+            &settings(&dir),
+            &mut |_, _, _| Ok(Vec::new()),
+            &|_, _| Ok(summarize::stub()),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::Transcribe { .. }));
+        assert!(!dir.join("notes").exists());
+        assert!(job.me_path.exists() && job.them_path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_stops_before_summary_and_keeps_audio() {
+        let dir = temp_dir("cancel");
+        let job = job(&dir, true);
+        let mut stages = Vec::new();
+        let err = run_job(
+            &job,
+            &settings(&dir),
+            &mut |_, _, _| Err(AppError::TranscribeCancelled),
+            &|_, _| Ok(summarize::stub()),
+            &mut |s| stages.push(s),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::TranscribeCancelled));
+        assert_eq!(stages, vec![Stage::Transcribing { track: Speaker::Me, percent: 0 }]);
+        assert!(!dir.join("notes").exists());
+        assert!(job.me_path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn raw_names_give_belgrade_start_times() {
+        let t = started_from_raw_name(Path::new("/x/2026-11-19_0905_me.wav")).unwrap();
+        assert_eq!(t.to_rfc3339(), "2026-11-19T09:05:00+01:00");
+        let t = started_from_raw_name(Path::new("2026-07-01_090542_them.wav")).unwrap();
+        assert_eq!(t.to_rfc3339(), "2026-07-01T09:05:42+02:00");
+        let t = started_from_raw_name(Path::new("2026-07-01_090542_2_me.wav")).unwrap();
+        assert_eq!(t.to_rfc3339(), "2026-07-01T09:05:42+02:00");
+        assert!(started_from_raw_name(Path::new("1731990000_me.wav")).is_none());
+    }
+
+    #[test]
+    fn models_are_located_only_when_both_are_present() {
+        let dir = temp_dir("models");
+        assert!(locate_models(&dir).is_none());
+        // Wrong size means not present (a partial or foreign file).
+        std::fs::write(dir.join(models::VAD.name), b"x").unwrap();
+        assert!(locate_models(&dir).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1,5 +1,9 @@
+import type { PipelineUpdate, RecordingResult } from "../bindings";
 import { Meter } from "./Meter";
+import { ModelCard } from "./ModelCard";
+import { Processing } from "./Processing";
 import { useModels } from "./useModels";
+import { isSettled, usePipeline } from "./usePipeline";
 import { useRecorder } from "./useRecorder";
 import "./popover.css";
 
@@ -17,14 +21,58 @@ function seconds(frames: number): string {
   return `${(frames / 16000).toFixed(1)} s`;
 }
 
-function megabytes(bytes: number): string {
-  return Math.round(bytes / 1_000_000).toString();
+function formatReport(r: RecordingResult): string {
+  return (
+    `${r.title} · ${formatClock(r.duration_ms)}\n` +
+    `Me: ${seconds(r.me_frames)} · gaps ${r.me_gaps}\n` +
+    `Others: ${seconds(r.them_frames)} · gaps ${r.them_gaps}\n` +
+    `xruns ${r.xruns}\n` +
+    `Mic: ${r.mic_device} · ${r.mic_channels} ch · peaks ${r.mic_channel_peaks
+      .map((p) => (p ?? 0).toFixed(3))
+      .join(" / ")}\n${r.me_path}\n${r.them_path}`
+  );
+}
+
+/** Shown for the instant between Stop and the pipeline's first event. */
+function savedUpdate(r: RecordingResult): PipelineUpdate {
+  return {
+    job_id: 0,
+    title: r.title,
+    duration_ms: r.duration_ms,
+    me_path: r.me_path,
+    them_path: r.them_path,
+    stage: { stage: "AudioSaved" },
+  };
 }
 
 export function Popover() {
   const r = useRecorder();
   const models = useModels();
+  const pipe = usePipeline();
   const recording = r.phase === "recording" || r.phase === "stopping";
+
+  // The job screen follows the pipeline. Right after Stop its first event may not have arrived.
+  const justStopped = r.phase === "done" && r.result;
+  const matching =
+    pipe.update && (!justStopped || pipe.update.me_path === justStopped.me_path)
+      ? pipe.update
+      : null;
+  const job = matching ?? (justStopped ? savedUpdate(justStopped) : null);
+  const showJob = !recording && job !== null && !pipe.dismissed;
+  const report = r.result && job && r.result.me_path === job.me_path ? formatReport(r.result) : null;
+
+  const onStop = async () => {
+    await r.stop();
+    pipe.show();
+  };
+  const onNewRecording = () => {
+    pipe.dismiss();
+    r.reset();
+  };
+  const onClose = () => {
+    pipe.dismiss();
+    r.reset();
+  };
 
   return (
     <div className="popover">
@@ -65,7 +113,7 @@ export function Popover() {
           <div className="popover__actions">
             <button
               className="btn btn--stop"
-              onClick={() => void r.stop()}
+              onClick={() => void onStop()}
               disabled={r.phase === "stopping"}
             >
               <span className="btn__square" aria-hidden="true" />
@@ -85,44 +133,27 @@ export function Popover() {
         </>
       )}
 
-      {!recording && r.phase !== "done" && (
+      {showJob && job && (
+        <Processing
+          update={job}
+          models={models}
+          report={report}
+          error={pipe.error}
+          onNewRecording={onNewRecording}
+          onCancel={() => void pipe.cancel()}
+          onReprocess={() => void pipe.reprocess()}
+          onClose={onClose}
+        />
+      )}
+
+      {!recording && !showJob && (
         <div className="popover__form">
-          {models.status && (!models.status.turbo_present || !models.status.vad_present) && (
-            <div className="modelcard">
-              <p className="modelcard__text">
-                Transcription model not downloaded (1.6 GB). Recording works without it.
-              </p>
-              {models.downloading ? (
-                <>
-                  <div
-                    className="modelcard__bar"
-                    role="progressbar"
-                    aria-label="Model download progress"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(models.fraction * 100)}
-                  >
-                    <div
-                      className="modelcard__fill"
-                      style={{ width: `${(models.fraction * 100).toFixed(1)}%` }}
-                    />
-                  </div>
-                  <div className="modelcard__row">
-                    <span className="modelcard__meta">
-                      {megabytes(models.downloadedBytes)} / {megabytes(models.totalBytes)} MB
-                    </span>
-                    <button className="modelcard__link" onClick={() => void models.cancel()}>
-                      Cancel
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <button className="btn btn--ghost" onClick={() => void models.download()}>
-                  Download model
-                </button>
-              )}
-              {models.error && <p className="popover__error">{models.error}</p>}
-            </div>
+          <ModelCard
+            models={models}
+            text="Transcription model not downloaded (1.6 GB). Recording works without it."
+          />
+          {pipe.update && !isSettled(pipe.update.stage) && (
+            <p className="popover__hint">Making notes for “{pipe.update.title}” in the background…</p>
           )}
           <label className="field">
             <span className="field__label">Meeting title</span>
@@ -143,24 +174,6 @@ export function Popover() {
             {r.phase === "starting" ? "Starting…" : "Start recording"}
           </button>
           {r.error && <p className="popover__error">{r.error}</p>}
-        </div>
-      )}
-
-      {r.phase === "done" && r.result && (
-        <div className="popover__form">
-          <h1 className="popover__done">Saved</h1>
-          <pre className="popover__report">
-            {`${r.result.title} · ${formatClock(r.result.duration_ms)}\n` +
-              `Me: ${seconds(r.result.me_frames)} · gaps ${r.result.me_gaps}\n` +
-              `Others: ${seconds(r.result.them_frames)} · gaps ${r.result.them_gaps}\n` +
-              `xruns ${r.result.xruns}\n` +
-              `Mic: ${r.result.mic_device} · ${r.result.mic_channels} ch · peaks ${r.result.mic_channel_peaks
-                .map((p) => (p ?? 0).toFixed(3))
-                .join(" / ")}\n${r.result.me_path}\n${r.result.them_path}`}
-          </pre>
-          <button className="btn btn--ghost" onClick={r.reset}>
-            Done
-          </button>
         </div>
       )}
     </div>

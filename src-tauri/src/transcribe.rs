@@ -1,9 +1,6 @@
 //! Transcription of one recorded track with whisper-rs, plus the merge of both tracks into a
 //! speaker-labelled transcript. `merge`, `fmt_ts` and `render_transcript` are ports of meet.py.
 
-// Not called from a command yet: the pipeline job wires it in.
-#![allow(dead_code)]
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
@@ -50,6 +47,15 @@ pub enum Language {
 }
 
 impl Language {
+    /// Value of the note's `language` frontmatter key.
+    pub fn label(self) -> &'static str {
+        match self {
+            Language::Auto => "auto",
+            Language::Sr => "sr",
+            Language::En => "en",
+        }
+    }
+
     fn code(self) -> Option<&'static str> {
         match self {
             Language::Auto => None,

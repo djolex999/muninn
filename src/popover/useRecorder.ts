@@ -16,9 +16,14 @@ export function describeError(e: unknown): string {
   switch (err?.kind) {
     case "Capture":
     case "Download":
+    case "Transcribe":
+    case "Summarize":
+    case "Note":
     case "Io":
     case "Internal":
       return err.message ?? err.kind;
+    case "TranscribeCancelled":
+      return "Transcription cancelled";
     case "DownloadInProgress":
       return "A download is already running";
     case "DownloadCancelled":

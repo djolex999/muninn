@@ -2,7 +2,11 @@ mod capture;
 mod commands;
 mod error;
 mod models;
+mod notes;
+mod pipeline;
+mod settings;
 mod state;
+mod summarize;
 mod transcribe;
 mod tray;
 
@@ -23,8 +27,15 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::download_models,
             commands::cancel_download,
             commands::verify_models,
+            commands::pipeline_status,
+            commands::cancel_pipeline,
+            commands::reprocess,
         ])
-        .events(collect_events![capture::session::Levels, models::DownloadProgress])
+        .events(collect_events![
+            capture::session::Levels,
+            models::DownloadProgress,
+            pipeline::PipelineUpdate
+        ])
 }
 
 pub fn run() {
@@ -41,7 +52,8 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
-            app.manage(state::AppState::default());
+            let pipeline = pipeline::Pipeline::start(app.handle().clone())?;
+            app.manage(state::AppState::new(pipeline));
             // Menu bar app: no Dock icon, no app menu.
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;

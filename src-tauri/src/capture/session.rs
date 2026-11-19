@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+use chrono_tz::Europe::Belgrade;
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
@@ -35,6 +38,8 @@ pub struct Levels {
 #[derive(Debug, Serialize, Type)]
 pub struct RecordingResult {
     pub title: String,
+    /// RFC 3339, Europe/Belgrade offset.
+    pub started_at: String,
     pub me_path: String,
     pub them_path: String,
     pub duration_ms: u32,
@@ -211,15 +216,18 @@ struct Rig {
     clock: Arc<SessionClock>,
     me: TrackRig,
     them: TrackRig,
+    /// Wall-clock start in Europe/Belgrade: names the raw files and dates the note.
+    started: DateTime<Tz>,
 }
 
 impl Rig {
     fn open() -> Result<Self, AppError> {
         let dir = raw_dir()?;
         std::fs::create_dir_all(&dir).map_err(AppError::io)?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let started = Utc::now().with_timezone(&Belgrade);
+        let stamp = unique_stamp(started, |s| {
+            dir.join(format!("{s}_me.wav")).exists() || dir.join(format!("{s}_them.wav")).exists()
+        });
         let clock = Arc::new(SessionClock::new());
         let me = TrackRig::open_mic(dir.join(format!("{stamp}_me.wav")), &clock)?;
         let them = match TrackRig::open_system(dir.join(format!("{stamp}_them.wav")), &clock) {
@@ -232,7 +240,12 @@ impl Rig {
                 return Err(e);
             }
         };
-        Ok(Self { clock, me, them })
+        Ok(Self {
+            clock,
+            me,
+            them,
+            started,
+        })
     }
 
     fn tick(&mut self, app: &AppHandle) {
@@ -292,6 +305,7 @@ impl Rig {
         let (me, them) = (me?, them?);
         Ok(RecordingResult {
             title,
+            started_at: self.started.to_rfc3339(),
             me_path: path_string(&me_path),
             them_path: path_string(&them_path),
             duration_ms: u32::try_from(end_rel_ns / 1_000_000).unwrap_or(u32::MAX),
@@ -307,6 +321,23 @@ impl Rig {
     }
 }
 
+/// `YYYY-MM-DD_HHMM` in Europe/Belgrade. If that name is taken (two recordings in one minute),
+/// `YYYY-MM-DD_HHMMSS`, then `..._2`, `..._3` on the seconds form.
+fn unique_stamp(now: DateTime<Tz>, taken: impl Fn(&str) -> bool) -> String {
+    let minute = now.format("%Y-%m-%d_%H%M").to_string();
+    if !taken(&minute) {
+        return minute;
+    }
+    let seconds = now.format("%Y-%m-%d_%H%M%S").to_string();
+    if !taken(&seconds) {
+        return seconds;
+    }
+    (2u32..)
+        .map(|n| format!("{seconds}_{n}"))
+        .find(|s| !taken(s))
+        .unwrap_or(seconds)
+}
+
 fn path_string(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -315,4 +346,38 @@ fn path_string(p: &Path) -> String {
 fn raw_dir() -> Result<PathBuf, AppError> {
     let home = std::env::var_os("HOME").ok_or_else(|| AppError::io("HOME is not set"))?;
     Ok(PathBuf::from(home).join("Meetings").join("raw"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn at(h: u32, m: u32, s: u32) -> DateTime<Tz> {
+        Belgrade.with_ymd_and_hms(2026, 11, 19, h, m, s).unwrap()
+    }
+
+    #[test]
+    fn stamp_is_date_and_minute_in_belgrade() {
+        assert_eq!(unique_stamp(at(9, 5, 42), |_| false), "2026-11-19_0905");
+        // 23:30 UTC is already the next day in Belgrade (UTC+1 in November).
+        let late = Utc
+            .with_ymd_and_hms(2026, 11, 19, 23, 30, 0)
+            .unwrap()
+            .with_timezone(&Belgrade);
+        assert_eq!(unique_stamp(late, |_| false), "2026-11-20_0030");
+    }
+
+    #[test]
+    fn taken_name_gets_seconds_then_a_counter() {
+        let now = at(9, 5, 42);
+        assert_eq!(
+            unique_stamp(now, |s| s == "2026-11-19_0905"),
+            "2026-11-19_090542"
+        );
+        assert_eq!(
+            unique_stamp(now, |s| s == "2026-11-19_0905" || s == "2026-11-19_090542"),
+            "2026-11-19_090542_2"
+        );
+    }
 }

@@ -9,6 +9,7 @@ export const commands = {
 	/**  M0 round-trip: proves types flow Rust -> bindings.ts -> React. */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<PingReply>("ping", { name }, options),
 	startRecording: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo>("start_recording", { title }, options),
+	/**  Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`). */
 	stopRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingResult>("stop_recording", undefined, options),
 	/**  Stop and delete both files. */
 	discardRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_recording", undefined, options),
@@ -19,17 +20,24 @@ export const commands = {
 	cancelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_download", undefined, options),
 	/**  Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt. */
 	verifyModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("verify_models", undefined, options),
+	/**  The latest pipeline update, so a re-created popover can show the current job. */
+	pipelineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PipelineUpdate | null>("pipeline_status", undefined, options),
+	/**  Cancels the running job. The audio stays on disk. */
+	cancelPipeline: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_pipeline", undefined, options),
+	/**  Runs two saved WAVs through the pipeline again (after a failure, cancel or missing model). */
+	reprocess: (mePath: string, themPath: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reprocess", { mePath, themPath, title }, options),
 };
 
 /** Events */
 export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	pipelineUpdate: makeEvent<PipelineUpdate, PipelineUpdate>("pipeline-update"),
 };
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Note"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
 export type DownloadProgress = {
 	file: string,
@@ -60,8 +68,20 @@ export type PingReply = {
 	app_version: string,
 };
 
+/**  One progress event. Carries the job's identity so the UI needs no other state. */
+export type PipelineUpdate = {
+	job_id: number,
+	title: string,
+	duration_ms: number,
+	me_path: string,
+	them_path: string,
+	stage: Stage,
+};
+
 export type RecordingResult = {
 	title: string,
+	/**  RFC 3339, Europe/Belgrade offset. */
+	started_at: string,
 	me_path: string,
 	them_path: string,
 	duration_ms: number,
@@ -95,6 +115,17 @@ export type RecordingStatus_Serialize = {
 	mic_device: string | null,
 	elapsed_ms: number,
 };
+
+export type Speaker = "Me" | "Others";
+
+export type Stage = { stage: "AudioSaved" } | 
+/**
+ *  `percent` is overall transcription progress (0 to 100) across the tracks being
+ *  transcribed; `track` is the one running now.
+ */
+{ stage: "Transcribing"; track: Speaker; percent: number } | { stage: "Summarizing" } | { stage: "WritingNote" } | { stage: "Done"; note_path: string } | { stage: "Failed"; message: string } | { stage: "Cancelled" } | 
+/**  No Whisper or VAD model on disk. The audio is kept; download the model, then reprocess. */
+{ stage: "ModelMissing" };
 
 export type StartInfo = {
 	mic_device: string,

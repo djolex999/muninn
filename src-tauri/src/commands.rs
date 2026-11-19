@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+
+use chrono::DateTime;
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -5,6 +8,7 @@ use tauri::{AppHandle, State};
 use crate::capture::session::{self, RecordingResult, RecordingStatus, StopMode};
 use crate::error::AppError;
 use crate::models::{self, ModelsStatus};
+use crate::pipeline::PipelineUpdate;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize, Type)]
@@ -75,10 +79,51 @@ async fn stop(state: &AppState, mode: StopMode) -> Result<RecordingResult, AppEr
         })?
 }
 
+/// Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`).
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_recording(state: State<'_, AppState>) -> Result<RecordingResult, AppError> {
-    stop(&state, StopMode::Keep).await
+    let result = stop(&state, StopMode::Keep).await?;
+    let started = DateTime::parse_from_rfc3339(&result.started_at).map_err(|e| AppError::Internal {
+        message: format!("bad start time {}: {e}", result.started_at),
+    })?;
+    state.pipeline.enqueue(
+        result.title.clone(),
+        started,
+        result.duration_ms,
+        PathBuf::from(&result.me_path),
+        PathBuf::from(&result.them_path),
+    )?;
+    Ok(result)
+}
+
+/// The latest pipeline update, so a re-created popover can show the current job.
+#[tauri::command]
+#[specta::specta]
+pub fn pipeline_status(state: State<'_, AppState>) -> Option<PipelineUpdate> {
+    state.pipeline.last_update()
+}
+
+/// Cancels the running job. The audio stays on disk.
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_pipeline(state: State<'_, AppState>) {
+    state.pipeline.cancel();
+}
+
+/// Runs two saved WAVs through the pipeline again (after a failure, cancel or missing model).
+#[tauri::command]
+#[specta::specta]
+pub fn reprocess(
+    state: State<'_, AppState>,
+    me_path: String,
+    them_path: String,
+    title: String,
+) -> Result<(), AppError> {
+    state
+        .pipeline
+        .reprocess(PathBuf::from(me_path), PathBuf::from(them_path), title)
+        .map(|_| ())
 }
 
 /// Stop and delete both files.
