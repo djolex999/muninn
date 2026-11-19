@@ -51,7 +51,7 @@ echo ">> $job: budget $budget USD, spent so far $spent of $cap"
 install_dep() {
   local name="$1"
   case "$name" in
-    @*) grep -q "\"$name\"" package.json && return 0; pnpm add "$name" ;;
+    @*|react-markdown|remark-gfm) grep -q "\"$name\"" package.json && return 0; pnpm add "$name" ;;
     *)  grep -Eq "^$name[[:space:]]*=" src-tauri/Cargo.toml && return 0
         case "$name" in
           reqwest)    cargo add --manifest-path src-tauri/Cargo.toml reqwest --no-default-features --features stream,rustls ;;
