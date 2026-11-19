@@ -29,7 +29,7 @@ export const events = {
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
 export type DownloadProgress = {
 	file: string,

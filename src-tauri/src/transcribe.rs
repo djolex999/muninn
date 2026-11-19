@@ -1,0 +1,458 @@
+//! Transcription of one recorded track with whisper-rs, plus the merge of both tracks into a
+//! speaker-labelled transcript. `merge`, `fmt_ts` and `render_transcript` are ports of meet.py.
+
+// Not called from a command yet: the pipeline job wires it in.
+#![allow(dead_code)]
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadParams,
+};
+
+use crate::error::AppError;
+
+/// Segments whose no-speech probability is above this are dropped (meet.py: `> 0.6`).
+const NO_SPEECH_MAX: f32 = 0.6;
+/// Whisper's prompt budget is about 224 tokens; the vocabulary part is capped by characters.
+const VOCABULARY_MAX_CHARS: usize = 400;
+/// Same-speaker segments closer than this are joined into one line (meet.py `merge`).
+const MERGE_GAP_S: f64 = 2.0;
+/// How often the calling thread forwards progress and checks the cancel flag.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum Speaker {
+    Me,
+    Others,
+}
+
+impl Speaker {
+    /// Label used in notes ("Ja" / "Oni"); the UI shows Me / Others.
+    pub fn label(self) -> &'static str {
+        match self {
+            Speaker::Me => "Ja",
+            Speaker::Others => "Oni",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum Language {
+    Auto,
+    Sr,
+    En,
+}
+
+impl Language {
+    fn code(self) -> Option<&'static str> {
+        match self {
+            Language::Auto => None,
+            Language::Sr => Some("sr"),
+            Language::En => Some("en"),
+        }
+    }
+
+    /// meet.py `WHISPER_PROMPTS`; auto-detect has no base prompt.
+    fn base_prompt(self) -> &'static str {
+        match self {
+            Language::Auto => "",
+            Language::Sr => {
+                "Sastanak na srpskom, latinicom. Pominju se Next.js, Supabase, deploy, klijent, rok."
+            }
+            Language::En => "A work meeting about software, clients and deadlines.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub speaker: Speaker,
+    pub text: String,
+}
+
+/// Base prompt plus vocabulary words, the vocabulary capped at `VOCABULARY_MAX_CHARS` on word
+/// boundaries (a word that does not fit ends the list).
+fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
+    let mut vocab = String::new();
+    for word in vocabulary.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
+        let sep = if vocab.is_empty() { 0 } else { 2 };
+        if vocab.chars().count() + sep + word.chars().count() > VOCABULARY_MAX_CHARS {
+            break;
+        }
+        if sep > 0 {
+            vocab.push_str(", ");
+        }
+        vocab.push_str(word);
+    }
+    let base = lang.base_prompt();
+    let prompt = match (base.is_empty(), vocab.is_empty()) {
+        (_, true) => base.to_string(),
+        (true, false) => vocab,
+        (false, false) => format!("{base} {vocab}"),
+    };
+    // set_initial_prompt panics on a NUL byte.
+    prompt.replace('\0', "")
+}
+
+fn read_track(wav: &Path) -> Result<Vec<f32>, AppError> {
+    let mut reader = hound::WavReader::open(wav)
+        .map_err(|e| AppError::io(format!("{}: {e}", wav.display())))?;
+    let spec = reader.spec();
+    if spec.channels != 1
+        || spec.sample_rate != 16_000
+        || spec.bits_per_sample != 16
+        || spec.sample_format != hound::SampleFormat::Int
+    {
+        return Err(AppError::Transcribe {
+            message: format!(
+                "{}: expected 16 kHz mono 16-bit PCM, got {} Hz, {} ch, {} bit",
+                wav.display(),
+                spec.sample_rate,
+                spec.channels,
+                spec.bits_per_sample
+            ),
+        });
+    }
+    let mut samples = Vec::with_capacity(reader.len() as usize);
+    for s in reader.samples::<i16>() {
+        let s = s.map_err(|e| AppError::io(format!("{}: {e}", wav.display())))?;
+        samples.push(f32::from(s) / 32768.0);
+    }
+    Ok(samples)
+}
+
+/// Transcribes one 16 kHz mono i16 WAV. Loads the model for this call and drops it on return, so
+/// two tracks never hold the model (or their audio) at the same time.
+///
+/// Segment times are in ORIGINAL audio time even with VAD on: whisper.cpp remaps them inside
+/// `whisper_full_get_segment_t0/t1_from_state` (vad_mapping_table), so no remap here.
+#[allow(clippy::too_many_arguments)] // signature fixed by the job spec
+pub fn transcribe_track(
+    model: &Path,
+    vad: &Path,
+    wav: &Path,
+    speaker: Speaker,
+    lang: Language,
+    vocabulary: &[String],
+    mut progress: impl FnMut(u8),
+    cancel: &AtomicBool,
+) -> Result<Vec<Segment>, AppError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::TranscribeCancelled);
+    }
+    let audio = read_track(wav)?;
+    if audio.is_empty() {
+        return Ok(Vec::new());
+    }
+    let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
+        message: format!("VAD path is not valid UTF-8: {}", vad.display()),
+    })?;
+    let prompt = build_prompt(lang, vocabulary);
+
+    // whisper's callbacks must be 'static, but `progress` and `cancel` are borrowed. So whisper
+    // runs on a scoped worker thread and talks to this thread through two atomics; this thread
+    // polls them, forwards progress and turns `cancel` into whisper's abort flag.
+    let pct = Arc::new(AtomicI32::new(-1));
+    let abort = Arc::new(AtomicBool::new(false));
+    let outcome = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            run_whisper(model, vad_path, &audio, speaker, lang, &prompt, &pct, &abort)
+        });
+        let mut last = -1;
+        while !worker.is_finished() {
+            if cancel.load(Ordering::Relaxed) {
+                abort.store(true, Ordering::Relaxed);
+            }
+            let p = pct.load(Ordering::Relaxed);
+            if p != last {
+                last = p;
+                progress(p.clamp(0, 100) as u8);
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        let p = pct.load(Ordering::Relaxed);
+        if p != last {
+            progress(p.clamp(0, 100) as u8);
+        }
+        worker.join()
+    });
+    drop(audio);
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::TranscribeCancelled);
+    }
+    outcome.map_err(|_| AppError::Transcribe {
+        message: "transcription worker panicked".into(),
+    })?
+}
+
+/// Everything that touches whisper: load the model, run, read the segments. The context and
+/// state are dropped when this returns.
+#[allow(clippy::too_many_arguments)]
+fn run_whisper(
+    model: &Path,
+    vad_path: &str,
+    audio: &[f32],
+    speaker: Speaker,
+    lang: Language,
+    prompt: &str,
+    pct: &Arc<AtomicI32>,
+    abort: &Arc<AtomicBool>,
+) -> Result<Vec<Segment>, AppError> {
+    let ctx = WhisperContext::new_with_params(model, WhisperContextParameters::default())
+        .map_err(|e| AppError::Transcribe {
+            message: format!("could not load model {}: {e}", model.display()),
+        })?;
+    let mut state = ctx.create_state().map_err(|e| AppError::Transcribe {
+        message: format!("could not create whisper state: {e}"),
+    })?;
+
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_no_context(true); // meet.py condition_on_previous_text=False
+    params.set_language(lang.code());
+    if !prompt.is_empty() {
+        params.set_initial_prompt(prompt);
+    }
+    params.set_vad_model_path(Some(vad_path));
+    params.enable_vad(true);
+    params.set_vad_params(WhisperVadParams::default());
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_special(false);
+    params.set_print_timestamps(false);
+
+    let pct = Arc::clone(pct);
+    params.set_progress_callback_safe(move |p: i32| pct.store(p, Ordering::Relaxed));
+    // whisper-rs 0.16 `set_abort_callback_safe` stores the closure as a `Box<dyn FnMut>` but its
+    // trampoline reads that pointer as `F`. That is only sound when `F` is itself
+    // `Box<dyn FnMut() -> bool>`, so name that type explicitly (a bare closure would be UB).
+    let abort = Arc::clone(abort);
+    let abort_cb: Box<dyn FnMut() -> bool> = Box::new(move || abort.load(Ordering::Relaxed));
+    params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort_cb);
+
+    state.full(params, audio).map_err(|e| AppError::Transcribe {
+        message: format!("transcription failed: {e}"),
+    })?;
+
+    let mut segments = Vec::new();
+    for i in 0..state.full_n_segments() {
+        let Some(seg) = state.get_segment(i) else {
+            continue;
+        };
+        let text = seg
+            .to_str_lossy()
+            .map_err(|e| AppError::Transcribe {
+                message: format!("segment {i} has no text: {e}"),
+            })?
+            .trim()
+            .to_string();
+        if text.is_empty() || seg.no_speech_probability() > NO_SPEECH_MAX {
+            continue;
+        }
+        segments.push(Segment {
+            start_s: seg.start_timestamp() as f64 / 100.0,
+            end_s: seg.end_timestamp() as f64 / 100.0,
+            speaker,
+            text,
+        });
+    }
+    Ok(segments)
+}
+
+/// meet.py `merge`: sort by start; same speaker and gap < 2 s becomes one line.
+pub fn merge(tracks: Vec<Vec<Segment>>) -> Vec<Segment> {
+    let mut ordered: Vec<Segment> = tracks.into_iter().flatten().collect();
+    ordered.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    let mut merged: Vec<Segment> = Vec::new();
+    for seg in ordered {
+        match merged.last_mut() {
+            Some(last) if last.speaker == seg.speaker && seg.start_s - last.end_s < MERGE_GAP_S => {
+                last.end_s = seg.end_s;
+                last.text = format!("{} {}", last.text, seg.text);
+            }
+            _ => merged.push(seg),
+        }
+    }
+    merged
+}
+
+/// meet.py `fmt_ts`: `mm:ss`, or `h:mm:ss` from one hour. Fractions are truncated.
+pub fn fmt_ts(seconds: f64) -> String {
+    let total = seconds as u64;
+    let (m, s) = (total / 60, total % 60);
+    let (h, m) = (m / 60, m % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+/// meet.py `render_transcript`: `[ts] Speaker: text` per line.
+pub fn render_transcript(segments: &[Segment]) -> String {
+    segments
+        .iter()
+        .map(|s| format!("[{}] {}: {}", fmt_ts(s.start_s), s.speaker.label(), s.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(start_s: f64, end_s: f64, speaker: Speaker, text: &str) -> Segment {
+        Segment {
+            start_s,
+            end_s,
+            speaker,
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn fmt_ts_minutes_and_hours() {
+        assert_eq!(fmt_ts(0.0), "00:00");
+        assert_eq!(fmt_ts(59.9), "00:59");
+        assert_eq!(fmt_ts(61.0), "01:01");
+        assert_eq!(fmt_ts(3599.0), "59:59");
+        assert_eq!(fmt_ts(3600.0), "1:00:00");
+        assert_eq!(fmt_ts(3725.5), "1:02:05");
+        assert_eq!(fmt_ts(36000.0), "10:00:00");
+    }
+
+    #[test]
+    fn merge_sorts_across_tracks() {
+        let me = vec![seg(5.0, 6.0, Speaker::Me, "dva")];
+        let them = vec![seg(0.0, 1.0, Speaker::Others, "jedan")];
+        let out = merge(vec![me, them]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].text, "jedan");
+        assert_eq!(out[1].text, "dva");
+    }
+
+    #[test]
+    fn merge_joins_same_speaker_under_two_seconds() {
+        let me = vec![
+            seg(0.0, 1.0, Speaker::Me, "a"),
+            seg(2.9, 4.0, Speaker::Me, "b"),
+            seg(6.0, 7.0, Speaker::Me, "c"), // gap 2.0 exactly: not joined
+        ];
+        let out = merge(vec![me]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], seg(0.0, 4.0, Speaker::Me, "a b"));
+        assert_eq!(out[1].text, "c");
+    }
+
+    #[test]
+    fn merge_does_not_join_across_speakers_and_chains_back_to_last_line() {
+        let me = vec![seg(0.0, 1.0, Speaker::Me, "a"), seg(3.0, 4.0, Speaker::Me, "c")];
+        let them = vec![seg(1.5, 2.5, Speaker::Others, "b")];
+        let out = merge(vec![me, them]);
+        // Me, Others, Me: the interleaved speaker breaks the join, as in meet.py.
+        let texts: Vec<_> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn merge_of_nothing_is_empty() {
+        assert!(merge(vec![vec![], vec![]]).is_empty());
+    }
+
+    #[test]
+    fn render_transcript_lines() {
+        let segs = vec![
+            seg(0.0, 1.0, Speaker::Others, "Zdravo"),
+            seg(65.0, 70.0, Speaker::Me, "Cao"),
+        ];
+        assert_eq!(render_transcript(&segs), "[00:00] Oni: Zdravo\n[01:05] Ja: Cao");
+        assert_eq!(render_transcript(&[]), "");
+    }
+
+    #[test]
+    fn prompt_uses_base_and_vocabulary() {
+        let v = vec!["Muninn".to_string(), " GrowthQ ".to_string(), String::new()];
+        assert_eq!(
+            build_prompt(Language::En, &v),
+            "A work meeting about software, clients and deadlines. Muninn, GrowthQ"
+        );
+        assert_eq!(build_prompt(Language::Auto, &v), "Muninn, GrowthQ");
+        assert_eq!(build_prompt(Language::Auto, &[]), "");
+        assert!(build_prompt(Language::Sr, &[]).starts_with("Sastanak na srpskom"));
+    }
+
+    #[test]
+    fn prompt_vocabulary_is_capped_at_word_boundaries() {
+        let v: Vec<String> = (0..200).map(|i| format!("rec{i:03}")).collect();
+        let p = build_prompt(Language::Auto, &v);
+        assert!(p.chars().count() <= VOCABULARY_MAX_CHARS);
+        assert!(p.ends_with(|c: char| c.is_ascii_digit()), "cut mid-separator: {p:?}");
+        // Whole words only: every piece is a full "recNNN".
+        assert!(p.split(", ").all(|w| w.len() == 6));
+    }
+
+    /// Benchmark, needs the models in the app data folder and a recording; skipped otherwise.
+    /// Run: `cargo test --manifest-path src-tauri/Cargo.toml bench_transcribe -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_transcribe() {
+        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+            println!("skip: HOME not set");
+            return;
+        };
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let model = models.join(crate::models::TURBO.name);
+        let vad = models.join(crate::models::VAD.name);
+        if !model.exists() || !vad.exists() {
+            println!("skip: model files missing in {}", models.display());
+            return;
+        }
+        let raw = home.join("Meetings/raw");
+        let newest = std::fs::read_dir(&raw)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with("_them.wav"))
+            })
+            .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        let Some(wav) = newest else {
+            println!("skip: no *_them.wav in {}", raw.display());
+            return;
+        };
+        let audio_s = hound::WavReader::open(&wav)
+            .map(|r| f64::from(r.duration()) / f64::from(r.spec().sample_rate))
+            .expect("read wav header");
+        let cancel = AtomicBool::new(false);
+        let t0 = std::time::Instant::now();
+        let segs = transcribe_track(
+            &model,
+            &vad,
+            &wav,
+            Speaker::Others,
+            Language::Sr,
+            &[],
+            |p| println!("progress {p}%"),
+            &cancel,
+        )
+        .expect("transcribe");
+        let wall = t0.elapsed().as_secs_f64();
+        println!(
+            "{}: audio {audio_s:.1} s, wall {wall:.1} s, real-time factor {:.2}x, {} segments",
+            wav.display(),
+            audio_s / wall,
+            segs.len()
+        );
+    }
+}

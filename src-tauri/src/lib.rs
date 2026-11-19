@@ -3,6 +3,7 @@ mod commands;
 mod error;
 mod models;
 mod state;
+mod transcribe;
 mod tray;
 
 use tauri::Manager;

@@ -19,6 +19,10 @@ pub enum AppError {
     DownloadInProgress,
     #[error("download cancelled")]
     DownloadCancelled,
+    #[error("transcription failed: {message}")]
+    Transcribe { message: String },
+    #[error("transcription cancelled")]
+    TranscribeCancelled,
     #[error("file error: {message}")]
     Io { message: String },
     #[error("internal error: {message}")]
