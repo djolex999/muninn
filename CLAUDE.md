@@ -1,9 +1,9 @@
 # Muninn
 
-macOS menu bar app for meeting notes (Tauri v2, React + TypeScript strict, Rust). Single user, this Mac only. The spec is `BRIEF.md`: read it first. Reference only, never ship: `meet.py` and `design/*.dc.html`.
+macOS menu bar app for meeting notes (Tauri v2, React + TypeScript strict, Rust). Single user, this Mac only. The spec is `BRIEF.md` (core, M0 to M5) plus `BRIEF2.md` (note contract, M6 to M12): read both first. Reference only, never ship: `meet.py` and `design/*.dc.html`.
 
 ## Rules
-- Follow the milestones M0 to M6 in BRIEF.md. Stop after each and report what you verified and how.
+- Follow the milestones in BRIEF.md (M0 to M5) and BRIEF2.md (the note contract first, then M6 and M7; M8 to M12 only after two weeks of daily use). Stop after each and report what you verified and how.
 - Structure approved 2026-11-18. System audio is our own global Core Audio tap (`capture/tap.rs`, objc2-core-audio); cpal's loopback is not used (device-bound, treats headsets as mics). The mic stays on cpal. Test from the signed bundle (tasks/lessons.md). See handoff.md.
 - pnpm, TypeScript strict (no `any`). Verify current crate APIs before using them.
 - Never edit `.env` files. No secrets in the repo: the Claude API key lives in the Keychain.

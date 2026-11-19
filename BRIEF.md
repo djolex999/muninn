@@ -1,6 +1,6 @@
-> App name: **Muninn**. This brief calls the app "meet" and the CLI `meet.py`; the app, repo and bundle are named Muninn.
+# Build: Muninn, a macOS menu bar app for meeting notes (Tauri v2)
 
-# Build: meet, a macOS menu bar app for meeting notes (Tauri v2)
+Name: **Muninn** (Odin's raven of memory). productName `Muninn`, bundle id `rs.growthq.muninn`, repo `muninn`. Notes keep the same format as meet.py.
 
 ## Context
 `meet.py` (in repo root, reference only, do not ship it) is a working Python CLI: it records two tracks (mic = "Ja", system audio via BlackHole = "Oni"), transcribes locally with Whisper large-v3-turbo, summarizes with Claude or Ollama, and writes a Markdown note to Obsidian.
@@ -8,7 +8,7 @@
 Port it to a native-feeling macOS menu bar app for me (MacBook Pro, Apple Silicon, single user, nobody else will run it). Drop Python and BlackHole entirely. No bot ever joins a call: all capture is local on this Mac. macOS only, no cross-platform abstractions beyond what keeps the code clean.
 
 ## Design
-The UI is designed already: `design/*.dc.html` (5 screens: popover ready, popover recording, popover making notes, meetings window, settings). Treat them as the visual spec: match layout, copy, spacing, colors (neutral greys, #D92D20 only for recording) and Inter as a stand-in for the system font (use -apple-system in the app). Rebuild them as React components; don't ship the .dc.html files.
+The UI is designed already: `design/*.dc.html` (see design/README.md; the core screens are popover ready, popover recording, popover making notes, meetings window, settings). Treat them as the visual spec: match layout, copy, spacing, colors (neutral greys, #D92D20 only for recording) and Inter as a stand-in for the system font (use -apple-system in the app). Rebuild them as React components; don't ship the .dc.html files.
 
 Optimize for "I use it on real calls this week". Flag anything that smells like over-engineering.
 
@@ -63,7 +63,7 @@ src/                           React: popover, meetings list, note view, setting
 - M3: Claude + Ollama summarizers, Keychain key, rerun summary
 - M4: global shortcut, notifications, meetings list, settings
 - M5: `pnpm tauri build` produces an .app I can drop in /Applications; README with the permission steps
-- M6 (after I've used it for a week): commitments ledger, one view of every "Ja" and "Oni" action item across all notes (parsed from the Akcije checkboxes), grouped by meeting, overdue first, ticking a box writes back to the note file
+- M6 and later: see muninn-prompt-v2-additions.md (do its section 0, the note format contract, before M2)
 
 ## Acceptance
 - A 30-minute Meet call gives a note with both "Ja" and "Oni" lines, ready within 3 minutes of Stop
