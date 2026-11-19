@@ -84,4 +84,5 @@ open(report, "w").write(text)
 open(ledger, "a").write(f"{datetime.datetime.now():%Y-%m-%d %H:%M},{job},{cost:.4f}\n")
 print(text)
 print(f"\n== {job}: cost {cost:.2f} USD, turns {r.get('num_turns')}, error={r.get('is_error')}")
+sys.exit(7 if r.get("is_error") else 0)  # a failed job must stop `run.sh plan && chain.sh`
 PY

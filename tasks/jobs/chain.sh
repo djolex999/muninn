@@ -17,6 +17,7 @@ jobs=("$@")
 if [ ${#jobs[@]} -eq 0 ]; then
   while IFS= read -r j; do [ -n "$j" ] && jobs+=("$j"); done < <(grep -v '^[[:space:]]*$' tasks/jobs/ORDER.txt)
 fi
+[ ${#jobs[@]} -gt 0 ] || { echo "no jobs to run (tasks/jobs/ORDER.txt missing or empty: did the plan job finish?)" >&2; exit 1; }
 # Files a job must not change, because the chain runs them next (arbitrary code otherwise).
 protected=(scripts tasks/jobs/run.sh tasks/jobs/chain.sh tasks/jobs/_rules.md tasks/jobs/plan.md src-tauri/build.rs)
 for job in "${jobs[@]}"; do
