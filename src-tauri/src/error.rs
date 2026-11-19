@@ -7,6 +7,28 @@ use specta::Type;
 pub enum AppError {
     #[error("name must not be empty")]
     EmptyName,
+    #[error("already recording")]
+    AlreadyRecording,
+    #[error("not recording")]
+    NotRecording,
+    #[error("capture failed: {message}")]
+    Capture { message: String },
+    #[error("file error: {message}")]
+    Io { message: String },
     #[error("internal error: {message}")]
     Internal { message: String },
+}
+
+impl AppError {
+    pub fn capture(message: impl std::fmt::Display) -> Self {
+        Self::Capture {
+            message: message.to_string(),
+        }
+    }
+
+    pub fn io(message: impl std::fmt::Display) -> Self {
+        Self::Io {
+            message: message.to_string(),
+        }
+    }
 }

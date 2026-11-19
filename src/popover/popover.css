@@ -8,7 +8,7 @@
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .popover__head {
@@ -39,26 +39,202 @@
   letter-spacing: -0.2px;
 }
 
-.popover__reply {
-  margin: 0;
+.popover__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--recording);
+  box-shadow: 0 0 0 4px rgba(217, 45, 32, 0.18);
+}
+
+.popover__state {
   font-size: 13px;
+  font-weight: 600;
+  color: #b42318;
+}
+
+.popover__title {
+  margin-left: auto;
+  font-size: 12px;
   color: var(--ink-2);
 }
 
-.popover__probe {
-  height: 36px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
+.popover__clock {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 2px;
+}
+
+.popover__time {
+  font-size: 48px;
+  font-weight: 600;
+  letter-spacing: -1.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.popover__meters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.popover__actions,
+.popover__form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.popover__actions {
+  margin-top: auto;
+}
+
+.popover__hint {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.popover__error {
+  margin: 0;
+  font-size: 12px;
+  color: #b42318;
+}
+
+.popover__done {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
 }
 
 .popover__report {
   margin: 0;
   font-size: 11px;
   white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.field__input {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
   color: var(--ink);
+  background: var(--bg);
+}
+
+.btn {
+  height: 48px;
+  border: none;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  color: #fff;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.btn--record {
+  background: var(--recording);
+}
+
+.btn--stop {
+  background: var(--ink);
+}
+
+.btn--ghost {
+  height: 40px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.btn--danger {
+  color: #b42318;
+}
+
+.btn__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.btn__square {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: #fff;
+}
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meter__head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.meter__label {
+  font-weight: 600;
+}
+
+.meter__device {
+  color: var(--ink-2);
+}
+
+.meter__device--warn {
+  color: #b42318;
+  font-weight: 600;
+}
+
+.meter__bars {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  height: 28px;
+}
+
+.meter__bar {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: #c7c7cc;
+}
+
+.meter__bar--on {
+  height: 22px;
+  background: var(--ink);
 }

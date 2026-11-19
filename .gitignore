@@ -11,3 +11,5 @@ src-tauri/gen/
 .klin/tmp/
 .klin/reports/
 !tasks/lessons.md
+*.key
+.anthropic-api-key

@@ -4,7 +4,7 @@ macOS menu bar app for meeting notes (Tauri v2, React + TypeScript strict, Rust)
 
 ## Rules
 - Follow the milestones M0 to M6 in BRIEF.md. Stop after each and report what you verified and how.
-- Structure and system-audio approach approved 2026-11-18 (Core Audio process tap via cpal, direct global tap as fallback). See handoff.md.
+- Structure approved 2026-11-18. System audio is our own global Core Audio tap (`capture/tap.rs`, objc2-core-audio); cpal's loopback is not used (device-bound, treats headsets as mics). The mic stays on cpal. Test from the signed bundle (tasks/lessons.md). See handoff.md.
 - pnpm, TypeScript strict (no `any`). Verify current crate APIs before using them.
 - Never edit `.env` files. No secrets in the repo: the Claude API key lives in the Keychain.
 - Checks: `cargo clippy -- -D warnings` (in `src-tauri`) and `pnpm tsc --noEmit`. Wire them into `scripts/check.sh` at M0.

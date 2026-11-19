@@ -1,14 +1,24 @@
+mod capture;
 mod commands;
 mod error;
-mod probe;
+mod state;
 mod tray;
 
-use tauri_specta::{collect_commands, Builder};
+use tauri::Manager;
+use tauri_specta::{collect_commands, collect_events, Builder};
 
 const BINDINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/bindings.ts");
 
 fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![commands::ping, probe::permission_probe])
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            commands::ping,
+            commands::start_recording,
+            commands::stop_recording,
+            commands::discard_recording,
+            commands::recording_status,
+        ])
+        .events(collect_events![capture::session::Levels])
 }
 
 pub fn run() {
@@ -25,6 +35,7 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
+            app.manage(state::AppState::default());
             // Menu bar app: no Dock icon, no app menu.
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;

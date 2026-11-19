@@ -2,51 +2,104 @@
 
 import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 import type { InvokeOptions } from "@tauri-apps/api/core";
+import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
 	/**  M0 round-trip: proves types flow Rust -> bindings.ts -> React. */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<PingReply>("ping", { name }, options),
-	permissionProbe: (chime: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ProbeReport_Serialize>("permission_probe", { chime }, options),
+	startRecording: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo>("start_recording", { title }, options),
+	stopRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingResult>("stop_recording", undefined, options),
+	/**  Stop and delete both files. */
+	discardRecording: (options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_recording", undefined, options),
+	recordingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingStatus_Serialize>("recording_status", undefined, options),
+};
+
+/** Events */
+export const events = {
+	levels: makeEvent<Levels, Levels>("levels"),
 };
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+
+export type Levels = {
+	elapsed_ms: number,
+	me_peak: number | null,
+	them_peak: number | null,
+	/**  Milliseconds since the track's last callback. Large means idle or no permission (L1). */
+	me_idle_ms: number,
+	them_idle_ms: number,
+};
 
 export type PingReply = {
 	message: string,
 	app_version: string,
 };
 
-export type ProbeReport = ProbeReport_Serialize | ProbeReport_Deserialize;
-
-export type ProbeReport_Deserialize = {
-	mic: ProbeTrack_Deserialize,
-	system: ProbeTrack_Deserialize,
-};
-
-export type ProbeReport_Serialize = {
-	mic: ProbeTrack_Serialize,
-	system: ProbeTrack_Serialize,
-};
-
-export type ProbeTrack = ProbeTrack_Serialize | ProbeTrack_Deserialize;
-
-export type ProbeTrack_Deserialize = {
-	device?: string | null,
-	frames: number,
-	peak: number | null,
-	/**  Non-fatal buffer under/overruns reported by Core Audio during the probe. */
+export type RecordingResult = {
+	title: string,
+	me_path: string,
+	them_path: string,
+	duration_ms: number,
 	xruns: number,
-	error?: string | null,
+	me_gaps: number,
+	them_gaps: number,
+	/**  16 kHz frames written per track; equal (within a frame or two) when aligned. */
+	me_frames: number,
+	them_frames: number,
+	/**
+	 *  The microphone that was actually recorded, its channel count and per-channel peaks
+	 *  (before the mono downmix): explains a quiet "Me" track.
+	 */
+	mic_device: string,
+	mic_channels: number,
+	mic_channel_peaks: (number | null)[],
 };
 
-export type ProbeTrack_Serialize = {
-	device: string | null,
-	frames: number,
-	peak: number | null,
-	/**  Non-fatal buffer under/overruns reported by Core Audio during the probe. */
-	xruns: number,
-	error: string | null,
+export type RecordingStatus = RecordingStatus_Serialize | RecordingStatus_Deserialize;
+
+export type RecordingStatus_Deserialize = {
+	active: boolean,
+	title?: string | null,
+	mic_device?: string | null,
+	elapsed_ms: number,
 };
+
+export type RecordingStatus_Serialize = {
+	active: boolean,
+	title: string | null,
+	mic_device: string | null,
+	elapsed_ms: number,
+};
+
+export type StartInfo = {
+	mic_device: string,
+};
+
+/* Tauri Specta runtime */
+type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
+
+type EventEmitTo<T> = [T] extends [null] ? (target: __TAURI_EVENT.EventTarget | string) => Promise<void> : (target: __TAURI_EVENT.EventTarget | string, payload: T) => Promise<void>;
+
+function makeEvent<TListen, TEmit = TListen>(name: string, serialize?: (payload: TEmit) => unknown, deserialize?: (payload: any) => TListen) {
+    const mapEvent = (cb: __TAURI_EVENT.EventCallback<TListen>) => (event: __TAURI_EVENT.Event<any>) => cb({ ...event, payload: deserialize ? deserialize(event.payload) : event.payload });
+    const mapPayload = (payload: TEmit) => serialize ? serialize(payload) : payload;
+
+    const base = {
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => __TAURI_EVENT.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => __TAURI_EVENT.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => __TAURI_EVENT.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    };
+
+    const fn = (target: import("@tauri-apps/api/webview").Webview | import("@tauri-apps/api/window").Window) => ({
+        listen: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.listen(name, mapEvent(cb)),
+        once: (cb: __TAURI_EVENT.EventCallback<TListen>) => target.once(name, mapEvent(cb)),
+        emit: ((payload: TEmit) => target.emit(name, mapPayload(payload)) as unknown) as EventEmit<TEmit>,
+        emitTo: ((to: __TAURI_EVENT.EventTarget | string, payload: TEmit) => target.emitTo(to, name, mapPayload(payload)) as unknown) as EventEmitTo<TEmit>
+    });
+
+    return Object.assign(fn, base);
+}
