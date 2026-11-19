@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { commands, type NoteView_Serialize, type ParsedNoteLine_Serialize, type Tag } from "../bindings";
 import { describeError } from "../popover/useRecorder";
@@ -17,6 +17,15 @@ import {
 } from "./groupByLine";
 
 const NOTE_KEY = "notepad-note";
+
+/**
+ * Note Markdown is model output: a remote `![](https://…)` would load when shown, and a link would
+ * navigate the webview. Images are dropped and links render as plain text.
+ */
+export const SAFE_MARKDOWN_COMPONENTS: Components = {
+  img: () => null,
+  a: ({ children }) => <span>{children}</span>,
+};
 
 type View = "mine" | "enhanced" | "transcript";
 
@@ -116,7 +125,7 @@ function Enhanced({ note, onJump }: { note: NoteView_Serialize; onJump: (s: numb
       <section className="np-plain">
         <h2 className="np-sub">Summary</h2>
         <div className="np-secondary">
-          <Markdown remarkPlugins={[remarkGfm]}>{stripMarkers(note.summary_md)}</Markdown>
+          <Markdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>{stripMarkers(note.summary_md)}</Markdown>
         </div>
       </section>
     );

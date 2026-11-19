@@ -181,4 +181,47 @@ mod tests {
             .export(specta_typescript::Typescript::default(), super::BINDINGS_PATH)
             .expect("failed to export TypeScript bindings");
     }
+
+    fn directive<'a>(csp: &'a str, name: &str) -> Option<&'a str> {
+        csp.split(';')
+            .map(str::trim)
+            .find_map(|d| d.strip_prefix(name).filter(|r| r.starts_with(' ')))
+    }
+
+    /// B3: the webview has a real CSP (it was `null`), release and dev.
+    #[test]
+    fn csp_is_set_and_locked_down() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json parses");
+        let security = &conf["app"]["security"];
+        for key in ["csp", "devCsp"] {
+            let csp = security[key].as_str().unwrap_or_else(|| panic!("{key} must be a string"));
+            assert_eq!(directive(csp, "default-src"), Some(" 'self'"), "{key}: default-src");
+            // Remote images and scripts must not load.
+            let img = directive(csp, "img-src").expect("img-src");
+            assert!(!img.contains("http") && !img.contains('*'), "{key}: img-src {img}");
+            let connect = directive(csp, "connect-src").expect("connect-src");
+            assert!(!connect.contains('*') && !connect.contains("https:"), "{key}: connect-src {connect}");
+            assert!(!csp.contains("unsafe-eval"), "{key}: unsafe-eval");
+            assert_eq!(directive(csp, "object-src"), Some(" 'none'"), "{key}: object-src");
+        }
+        // Release scripts: own bundle only.
+        let csp = security["csp"].as_str().expect("csp");
+        assert_eq!(directive(csp, "script-src"), Some(" 'self'"));
+    }
+
+    /// B3: both Markdown renderers pass the components that drop `img` and flatten links.
+    #[test]
+    fn markdown_renderers_use_safe_components() {
+        let doc = include_str!("../../src/notepad/NoteDoc.tsx");
+        let pane = include_str!("../../src/meetings/NoteViewPane.tsx");
+        assert!(doc.contains("img: () => null"), "NoteDoc must drop img");
+        assert!(doc.contains("a: ({ children }) =>"), "NoteDoc must render links as text");
+        for (name, src) in [("NoteDoc.tsx", doc), ("NoteViewPane.tsx", pane)] {
+            for line in src.lines().filter(|l| l.contains("<Markdown")) {
+                assert!(line.contains("components={SAFE_MARKDOWN_COMPONENTS}"), "{name}: {line}");
+            }
+            assert!(src.contains("<Markdown"), "{name}: no Markdown found");
+        }
+    }
 }

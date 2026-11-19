@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import { commands, type NoteView_Serialize } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
-import { hasTickedAction, RERUN_WARNING } from "../notepad/NoteDoc";
+import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
 import { NOTES_KEY } from "../shared/useNotes";
 import { isFollowUp, splitSections } from "./sections";
 
@@ -35,7 +35,7 @@ function Summary({ markdown }: { markdown: string }) {
               </div>
             )}
             <div className="mt-md">
-              <Markdown remarkPlugins={[remarkGfm]}>{s.body}</Markdown>
+              <Markdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>{s.body}</Markdown>
             </div>
           </section>
         );
