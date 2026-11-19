@@ -11,7 +11,11 @@ fi
 if [ -n "$(git status --porcelain)" ]; then
   git add -A && git commit -q -m "chore: v2 spec, design files and job specs"
 fi
-jobs=("$@"); if [ ${#jobs[@]} -eq 0 ]; then mapfile -t jobs < <(grep -v '^[[:space:]]*$' tasks/jobs/ORDER.txt); fi
+# macOS bash 3.2 has no mapfile: read the order file with a loop.
+jobs=("$@")
+if [ ${#jobs[@]} -eq 0 ]; then
+  while IFS= read -r j; do [ -n "$j" ] && jobs+=("$j"); done < <(grep -v '^[[:space:]]*$' tasks/jobs/ORDER.txt)
+fi
 for job in "${jobs[@]}"; do
   echo "=================== $job"
   tasks/jobs/run.sh "$job"

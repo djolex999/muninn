@@ -53,6 +53,8 @@ try:
     r = json.loads(raw)
 except Exception:
     print(raw[-4000:]); print("!! could not parse the JSON output"); sys.exit(0)
+if isinstance(r, list):  # some versions print an array of events: take the final result event
+    r = next((e for e in reversed(r) if isinstance(e, dict) and "result" in e), {})
 cost = r.get("total_cost_usd") or r.get("cost_usd") or 0
 text = r.get("result") or ""
 open(report, "w").write(text)
