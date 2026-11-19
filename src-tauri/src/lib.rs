@@ -1,6 +1,7 @@
 mod capture;
 mod commands;
 mod error;
+mod keychain;
 mod models;
 mod notes;
 mod pipeline;
@@ -30,6 +31,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pipeline_status,
             commands::cancel_pipeline,
             commands::reprocess,
+            commands::set_claude_key,
+            commands::has_claude_key,
+            commands::clear_claude_key,
+            commands::rerun_summary,
         ])
         .events(collect_events![
             capture::session::Levels,

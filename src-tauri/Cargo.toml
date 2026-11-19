@@ -34,3 +34,4 @@ futures-util = "0.3.34"
 whisper-rs = { version = "0.16.0", features = ["metal"] }
 chrono = "0.4.45"
 chrono-tz = "0.10.4"
+keyring = "4.2.0"

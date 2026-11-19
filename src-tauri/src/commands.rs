@@ -7,9 +7,12 @@ use tauri::{AppHandle, State};
 
 use crate::capture::session::{self, RecordingResult, RecordingStatus, StopMode};
 use crate::error::AppError;
+use crate::keychain;
 use crate::models::{self, ModelsStatus};
 use crate::pipeline::PipelineUpdate;
+use crate::settings::Settings;
 use crate::state::AppState;
+use crate::summarize::{self, RerunResult};
 
 #[derive(Debug, Serialize, Type)]
 pub struct StartInfo {
@@ -124,6 +127,53 @@ pub fn reprocess(
         .pipeline
         .reprocess(PathBuf::from(me_path), PathBuf::from(them_path), title)
         .map(|_| ())
+}
+
+/// Stores the Claude API key in the Keychain. The key is never returned by any command.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_claude_key(key: String) -> Result<(), AppError> {
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Err(AppError::Keychain {
+            message: "the API key must not be empty".to_owned(),
+        });
+    }
+    blocking(move || keychain::set_key(&key)).await
+}
+
+/// Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread.
+#[tauri::command]
+#[specta::specta]
+pub async fn has_claude_key() -> Result<bool, AppError> {
+    blocking(|| keychain::get_key().map(|k| k.is_some_and(|k| !k.trim().is_empty()))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_claude_key() -> Result<(), AppError> {
+    blocking(keychain::clear_key).await
+}
+
+/// Summarizes the transcript stored in the note again and replaces the note's summary. On
+/// failure the note is untouched and the error is returned.
+#[tauri::command]
+#[specta::specta]
+pub async fn rerun_summary(note_path: String) -> Result<RerunResult, AppError> {
+    let settings = Settings::default();
+    // The key is read only when the engine is Claude. That read may block this worker thread
+    // on a Keychain prompt; the other runtime threads keep running.
+    summarize::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path)).await
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Internal {
+            message: e.to_string(),
+        })?
 }
 
 /// Stop and delete both files.

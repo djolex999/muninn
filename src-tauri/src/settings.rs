@@ -17,7 +17,19 @@ pub enum Summarizer {
     Ollama,
 }
 
+impl Summarizer {
+    /// The value written to the `summary_engine` frontmatter key.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Ollama => "ollama",
+        }
+    }
+}
+
+/// `#[serde(default)]` on the struct: a settings file written by an older build still loads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// May start with `~/`; use `notes_dir()`.
     pub notes_folder: String,
@@ -26,6 +38,12 @@ pub struct Settings {
     /// Stays false until M4 is verified: nothing deletes audio before then (the pipeline does
     /// not read this flag yet).
     pub delete_audio_after_note: bool,
+    pub claude_model: String,
+    pub ollama_model: String,
+    /// Base URL of the Ollama server, no trailing path.
+    pub ollama_url: String,
+    /// Names and terms the summarizer must spell exactly (persistence and UI come in M4).
+    pub vocabulary: Vec<String>,
 }
 
 impl Default for Settings {
@@ -35,6 +53,10 @@ impl Default for Settings {
             language: Language::Sr,
             summarizer: Summarizer::Claude,
             delete_audio_after_note: false,
+            claude_model: "claude-sonnet-5-5".to_owned(),
+            ollama_model: "qwen3:14b".to_owned(),
+            ollama_url: "http://localhost:11434".to_owned(),
+            vocabulary: Vec::new(),
         }
     }
 }
@@ -62,6 +84,21 @@ mod tests {
         assert_eq!(s.language, Language::Sr);
         assert_eq!(s.summarizer, Summarizer::Claude);
         assert!(!s.delete_audio_after_note);
+        assert_eq!(s.claude_model, "claude-sonnet-5-5");
+        assert_eq!(s.ollama_model, "qwen3:14b");
+        assert_eq!(s.ollama_url, "http://localhost:11434");
+        assert!(s.vocabulary.is_empty());
+    }
+
+    #[test]
+    fn older_settings_json_still_loads() {
+        let old = r#"{"notes_folder":"/tmp/n","language":"Sr","summarizer":"Ollama","delete_audio_after_note":false}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.notes_folder, "/tmp/n");
+        assert_eq!(s.summarizer, Summarizer::Ollama);
+        assert_eq!(s.claude_model, "claude-sonnet-5-5");
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, Settings::default());
     }
 
     #[test]

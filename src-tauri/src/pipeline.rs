@@ -1,4 +1,4 @@
-//! After Stop: transcribe both tracks, summarize (stub until M3), write the note. One job at a
+//! After Stop: transcribe both tracks, summarize (Claude or Ollama), write the note. One job at a
 //! time on a worker thread; a new recording may start while a job runs. Every stage is emitted
 //! as a typed `PipelineUpdate`, and the last one is kept so a re-created popover can resync.
 //!
@@ -21,7 +21,8 @@ use crate::error::AppError;
 use crate::models;
 use crate::notes::{self, NoteMeta};
 use crate::settings::Settings;
-use crate::summarize;
+use crate::keychain;
+use crate::summarize::{self, Summary};
 use crate::transcribe::{self, Segment, Speaker};
 
 /// A `them` file this small holds no audio (a bare WAV header), as in meet.py.
@@ -74,7 +75,7 @@ pub fn run_job(
     job: &Job,
     settings: &Settings,
     transcribe: &mut TranscribeFn<'_>,
-    summarize: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    summarize: &dyn Fn(&str, &str) -> Result<Summary, AppError>,
     emit: &mut dyn FnMut(Stage),
 ) -> Result<PathBuf, AppError> {
     let mut tracks = vec![(Speaker::Me, job.me_path.as_path())];
@@ -109,10 +110,10 @@ pub fn run_job(
     let transcript = transcribe::render_transcript(&segments);
 
     emit(Stage::Summarizing);
-    // M3: the real summarizers will also say which engine produced the text.
-    let (summary_md, engine): (String, Option<&str>) = match summarize(&job.title, &transcript) {
-        Ok(md) => (md, None),
-        Err(e) => (summarize::failure_text(&e.to_string()), None),
+    // A failed summary still produces a note; its `summary_engine` is the engine that was tried.
+    let (summary_md, engine) = match summarize(&job.title, &transcript) {
+        Ok(s) => (s.markdown, s.engine),
+        Err(e) => (summarize::failure_text(&e.to_string()), settings.summarizer.as_str()),
     };
 
     emit(Stage::WritingNote);
@@ -122,7 +123,7 @@ pub fn run_job(
         job.started,
         duration_min,
         settings.language.label(),
-        engine,
+        Some(engine),
         false,
     );
     notes::write_note(&settings.notes_dir()?, job.started, &meta, &summary_md, &transcript)
@@ -282,8 +283,19 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             &shared.cancel,
         )
     };
-    let stub = |_: &str, _: &str| Ok(summarize::stub());
-    match run_job(job, &settings, &mut transcriber, &stub, &mut emit) {
+    // The note's date in Belgrade, so "do petka" resolves against the meeting, not today.
+    let date = job.started.with_timezone(&Belgrade).date_naive();
+    let summarizer = |title: &str, transcript: &str| {
+        tauri::async_runtime::block_on(summarize::summarize(
+            &settings,
+            &keychain::get_key,
+            title,
+            transcript,
+            &settings.vocabulary,
+            date,
+        ))
+    };
+    match run_job(job, &settings, &mut transcriber, &summarizer, &mut emit) {
         Ok(path) => emit(Stage::Done {
             note_path: path.to_string_lossy().into_owned(),
         }),
@@ -341,6 +353,13 @@ mod tests {
         }
     }
 
+    fn ok_summary() -> Summary {
+        Summary {
+            markdown: "## Sažetak\n\nTekst.".to_owned(),
+            engine: "claude",
+        }
+    }
+
     /// Fake transcriber: reports 50 and 100 percent, returns one line per speaker.
     fn fake(speaker: Speaker, _: &Path, progress: &mut dyn FnMut(u8)) -> Result<Vec<Segment>, AppError> {
         progress(50);
@@ -360,7 +379,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut fake,
-            &|_, _| Ok(summarize::stub()),
+            &|_, _| Ok(ok_summary()),
             &mut |s| stages.push(s),
         )
         .unwrap();
@@ -383,7 +402,8 @@ mod tests {
         assert_eq!(note.meta.duration_min, 38);
         assert_eq!(note.meta.date, "2026-11-19T09:05:00+01:00");
         assert_eq!(note.transcript, "[00:00] Oni: Zdravo\n[00:05] Ja: Cao");
-        assert!(note.summary_md.contains("Sažetak nije uključen (M3)."));
+        assert_eq!(note.summary_md, "## Sažetak\n\nTekst.");
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -392,7 +412,7 @@ mod tests {
         let dir = temp_dir("solo");
         let job = job(&dir, false);
         let mut stages = Vec::new();
-        run_job(&job, &settings(&dir), &mut fake, &|_, _| Ok(summarize::stub()), &mut |s| {
+        run_job(&job, &settings(&dir), &mut fake, &|_, _| Ok(ok_summary()), &mut |s| {
             stages.push(s)
         })
         .unwrap();
@@ -425,7 +445,12 @@ mod tests {
         )
         .unwrap();
         let note = notes::read_note(&path).unwrap();
-        assert!(note.summary_md.contains("Sažetak nije uspeo: summary failed: no key"));
+        assert_eq!(
+            note.summary_md,
+            "## Sažetak\n\nSažetak nije uspeo: summary failed: no key\nPokreni ponovo: Rerun summary u aplikaciji."
+        );
+        // The engine that was attempted (the default is Claude), not null.
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
         assert!(note.transcript.contains("Ja: Cao"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -438,7 +463,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut |_, _, _| Ok(Vec::new()),
-            &|_, _| Ok(summarize::stub()),
+            &|_, _| Ok(ok_summary()),
             &mut |_| {},
         )
         .unwrap_err();
@@ -457,7 +482,7 @@ mod tests {
             &job,
             &settings(&dir),
             &mut |_, _, _| Err(AppError::TranscribeCancelled),
-            &|_, _| Ok(summarize::stub()),
+            &|_, _| Ok(ok_summary()),
             &mut |s| stages.push(s),
         )
         .unwrap_err();

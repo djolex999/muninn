@@ -411,6 +411,103 @@ pub fn read_note(path: &Path) -> Result<Note, AppError> {
     parse_note(&text)
 }
 
+// ---------- replacing the summary ----------
+
+const NOTES_HEADING: &str = "## Moje beleške";
+
+/// `text` with only the summary region and the `summary_engine` frontmatter line replaced. The
+/// region runs from the line after `# Title` and its blank line up to, not including, the first
+/// `## Moje beleške` heading, or the transcript callout when there is none. Every other byte
+/// stays as it was.
+pub fn replace_summary_text(
+    text: &str,
+    new_summary_md: &str,
+    engine: &str,
+) -> Result<String, AppError> {
+    let new_summary = new_summary_md.trim_end();
+    if new_summary.trim().is_empty() {
+        return Err(note_err("the new summary is empty"));
+    }
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| note_err("note has no closed frontmatter"))?;
+    // End of the frontmatter's last line, newline included.
+    let front_end = 4 + close + 1;
+    let body_start = front_end + "---\n".len();
+
+    // Offset of the line after `# Title`.
+    let mut offset = body_start;
+    let mut heading_end = None;
+    for line in text[body_start..].split_inclusive('\n') {
+        offset += line.len();
+        if line.starts_with("# ") {
+            heading_end = Some(offset);
+            break;
+        }
+    }
+    let heading_end = heading_end.ok_or_else(|| note_err("note has no `# Title` line"))?;
+    let region_start = if text[heading_end..].starts_with('\n') {
+        heading_end + 1
+    } else {
+        heading_end
+    };
+
+    // The first of the two markers ends the region, so a notepad that someone moved below the
+    // callout can never make the region swallow the transcript.
+    let mut offset = region_start;
+    let mut region_end = None;
+    for line in text[region_start..].split_inclusive('\n') {
+        let trimmed = line.trim_end();
+        if trimmed == NOTES_HEADING || trimmed.starts_with(CALLOUT) {
+            region_end = Some(offset);
+            break;
+        }
+        offset += line.len();
+    }
+    let region_end = region_end
+        .ok_or_else(|| note_err("note has no `## Moje beleške` heading or transcript callout"))?;
+
+    let mut front = text[..front_end].to_owned();
+    let mut line_start = 0;
+    let mut engine_line = None;
+    for line in front.split_inclusive('\n') {
+        if line.starts_with("summary_engine:") {
+            engine_line = Some(line_start..line_start + line.trim_end_matches('\n').len());
+            break;
+        }
+        line_start += line.len();
+    }
+    if let Some(range) = engine_line {
+        front.replace_range(range, &format!("summary_engine: {engine}"));
+    }
+
+    Ok(format!(
+        "{front}{}{new_summary}\n\n{}",
+        &text[front_end..region_start],
+        &text[region_end..]
+    ))
+}
+
+/// Rewrites the summary of the note at `path` (see `replace_summary_text`). Atomic: the new text
+/// goes to a temp file in the same folder, then is renamed over the note. On any error the note
+/// is untouched.
+pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Result<(), AppError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let updated = replace_summary_text(&text, new_summary_md, engine)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| note_err(format!("{} has no file name", path.display())))?
+        .to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.muninn-tmp"));
+    let result = std::fs::write(&tmp, updated.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        AppError::io(format!("{}: {e}", path.display()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,5 +678,80 @@ Tekst.\n\
     fn reader_rejects_non_muninn_files() {
         assert!(parse_note("# just markdown\n").is_err());
         assert!(parse_note("---\ntitle: x\n---\n\nbody\n").is_err());
+    }
+
+    const OLD_SUMMARY: &str = "## Sažetak\n\nSažetak nije uspeo: no key\nPokreni ponovo: Rerun summary u aplikaciji.";
+    const NEW_SUMMARY: &str = "## Sažetak\n\nNovo.\n\n## Akcije\n- [ ] Ja: poslati (rok: 2026-11-20)\n";
+    const TRANSCRIPT: &str = "[00:00] Oni: Zdravo\n[00:05] Ja: Cao\n[01:00] Oni: ## Moje beleške";
+
+    fn meta_with(engine: Option<&str>) -> NoteMeta {
+        NoteMeta::meeting("Rivian prep", started(), 38, "sr", engine, false)
+    }
+
+    #[test]
+    fn replace_summary_changes_only_the_summary_and_the_engine_line() {
+        let old = render_note(&meta_with(Some("claude")), OLD_SUMMARY, TRANSCRIPT);
+        let new = replace_summary_text(&old, NEW_SUMMARY, "ollama").unwrap();
+        // Golden: exactly the note the writer would have produced with the new summary.
+        assert_eq!(new, render_note(&meta_with(Some("ollama")), NEW_SUMMARY, TRANSCRIPT));
+        assert!(new.contains("summary_engine: ollama\n"));
+        assert!(!new.contains("Sažetak nije uspeo"));
+        // A transcript line that looks like the notepad heading is quoted, so it is not a marker.
+        assert!(new.ends_with("> [01:00] Oni: ## Moje beleške\n"));
+    }
+
+    #[test]
+    fn replace_summary_sets_a_null_engine() {
+        let old = render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT);
+        assert!(old.contains("summary_engine: null\n"));
+        let new = replace_summary_text(&old, NEW_SUMMARY, "claude").unwrap();
+        assert_eq!(new, render_note(&meta_with(Some("claude")), NEW_SUMMARY, TRANSCRIPT));
+    }
+
+    #[test]
+    fn replace_summary_keeps_a_notepad_section_byte_for_byte() {
+        let notes = "## Moje beleške\n\nmoje *beleške*\n- tačka\n\n## Još jedan naslov\nnešto";
+        let old = render_note(&meta_with(Some("claude")), &format!("{OLD_SUMMARY}\n\n{notes}"), TRANSCRIPT);
+        let new = replace_summary_text(&old, NEW_SUMMARY, "claude").unwrap();
+        let expected = render_note(&meta_with(Some("claude")), &format!("{}\n\n{notes}", NEW_SUMMARY.trim_end()), TRANSCRIPT);
+        assert_eq!(new, expected);
+        assert!(new.contains(notes));
+    }
+
+    #[test]
+    fn replace_summary_never_swallows_a_transcript_below_a_moved_notepad() {
+        // Notepad heading after the callout: the callout still ends the region.
+        let old = format!("{}\n## Moje beleške\nx\n", render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT));
+        let new = replace_summary_text(&old, NEW_SUMMARY, "claude").unwrap();
+        assert!(new.contains("> [!note]- Transkript\n> [00:00] Oni: Zdravo"));
+        assert!(new.ends_with("\n## Moje beleške\nx\n"));
+    }
+
+    #[test]
+    fn replace_summary_refuses_notes_it_cannot_place() {
+        let old = render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT);
+        assert!(replace_summary_text(&old, "  \n", "claude").is_err());
+        assert!(replace_summary_text("# no frontmatter\n", "S", "claude").is_err());
+        let no_marker = old.replace("> [!note]- Transkript", "> [!note]- Drugo");
+        assert!(replace_summary_text(&no_marker, "S", "claude").is_err());
+    }
+
+    #[test]
+    fn replace_summary_on_disk_is_atomic_and_leaves_no_temp_file() {
+        let dir = temp_dir("replace");
+        let path = write_note(&dir, started(), &meta_with(Some("claude")), OLD_SUMMARY, TRANSCRIPT).unwrap();
+        replace_summary(&path, NEW_SUMMARY, "ollama").unwrap();
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.summary_md, NEW_SUMMARY.trim());
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("ollama"));
+        assert_eq!(note.transcript, TRANSCRIPT);
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+
+        // A refused rewrite leaves the file as it was.
+        let before = std::fs::read(&path).unwrap();
+        assert!(replace_summary(&path, "", "claude").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

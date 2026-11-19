@@ -1,7 +1,18 @@
-//! Summary step. M2c has only the stub; the real Claude and Ollama calls are M3.
+//! Summary step: Claude (Messages API) or Ollama, picked by `Settings.summarizer`. Ports
+//! meet.py `summarize_claude` and `summarize_ollama`. Network failures, HTTP errors and empty
+//! replies are `AppError::Summarize`; the key is never logged or returned.
 
-// SYSTEM_PROMPT is first used by the M3 summarizers.
-#![allow(dead_code)]
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::NaiveDate;
+use serde::Serialize;
+use serde_json::{json, Value};
+use specta::Type;
+
+use crate::error::AppError;
+use crate::notes;
+use crate::settings::{Settings, Summarizer};
 
 /// Copied VERBATIM from meet.py. Do not reword: new instructions (vocabulary, notepad outline,
 /// the `(rok: YYYY-MM-DD)` hint) go in the user message, not here.
@@ -27,21 +38,392 @@ Vrati samo Markdown sa tačno ovim sekcijama:
 (kratak draft, spreman za slanje, na jeziku sastanka)
 "#;
 
-/// The section skeleton with a placeholder summary, until M3.
-pub fn stub() -> String {
-    "## Sažetak\n\nSažetak nije uključen (M3).\n\n## Odluke\n\n## Akcije\n\n## Otvorena pitanja\n\n## Follow-up mejl\n"
-        .to_owned()
+const CLAUDE_BASE_URL: &str = "https://api.anthropic.com";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const MAX_TOKENS: u32 = 4000;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(300);
+const OLLAMA_TIMEOUT: Duration = Duration::from_secs(900);
+const OLLAMA_NUM_CTX: u32 = 32768;
+
+/// A finished summary and the engine that wrote it (the `summary_engine` frontmatter value).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub markdown: String,
+    pub engine: &'static str,
+}
+
+/// Looks up the Claude API key (the Keychain in the app, a closure in tests).
+/// `Sync` so the futures that borrow it can run on the async runtime.
+pub type KeyLookup<'a> = dyn Fn() -> Result<Option<String>, AppError> + Sync + 'a;
+
+fn summary_err(message: impl std::fmt::Display) -> AppError {
+    AppError::Summarize {
+        message: message.to_string(),
+    }
+}
+
+/// The user message. `today` is the note's date (Europe/Belgrade), not the wall clock, so a rerun
+/// weeks later still resolves "do petka" against the meeting date.
+pub fn build_user_message(
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    today: NaiveDate,
+) -> String {
+    let mut msg = format!("Naslov: {title}\n\nTranskript:\n{transcript}");
+    if !vocabulary.is_empty() {
+        msg.push_str(&format!(
+            "\n\nIspravni nazivi i termini (piši tačno ovako): {}.",
+            vocabulary.join(", ")
+        ));
+    }
+    msg.push_str(&format!(
+        "\n\nDanas je {}. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.",
+        today.format("%Y-%m-%d")
+    ));
+    msg
+}
+
+/// Removes `<think>...</think>` blocks (reasoning models like qwen3) and trims. An unclosed
+/// `<think>` (a reply cut off mid-thought) drops everything after it.
+pub fn strip_think(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("</think>") {
+            Some(end) => rest = &rest[start + end + "</think>".len()..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+fn client(timeout: Duration) -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(timeout)
+        .build()
+        .map_err(summary_err)
+}
+
+/// reqwest's own message is just "error sending request"; the cause is in the source chain
+/// (connection refused, timed out, ...). Headers, and so the key, are not part of any of it.
+fn request_err(what: &str, e: &reqwest::Error) -> AppError {
+    let mut text = format!("{what} request failed: {e}");
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        text.push_str(&format!(": {s}"));
+        source = s.source();
+    }
+    if e.is_timeout() {
+        text.push_str(" (timed out)");
+    }
+    summary_err(text)
+}
+
+/// The message of an API error body (`{"type":"error","error":{"message":..}}` for Claude,
+/// `{"error":".."}` for Ollama), else the first 300 characters of the body.
+fn error_message(body: &str) -> String {
+    let parsed: Option<Value> = serde_json::from_str(body).ok();
+    let message = parsed.as_ref().and_then(|v| match &v["error"] {
+        Value::String(s) => Some(s.clone()),
+        e => e["message"].as_str().map(str::to_owned),
+    });
+    message.unwrap_or_else(|| body.chars().take(300).collect())
+}
+
+async fn post_json(
+    http: &reqwest::Client,
+    what: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> Result<Value, AppError> {
+    let mut req = http.post(url).header("content-type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let response = req
+        .body(body.to_string())
+        .send()
+        .await
+        .map_err(|e| request_err(what, &e))?;
+    let status = response.status();
+    let text = response.text().await.map_err(|e| request_err(what, &e))?;
+    if !status.is_success() {
+        return Err(summary_err(format!("{what} returned HTTP {}: {}", status.as_u16(), error_message(&text))));
+    }
+    serde_json::from_str(&text).map_err(|e| summary_err(format!("{what} sent a reply that is not JSON: {e}")))
+}
+
+fn non_empty(text: String, what: &str) -> Result<String, AppError> {
+    if text.is_empty() {
+        Err(summary_err(format!("{what} returned an empty summary")))
+    } else {
+        Ok(text)
+    }
+}
+
+pub async fn summarize_claude(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    user_message: &str,
+) -> Result<String, AppError> {
+    let body = json!({
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": user_message}],
+    });
+    let url = format!("{}/v1/messages", base_url.trim_end_matches('/'));
+    let reply = post_json(
+        &client(CLAUDE_TIMEOUT)?,
+        "Claude",
+        &url,
+        &[("x-api-key", api_key), ("anthropic-version", ANTHROPIC_VERSION)],
+        &body,
+    )
+    .await?;
+    let text: String = reply["content"]
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    non_empty(text.trim().to_owned(), "Claude")
+}
+
+pub async fn summarize_ollama(
+    base_url: &str,
+    model: &str,
+    user_message: &str,
+) -> Result<String, AppError> {
+    let body = json!({
+        "model": model,
+        "stream": false,
+        "options": {"num_ctx": OLLAMA_NUM_CTX},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_message},
+        ],
+    });
+    let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
+    let reply = post_json(&client(OLLAMA_TIMEOUT)?, "Ollama", &url, &[], &body).await?;
+    let text = strip_think(reply["message"]["content"].as_str().unwrap_or_default());
+    non_empty(text, "Ollama")
+}
+
+/// Summarizes with the engine in `settings`. Claude needs a key from `key_lookup`.
+pub async fn summarize(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    date: NaiveDate,
+) -> Result<Summary, AppError> {
+    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date).await
+}
+
+/// `summarize` with the Claude base URL as a parameter, for tests.
+async fn summarize_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    date: NaiveDate,
+) -> Result<Summary, AppError> {
+    let user_message = build_user_message(title, transcript, vocabulary, date);
+    let markdown = match settings.summarizer {
+        Summarizer::Claude => {
+            let key = key_lookup()?
+                .map(|k| k.trim().to_owned())
+                .filter(|k| !k.is_empty())
+                .ok_or_else(|| {
+                    summary_err("no Claude API key in the Keychain (set it in Settings)")
+                })?;
+            summarize_claude(claude_base_url, &key, &settings.claude_model, &user_message).await?
+        }
+        Summarizer::Ollama => {
+            summarize_ollama(&settings.ollama_url, &settings.ollama_model, &user_message).await?
+        }
+    };
+    Ok(Summary {
+        markdown,
+        engine: settings.summarizer.as_str(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RerunResult {
+    pub engine: String,
+}
+
+/// `note_path` as a canonical path, if it is a `.md` file inside the notes folder.
+fn note_inside(notes_dir: &Path, note_path: &Path) -> Result<PathBuf, AppError> {
+    let dir = notes_dir
+        .canonicalize()
+        .map_err(|e| AppError::io(format!("{}: {e}", notes_dir.display())))?;
+    let path = note_path
+        .canonicalize()
+        .map_err(|e| AppError::io(format!("{}: {e}", note_path.display())))?;
+    let is_md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+    if !is_md || !path.starts_with(&dir) {
+        return Err(AppError::Note {
+            message: format!("{} is not a .md note in the notes folder", note_path.display()),
+        });
+    }
+    Ok(path)
+}
+
+/// Summarizes the transcript stored in the note again and replaces the summary. On any failure
+/// the note is left untouched (a good summary is never overwritten with an error text).
+pub async fn rerun(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    note_path: &Path,
+) -> Result<RerunResult, AppError> {
+    rerun_at(CLAUDE_BASE_URL, settings, key_lookup, note_path).await
+}
+
+async fn rerun_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    note_path: &Path,
+) -> Result<RerunResult, AppError> {
+    let path = note_inside(&settings.notes_dir()?, note_path)?;
+    let note = notes::read_note(&path)?;
+    if note.transcript.trim().is_empty() {
+        return Err(summary_err("the note has no transcript to summarize"));
+    }
+    // `date` is already Europe/Belgrade local time: its first ten characters are the meeting day.
+    let date = note
+        .meta
+        .date
+        .get(..10)
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .ok_or_else(|| AppError::Note {
+            message: format!("note date `{}` does not start with YYYY-MM-DD", note.meta.date),
+        })?;
+    let summary = summarize_at(
+        claude_base_url,
+        settings,
+        key_lookup,
+        &note.meta.title,
+        &note.transcript,
+        &settings.vocabulary,
+        date,
+    )
+    .await?;
+    notes::replace_summary(&path, &summary.markdown, summary.engine)?;
+    Ok(RerunResult {
+        engine: summary.engine.to_owned(),
+    })
 }
 
 /// Body of the summary section when the summary step failed: the note is still written, with
 /// the error and the transcript (meet.py did the same).
 pub fn failure_text(error: &str) -> String {
-    format!("## Sažetak\n\nSažetak nije uspeo: {error}\n")
+    format!("## Sažetak\n\nSažetak nije uspeo: {error}\nPokreni ponovo: Rerun summary u aplikaciji.\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    struct Captured {
+        request_line: String,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    impl Captured {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+        fn json(&self) -> Value {
+            serde_json::from_str(&self.body).unwrap()
+        }
+    }
+
+    /// One-shot fake server on 127.0.0.1:0. Answers the first request with `status` and `body`
+    /// and hands the captured request back through the channel.
+    fn fake_server(status: u16, body: &str) -> (String, mpsc::Receiver<Captured>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let body = body.to_owned();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0, "client closed before sending headers");
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let mut lines = head.split("\r\n");
+            let request_line = lines.next().unwrap().to_owned();
+            let headers: Vec<(String, String)> = lines
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+                .collect();
+            let len: usize = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .map_or(0, |(_, v)| v.parse().unwrap());
+            while raw.len() < header_end + len {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0, "client closed before sending the body");
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let body_in = String::from_utf8(raw[header_end..header_end + len].to_vec()).unwrap();
+            tx.send(Captured {
+                request_line,
+                headers,
+                body: body_in,
+            })
+            .unwrap();
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        (url, rx)
+    }
+
+    fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(f)
+    }
+
+    fn day() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 19).unwrap()
+    }
 
     #[test]
     fn prompt_keeps_its_hard_rules() {
@@ -51,21 +433,272 @@ mod tests {
     }
 
     #[test]
-    fn stub_has_every_section_in_order() {
-        let s = stub();
-        let pos: Vec<_> = ["## Sažetak", "## Odluke", "## Akcije", "## Otvorena pitanja", "## Follow-up mejl"]
-            .iter()
-            .map(|h| s.find(h).expect(h))
-            .collect();
-        assert!(pos.windows(2).all(|w| w[0] < w[1]));
-        assert!(s.contains("Sažetak nije uključen (M3)."));
+    fn user_message_is_exact() {
+        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day());
+        assert_eq!(
+            msg,
+            "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga."
+        );
+        assert!(msg.starts_with("Naslov: Rivian\n\nTranskript:\n"));
+        assert!(!msg.contains("Ispravni nazivi"));
     }
 
     #[test]
-    fn failure_text_carries_the_error() {
+    fn user_message_lists_the_vocabulary_before_the_date() {
+        let vocab = vec!["Muninn".to_owned(), "GrowthQ".to_owned()];
+        let msg = build_user_message("T", "x", &vocab, day());
+        assert!(msg.contains("\n\nIspravni nazivi i termini (piši tačno ovako): Muninn, GrowthQ.\n\nDanas je 2026-11-19."));
+    }
+
+    #[test]
+    fn think_blocks_are_stripped() {
+        assert_eq!(strip_think("<think>\nhmm\nmore</think>\n\n## Sažetak\nX\n"), "## Sažetak\nX");
+        assert_eq!(strip_think("a<think>1</think>b<think>2</think>c"), "abc");
+        assert_eq!(strip_think("  plain  "), "plain");
+        assert_eq!(strip_think("<think>cut off"), "");
+    }
+
+    #[test]
+    fn claude_success_sends_the_documented_request() {
+        let reply = r#"{"content":[{"type":"text","text":" ## Sažetak\n"},{"type":"tool_use","id":"x"},{"type":"text","text":"Tekst. "}]}"#;
+        let (url, rx) = fake_server(200, reply);
+        let out = block_on(summarize_claude(&url, "sk-secret", "claude-sonnet-5-5", "poruka")).unwrap();
+        assert_eq!(out, "## Sažetak\nTekst.");
+
+        let req = rx.recv().unwrap();
+        assert_eq!(req.request_line, "POST /v1/messages HTTP/1.1");
+        assert_eq!(req.header("x-api-key"), Some("sk-secret"));
+        assert_eq!(req.header("anthropic-version"), Some("2023-06-01"));
+        assert_eq!(req.header("content-type"), Some("application/json"));
+        let body = req.json();
+        assert_eq!(body["model"], "claude-sonnet-5-5");
+        assert_eq!(body["max_tokens"], 4000);
+        assert_eq!(body["system"], SYSTEM_PROMPT);
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"], "poruka");
+    }
+
+    #[test]
+    fn claude_401_surfaces_the_api_message_and_not_the_key() {
+        let (url, _rx) = fake_server(
+            401,
+            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+        );
+        let err = block_on(summarize_claude(&url, "sk-secret", "m", "x")).unwrap_err();
+        let text = err.to_string();
+        assert!(matches!(err, AppError::Summarize { .. }));
+        assert!(text.contains("HTTP 401"), "{text}");
+        assert!(text.contains("invalid x-api-key"), "{text}");
+        assert!(!text.contains("sk-secret"));
+    }
+
+    #[test]
+    fn claude_empty_reply_is_an_error() {
+        let (url, _rx) = fake_server(200, r#"{"content":[]}"#);
+        let err = block_on(summarize_claude(&url, "k", "m", "x")).unwrap_err();
+        assert!(err.to_string().contains("empty summary"), "{err}");
+    }
+
+    #[test]
+    fn ollama_success_strips_think_and_sends_the_documented_request() {
+        let reply = "{\"message\":{\"role\":\"assistant\",\"content\":\"<think>\\nrazmišljam\\n</think>\\n\\n## Sažetak\\nTekst.\\n\"}}";
+        let (url, rx) = fake_server(200, reply);
+        let out = block_on(summarize_ollama(&url, "qwen3:14b", "poruka")).unwrap();
+        assert_eq!(out, "## Sažetak\nTekst.");
+
+        let req = rx.recv().unwrap();
+        assert_eq!(req.request_line, "POST /api/chat HTTP/1.1");
+        let body = req.json();
+        assert_eq!(body["model"], "qwen3:14b");
+        assert_eq!(body["stream"], false);
+        assert_eq!(body["options"]["num_ctx"], 32768);
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], SYSTEM_PROMPT);
+        assert_eq!(body["messages"][1]["role"], "user");
+        assert_eq!(body["messages"][1]["content"], "poruka");
+    }
+
+    #[test]
+    fn ollama_http_error_text_is_surfaced() {
+        let (url, _rx) = fake_server(404, r#"{"error":"model 'qwen3:14b' not found"}"#);
+        let err = block_on(summarize_ollama(&url, "qwen3:14b", "x")).unwrap_err();
+        assert!(err.to_string().contains("model 'qwen3:14b' not found"), "{err}");
+    }
+
+    #[test]
+    fn ollama_with_nothing_listening_is_a_clear_error() {
+        // Bind to get a free port, then close it so the connection is refused.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let err = block_on(summarize_ollama(&format!("http://127.0.0.1:{port}"), "m", "x")).unwrap_err();
+        let text = err.to_string();
+        assert!(matches!(err, AppError::Summarize { .. }));
+        assert!(text.contains("Ollama request failed"), "{text}");
+        assert!(text.to_lowercase().contains("refused") || text.to_lowercase().contains("connect"), "{text}");
+    }
+
+    #[test]
+    fn claude_without_a_key_fails_before_any_request() {
+        let settings = Settings::default();
+        let none = || Ok(None);
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day())).unwrap_err();
+        assert!(err.to_string().contains("no Claude API key"), "{err}");
+        let blank = || Ok(Some("  ".to_owned()));
+        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day())).is_err());
+    }
+
+    #[test]
+    fn a_keychain_error_is_passed_on() {
+        let settings = Settings::default();
+        let denied = || Err(AppError::Keychain { message: "denied".to_owned() });
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day())).unwrap_err();
+        assert!(matches!(err, AppError::Keychain { .. }));
+    }
+
+    #[test]
+    fn summarize_picks_claude_and_names_the_engine() {
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nOK"}]}"###);
+        let settings = Settings::default();
+        let key = || Ok(Some(" sk-k \n".to_owned()));
+        let vocab = vec!["Muninn".to_owned()];
+        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day())).unwrap();
+        assert_eq!(out, Summary { markdown: "## Sažetak\nOK".to_owned(), engine: "claude" });
+        let req = rx.recv().unwrap();
+        assert_eq!(req.header("x-api-key"), Some("sk-k"));
+        assert_eq!(
+            req.json()["messages"][0]["content"],
+            build_user_message("Naslov", "[00:00] Ja: a", &vocab, day())
+        );
+    }
+
+    #[test]
+    fn summarize_picks_ollama_from_settings() {
+        let (url, _rx) = fake_server(200, r###"{"message":{"content":"## Sažetak\nOK"}}"###);
+        let settings = Settings {
+            summarizer: Summarizer::Ollama,
+            ollama_url: url,
+            ..Settings::default()
+        };
+        let no_key = || -> Result<Option<String>, AppError> { panic!("the Ollama path must not read the key") };
+        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day())).unwrap();
+        assert_eq!(out.engine, "ollama");
+    }
+
+    // ---------- rerun ----------
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("muninn-sum-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn settings_in(dir: &Path) -> Settings {
+        Settings {
+            notes_folder: dir.to_string_lossy().into_owned(),
+            ..Settings::default()
+        }
+    }
+
+    /// A note whose summary is the failure text, as the pipeline writes it.
+    fn failed_note(dir: &Path) -> PathBuf {
+        use chrono::TimeZone;
+        let started = chrono_tz::Europe::Belgrade
+            .with_ymd_and_hms(2026, 11, 17, 14, 5, 0)
+            .unwrap()
+            .fixed_offset();
+        let meta = notes::NoteMeta::meeting("Rivian prep", started, 38, "sr", Some("claude"), false);
+        notes::write_note(
+            dir,
+            started,
+            &meta,
+            &failure_text("no key"),
+            "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn rerun_replaces_the_summary_using_the_notes_own_title_transcript_and_date() {
+        let dir = temp_dir("rerun-ok");
+        let path = failed_note(&dir);
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        let out = block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        assert_eq!(out, RerunResult { engine: "claude".to_owned() });
+
+        // "Danas je" is the meeting day (2026-11-17), not today's date.
+        let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert_eq!(
+            sent,
+            build_user_message("Rivian prep", "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao", &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap())
+        );
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.summary_md, "## Sažetak\nDobro.");
+        assert_eq!(note.transcript, "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rerun_failure_leaves_the_file_untouched() {
+        let dir = temp_dir("rerun-fail");
+        let path = failed_note(&dir);
+        let before = std::fs::read(&path).unwrap();
+
+        // No key.
+        let none = || Ok(None);
+        assert!(block_on(rerun_at("http://127.0.0.1:1", &settings_in(&dir), &none, &path)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // HTTP error.
+        let (url, _rx) = fake_server(500, r#"{"type":"error","error":{"type":"api_error","message":"Overloaded"}}"#);
+        let key = || Ok(Some("sk-k".to_owned()));
+        let err = block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap_err();
+        assert!(err.to_string().contains("Overloaded"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Empty reply.
+        let (url, _rx) = fake_server(200, r#"{"content":[{"type":"text","text":"  "}]}"#);
+        assert!(block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rerun_refuses_paths_outside_the_notes_folder_and_non_notes() {
+        let dir = temp_dir("rerun-path");
+        let outside = temp_dir("rerun-outside");
+        let key = || Ok(Some("sk-k".to_owned()));
+        let settings = settings_in(&dir);
+
+        let elsewhere = failed_note(&outside);
+        let err = block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &elsewhere)).unwrap_err();
+        assert!(matches!(err, AppError::Note { .. }), "{err}");
+
+        let txt = dir.join("note.txt");
+        std::fs::write(&txt, "x").unwrap();
+        assert!(matches!(
+            block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &txt)).unwrap_err(),
+            AppError::Note { .. }
+        ));
+
+        // `..` out of the folder is resolved before the check.
+        let sneaky = dir.join("..").join(outside.file_name().unwrap()).join(elsewhere.file_name().unwrap());
+        assert!(matches!(
+            block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &sneaky)).unwrap_err(),
+            AppError::Note { .. }
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn failure_text_carries_the_error_and_the_rerun_hint() {
         assert_eq!(
             failure_text("no key"),
-            "## Sažetak\n\nSažetak nije uspeo: no key\n"
+            "## Sažetak\n\nSažetak nije uspeo: no key\nPokreni ponovo: Rerun summary u aplikaciji.\n"
         );
     }
 }

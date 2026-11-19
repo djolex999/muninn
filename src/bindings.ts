@@ -26,6 +26,16 @@ export const commands = {
 	cancelPipeline: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_pipeline", undefined, options),
 	/**  Runs two saved WAVs through the pipeline again (after a failure, cancel or missing model). */
 	reprocess: (mePath: string, themPath: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reprocess", { mePath, themPath, title }, options),
+	/**  Stores the Claude API key in the Keychain. The key is never returned by any command. */
+	setClaudeKey: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_claude_key", { key }, options),
+	/**  Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread. */
+	hasClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_claude_key", undefined, options),
+	clearClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_claude_key", undefined, options),
+	/**
+	 *  Summarizes the transcript stored in the note again and replaces the note's summary. On
+	 *  failure the note is untouched and the error is returned.
+	 */
+	rerunSummary: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<RerunResult>("rerun_summary", { notePath }, options),
 };
 
 /** Events */
@@ -37,7 +47,7 @@ export const events = {
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Note"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
 export type DownloadProgress = {
 	file: string,
@@ -114,6 +124,10 @@ export type RecordingStatus_Serialize = {
 	title: string | null,
 	mic_device: string | null,
 	elapsed_ms: number,
+};
+
+export type RerunResult = {
+	engine: string,
 };
 
 export type Speaker = "Me" | "Others";
