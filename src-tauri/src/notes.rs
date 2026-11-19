@@ -316,7 +316,8 @@ fn note_err(message: impl std::fmt::Display) -> AppError {
     }
 }
 
-fn meta_from(map: &HashMap<String, Value>) -> Result<NoteMeta, AppError> {
+/// `loose` accepts a note without the `muninn` key (the old meet.py format).
+fn meta_from(map: &HashMap<String, Value>, loose: bool) -> Result<NoteMeta, AppError> {
     let text = |k: &str| match map.get(k) {
         Some(Value::Str(s)) => s.clone(),
         Some(Value::Int(n)) => n.to_string(),
@@ -332,13 +333,20 @@ fn meta_from(map: &HashMap<String, Value>) -> Result<NoteMeta, AppError> {
         Some(Value::Int(n)) => *n,
         _ => 0,
     };
-    let Some(Value::Int(version)) = map.get("muninn") else {
-        return Err(note_err("frontmatter has no `muninn` version key"));
+    let version = match map.get("muninn") {
+        Some(Value::Int(version)) => *version,
+        // Notes from before the contract (meet.py) have no version key: version 0, a meeting.
+        _ if loose => 0,
+        _ => return Err(note_err("frontmatter has no `muninn` version key")),
     };
+    let mut kind = text("kind");
+    if loose && kind.is_empty() {
+        "meeting".clone_into(&mut kind);
+    }
     Ok(NoteMeta {
-        muninn: *version,
+        muninn: version,
         source: text("source"),
-        kind: text("kind"),
+        kind,
         id: text("id"),
         date: text("date"),
         title: text("title"),
@@ -359,6 +367,16 @@ fn meta_from(map: &HashMap<String, Value>) -> Result<NoteMeta, AppError> {
 }
 
 pub fn parse_note(text: &str) -> Result<Note, AppError> {
+    parse_with(text, false)
+}
+
+/// Like `parse_note`, but also reads notes written by the old meet.py (no `muninn` key,
+/// `tags: [meeting]`): they get version 0 and kind `meeting`. For the meetings list and viewer.
+pub fn parse_note_loose(text: &str) -> Result<Note, AppError> {
+    parse_with(text, true)
+}
+
+fn parse_with(text: &str, loose: bool) -> Result<Note, AppError> {
     let text = text.replace("\r\n", "\n");
     let rest = text
         .strip_prefix("---\n")
@@ -378,7 +396,7 @@ pub fn parse_note(text: &str) -> Result<Note, AppError> {
             map.insert(k.trim().to_owned(), parse_value(v));
         }
     }
-    let meta = meta_from(&map)?;
+    let meta = meta_from(&map, loose)?;
 
     let (head, transcript_part) = match body.rfind(&format!("\n{CALLOUT}")) {
         Some(i) => (&body[..i], &body[i + 1 + CALLOUT.len()..]),

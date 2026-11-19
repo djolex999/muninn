@@ -29,6 +29,10 @@ pub enum AppError {
     Keychain { message: String },
     #[error("note error: {message}")]
     Note { message: String },
+    #[error("a start or stop is already in progress")]
+    Busy,
+    #[error("settings error: {message}")]
+    Settings { message: String },
     #[error("file error: {message}")]
     Io { message: String },
     #[error("internal error: {message}")]

@@ -1,0 +1,179 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { commands, events, type NoteListItem_Serialize } from "../bindings";
+import { describeError } from "../popover/useRecorder";
+import {
+  actionLabel,
+  dayGroup,
+  formatListTime,
+  type DayGroup,
+} from "../shared/dates";
+import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
+import { NoteViewPane } from "./NoteViewPane";
+import "./meetings.css";
+
+const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(value), ms);
+    return () => window.clearTimeout(id);
+  }, [value, ms]);
+  return debounced;
+}
+
+function subtitle(item: NoteListItem_Serialize, now: Date): string {
+  const when = new Date(item.date_iso);
+  return [
+    formatListTime(when, now),
+    `${item.duration_min} min`,
+    actionLabel(item.action_count),
+    item.summary_engine === "ollama" ? "local summary" : null,
+  ]
+    .filter((p): p is string => p !== null)
+    .join(" · ");
+}
+
+export function Meetings() {
+  const [search, setSearch] = useState("");
+  const query = useDebounced(search, 200);
+  const [selected, setSelected] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const notes = useNotes(query);
+  useRefreshNotesOnDone();
+
+  // A note the popover asked for: read it once at start, and again whenever the window is
+  // already open and the popover asks for another one.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    const takePending = () =>
+      commands.takePendingNote().then((p) => {
+        if (p && !cancelled) setSelected(p);
+      });
+    void takePending();
+    void events.noteRequested
+      .listen(() => void takePending())
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Cmd+F focuses the search box.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const items = useMemo(() => notes.data?.items ?? [], [notes.data]);
+  // Nothing chosen yet (or the chosen note is not in this list): show the newest.
+  const effective = selected !== null && items.some((i) => i.path === selected) ? selected : (items[0]?.path ?? null);
+
+  const now = new Date();
+  const grouped = GROUPS.map((g) => ({
+    group: g,
+    items: items.filter((i) => dayGroup(new Date(i.date_iso), now) === g),
+  })).filter((g) => g.items.length > 0);
+
+  return (
+    <div className="meetings">
+      <aside className="mt-side">
+        <div className="mt-side__top">
+          <span className="mt-side__title">Meetings</span>
+          <label className="mt-visually-hidden" htmlFor="mt-search">
+            Search meetings
+          </label>
+          <input
+            id="mt-search"
+            ref={searchRef}
+            className="mt-search"
+            type="search"
+            placeholder="Search notes and transcripts"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        <nav className="mt-list" aria-label="Meetings">
+          {notes.isError && <p className="mt-error">{describeError(notes.error)}</p>}
+          {grouped.map((g) => (
+            <div key={g.group} className="mt-group">
+              <span className="mt-group__title">{g.group}</span>
+              {g.items.map((item) => (
+                <button
+                  key={item.path}
+                  className={item.path === effective ? "mt-item mt-item--active" : "mt-item"}
+                  aria-current={item.path === effective ? "page" : undefined}
+                  onClick={() => setSelected(item.path)}
+                >
+                  <span className="mt-item__title">{item.title}</span>
+                  <span className="mt-item__sub">{subtitle(item, now)}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+          {notes.data?.truncated && (
+            <p className="mt-hint">Showing the newest 500 notes. Search to narrow it down.</p>
+          )}
+        </nav>
+
+        <button className="mt-side__settings" onClick={() => void commands.openWindow("settings")}>
+          Settings
+        </button>
+      </aside>
+
+      {effective !== null ? (
+        <NoteViewPane key={effective} path={effective} />
+      ) : (
+        <main className="mt-note">
+          <EmptyState
+            loading={notes.isPending}
+            folder={notes.data?.folder ?? ""}
+            folderExists={notes.data?.folder_exists ?? true}
+            query={query.trim()}
+            skipped={notes.data?.skipped ?? 0}
+          />
+        </main>
+      )}
+    </div>
+  );
+}
+
+function EmptyState(props: {
+  loading: boolean;
+  folder: string;
+  folderExists: boolean;
+  query: string;
+  skipped: number;
+}) {
+  if (props.loading) return <p className="mt-empty">Loading…</p>;
+  if (!props.folderExists) {
+    return (
+      <p className="mt-empty">
+        The notes folder does not exist yet: <code>{props.folder}</code>. Muninn creates it when the
+        first note is written. You can change the folder in Settings.
+      </p>
+    );
+  }
+  if (props.query !== "") {
+    return <p className="mt-empty">No notes match “{props.query}”.</p>;
+  }
+  return (
+    <p className="mt-empty">
+      No notes in <code>{props.folder}</code> yet. Record a meeting and its note appears here.
+      {props.skipped > 0 && ` ${props.skipped} file(s) in the folder could not be read as notes.`}
+    </p>
+  );
+}

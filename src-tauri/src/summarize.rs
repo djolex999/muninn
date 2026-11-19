@@ -273,7 +273,7 @@ pub struct RerunResult {
 }
 
 /// `note_path` as a canonical path, if it is a `.md` file inside the notes folder.
-fn note_inside(notes_dir: &Path, note_path: &Path) -> Result<PathBuf, AppError> {
+pub fn note_inside(notes_dir: &Path, note_path: &Path) -> Result<PathBuf, AppError> {
     let dir = notes_dir
         .canonicalize()
         .map_err(|e| AppError::io(format!("{}: {e}", notes_dir.display())))?;

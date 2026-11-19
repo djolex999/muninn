@@ -1,15 +1,20 @@
 mod capture;
 mod commands;
+mod controller;
 mod error;
 mod keychain;
+mod meetings;
 mod models;
 mod notes;
+mod notify;
 mod pipeline;
 mod settings;
+mod shortcut;
 mod state;
 mod summarize;
 mod transcribe;
 mod tray;
+mod windows;
 
 use tauri::Manager;
 use tauri_specta::{collect_commands, collect_events, Builder};
@@ -35,9 +40,22 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::has_claude_key,
             commands::clear_claude_key,
             commands::rerun_summary,
+            commands::get_settings,
+            commands::update_settings,
+            commands::list_input_devices,
+            commands::pick_folder,
+            meetings::list_notes,
+            meetings::get_note,
+            meetings::open_in_obsidian,
+            meetings::reveal_in_finder,
+            meetings::open_meetings,
+            meetings::take_pending_note,
+            windows::open_window,
         ])
         .events(collect_events![
             capture::session::Levels,
+            controller::RecordingChanged,
+            meetings::NoteRequested,
             models::DownloadProgress,
             pipeline::PipelineUpdate
         ])
@@ -54,14 +72,29 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        // Used from Rust only: the UI never calls these plugins, so capabilities stay as they are.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
+            let settings = settings::Settings::load(app.handle());
+            let shortcut = settings.shortcut.clone();
             let pipeline = pipeline::Pipeline::start(app.handle().clone())?;
-            app.manage(state::AppState::new(pipeline));
+            app.manage(state::AppState::new(pipeline, settings));
             // Menu bar app: no Dock icon, no app menu.
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;
+            // A shortcut that cannot be registered (taken, malformed) must not stop the app.
+            if let Err(e) = shortcut::register(app.handle(), &shortcut) {
+                eprintln!("global shortcut not registered: {e}");
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

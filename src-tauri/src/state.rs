@@ -1,22 +1,86 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::capture::session::Active;
+use crate::error::AppError;
 use crate::models::DownloadControl;
 use crate::pipeline::Pipeline;
+use crate::settings::Settings;
 
 /// App-wide state. Recording lives here, in Rust; the webview is only a view of it.
 pub struct AppState {
     pub recording: Mutex<Option<Active>>,
     pub download: DownloadControl,
     pub pipeline: Pipeline,
+    /// The saved settings; the recorder, pipeline and summarizer read from here.
+    pub settings: Mutex<Settings>,
+    /// Held while a start or stop is in flight.
+    pub busy: BusyFlag,
+    /// A note the popover asked the Meetings window to open before that window existed.
+    pub pending_note: Mutex<Option<String>>,
 }
 
 impl AppState {
-    pub fn new(pipeline: Pipeline) -> Self {
+    pub fn new(pipeline: Pipeline, settings: Settings) -> Self {
         Self {
             recording: Mutex::new(None),
             download: DownloadControl::default(),
             pipeline,
+            settings: Mutex::new(settings),
+            busy: BusyFlag::default(),
+            pending_note: Mutex::new(None),
         }
+    }
+
+    /// A copy of the current settings (a poisoned lock still yields the last value).
+    pub fn settings_snapshot(&self) -> Settings {
+        self.settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// A flag that one party at a time can hold.
+#[derive(Default)]
+pub struct BusyFlag(AtomicBool);
+
+impl BusyFlag {
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Claims the flag, or fails with `AppError::Busy` if it is already held.
+    pub fn acquire(&self) -> Result<BusyGuard<'_>, AppError> {
+        self.0
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| AppError::Busy)?;
+        Ok(BusyGuard(&self.0))
+    }
+}
+
+/// Releases the flag when dropped, on every path including errors.
+pub struct BusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_busy_flag_is_exclusive_and_released_on_drop() {
+        let flag = BusyFlag::default();
+        assert!(!flag.is_set());
+        let guard = flag.acquire().unwrap();
+        assert!(flag.is_set());
+        assert!(matches!(flag.acquire(), Err(AppError::Busy)));
+        drop(guard);
+        assert!(!flag.is_set());
+        assert!(flag.acquire().is_ok());
     }
 }

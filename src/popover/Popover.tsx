@@ -2,6 +2,8 @@ import type { PipelineUpdate, RecordingResult } from "../bindings";
 import { Meter } from "./Meter";
 import { ModelCard } from "./ModelCard";
 import { Processing } from "./Processing";
+import { QuickSettings } from "./QuickSettings";
+import { Recent } from "./Recent";
 import { useModels } from "./useModels";
 import { isSettled, usePipeline } from "./usePipeline";
 import { useRecorder } from "./useRecorder";
@@ -126,6 +128,7 @@ export function Popover() {
             >
               Discard
             </button>
+            {r.warning && <p className="popover__error">{r.warning}</p>}
             <p className="popover__hint">
               Audio stays on this Mac. Wear headphones so your mic hears only you.
             </p>
@@ -165,6 +168,7 @@ export function Popover() {
               onChange={(e) => r.setTitle(e.target.value)}
             />
           </label>
+          <QuickSettings />
           <button
             className="btn btn--record"
             onClick={() => void r.start()}
@@ -176,6 +180,8 @@ export function Popover() {
           {r.error && <p className="popover__error">{r.error}</p>}
         </div>
       )}
+
+      {!recording && !showJob && <Recent />}
     </div>
   );
 }

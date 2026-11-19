@@ -28,6 +28,10 @@ export function describeError(e: unknown): string {
       return "A download is already running";
     case "DownloadCancelled":
       return "Download cancelled";
+    case "Settings":
+      return err.message ?? err.kind;
+    case "Busy":
+      return "A start or stop is already in progress";
     case "AlreadyRecording":
       return "Already recording";
     case "NotRecording":
@@ -45,6 +49,7 @@ export function useRecorder() {
   const [levels, setLevels] = useState<Levels>(EMPTY_LEVELS);
   const [result, setResult] = useState<RecordingResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
@@ -55,6 +60,27 @@ export function useRecorder() {
       if (cancelled) fn();
       else unlisten = fn;
     });
+    // The global shortcut can start or stop a recording without the popover: follow it. Our own
+    // Start and Stop set the phase themselves, so only the idle and recording phases react.
+    let unlistenChanged: (() => void) | undefined;
+    void events.recordingChanged
+      .listen((e) => {
+        const { active, title: t, mic_device } = e.payload;
+        if (active && (phaseRef.current === "idle" || phaseRef.current === "done")) {
+          setError(null);
+          setResult(null);
+          setLevels(EMPTY_LEVELS);
+          setTitle(t ?? "");
+          if (mic_device) setMicDevice(mic_device);
+          setPhase("recording");
+        } else if (!active && phaseRef.current === "recording") {
+          setPhase("idle");
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenChanged = fn;
+      });
     // The popover webview can be re-created while a recording runs: resync from Rust.
     void commands.recordingStatus().then((s) => {
       if (s.active) {
@@ -66,17 +92,20 @@ export function useRecorder() {
     return () => {
       cancelled = true;
       unlisten?.();
+      unlistenChanged?.();
     };
   }, []);
 
   const start = useCallback(async () => {
     setError(null);
+    setWarning(null);
     setResult(null);
     setLevels(EMPTY_LEVELS);
     setPhase("starting");
     try {
       const info = await commands.startRecording(title.trim() || "Meeting");
       setMicDevice(info.mic_device);
+      setWarning(info.warning);
       setPhase("recording");
     } catch (e) {
       setError(describeError(e));
@@ -110,5 +139,5 @@ export function useRecorder() {
     setPhase("idle");
   }, []);
 
-  return { phase, title, setTitle, micDevice, levels, result, error, start, stop, discard, reset };
+  return { phase, title, setTitle, micDevice, levels, result, error, warning, start, stop, discard, reset };
 }

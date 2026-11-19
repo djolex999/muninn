@@ -35,3 +35,8 @@ whisper-rs = { version = "0.16.0", features = ["metal"] }
 chrono = "0.4.45"
 chrono-tz = "0.10.4"
 keyring = "4.2.0"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-dialog = "2.8.4"

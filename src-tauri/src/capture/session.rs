@@ -73,6 +73,8 @@ pub enum StopMode {
 /// Handle to a running session, kept in app state.
 pub struct Active {
     mic_device: String,
+    /// Set when the chosen microphone was missing and the default was used.
+    mic_warning: Option<String>,
     stop_tx: mpsc::Sender<StopMode>,
     done_rx: mpsc::Receiver<Result<RecordingResult, AppError>>,
     title: String,
@@ -86,6 +88,10 @@ impl Active {
 
     pub fn mic_device(&self) -> &str {
         &self.mic_device
+    }
+
+    pub fn mic_warning(&self) -> Option<&str> {
+        self.mic_warning.as_deref()
     }
 
     pub fn elapsed_ms(&self) -> u32 {
@@ -103,8 +109,9 @@ impl Active {
     }
 }
 
-pub fn start(app: AppHandle, title: String) -> Result<Active, AppError> {
-    let (init_tx, init_rx) = mpsc::sync_channel::<Result<String, AppError>>(1);
+/// `mic` is the device name to record, `None` for the system default.
+pub fn start(app: AppHandle, title: String, mic: Option<String>) -> Result<Active, AppError> {
+    let (init_tx, init_rx) = mpsc::sync_channel::<Result<(String, Option<String>), AppError>>(1);
     let (stop_tx, stop_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
 
@@ -112,14 +119,14 @@ pub fn start(app: AppHandle, title: String) -> Result<Active, AppError> {
     std::thread::Builder::new()
         .name("recorder".to_owned())
         .spawn(move || {
-            let mut rig = match Rig::open() {
+            let mut rig = match Rig::open(mic.as_deref()) {
                 Ok(rig) => rig,
                 Err(e) => {
                     let _ = init_tx.send(Err(e));
                     return;
                 }
             };
-            let _ = init_tx.send(Ok(rig.me.device_name.clone()));
+            let _ = init_tx.send(Ok((rig.me.device_name.clone(), rig.mic_warning.clone())));
             let mode = loop {
                 match stop_rx.recv_timeout(LEVEL_INTERVAL) {
                     Ok(mode) => break mode,
@@ -132,11 +139,12 @@ pub fn start(app: AppHandle, title: String) -> Result<Active, AppError> {
         })
         .map_err(AppError::io)?;
 
-    let mic_device = init_rx.recv().map_err(|_| AppError::Internal {
+    let (mic_device, mic_warning) = init_rx.recv().map_err(|_| AppError::Internal {
         message: "recorder thread died during start".to_owned(),
     })??;
     Ok(Active {
         mic_device,
+        mic_warning,
         stop_tx,
         done_rx,
         title,
@@ -163,13 +171,17 @@ struct TrackRig {
 }
 
 impl TrackRig {
-    fn open_mic(path: PathBuf, clock: &Arc<SessionClock>) -> Result<Self, AppError> {
-        let device = input::default_mic()?;
+    fn open_mic(
+        path: PathBuf,
+        clock: &Arc<SessionClock>,
+        wanted: Option<&str>,
+    ) -> Result<(Self, Option<String>), AppError> {
+        let (device, warning) = input::pick_mic(wanted)?;
         let rate = input::mic_rate(&device)?;
         let writer = writer::spawn(&path, rate, clock.clone())?;
         let shared = Arc::new(TrackShared::default());
         let stream = input::open_mic(&device, writer.sender(), clock.clone(), shared.clone())?;
-        Ok(Self {
+        let rig = Self {
             capture: Capture::Mic(stream),
             shared,
             writer,
@@ -177,7 +189,8 @@ impl TrackRig {
             rate,
             device_name: input::device_name(&device),
             channels: input::channel_count(&device),
-        })
+        };
+        Ok((rig, warning))
     }
 
     fn open_system(path: PathBuf, clock: &Arc<SessionClock>) -> Result<Self, AppError> {
@@ -216,12 +229,13 @@ struct Rig {
     clock: Arc<SessionClock>,
     me: TrackRig,
     them: TrackRig,
+    mic_warning: Option<String>,
     /// Wall-clock start in Europe/Belgrade: names the raw files and dates the note.
     started: DateTime<Tz>,
 }
 
 impl Rig {
-    fn open() -> Result<Self, AppError> {
+    fn open(mic: Option<&str>) -> Result<Self, AppError> {
         let dir = raw_dir()?;
         std::fs::create_dir_all(&dir).map_err(AppError::io)?;
         let started = Utc::now().with_timezone(&Belgrade);
@@ -229,7 +243,7 @@ impl Rig {
             dir.join(format!("{s}_me.wav")).exists() || dir.join(format!("{s}_them.wav")).exists()
         });
         let clock = Arc::new(SessionClock::new());
-        let me = TrackRig::open_mic(dir.join(format!("{stamp}_me.wav")), &clock)?;
+        let (me, mic_warning) = TrackRig::open_mic(dir.join(format!("{stamp}_me.wav")), &clock, mic)?;
         let them = match TrackRig::open_system(dir.join(format!("{stamp}_them.wav")), &clock) {
             Ok(t) => t,
             Err(e) => {
@@ -244,6 +258,7 @@ impl Rig {
             clock,
             me,
             them,
+            mic_warning,
             started,
         })
     }

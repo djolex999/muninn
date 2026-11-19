@@ -1,0 +1,523 @@
+//! The notes folder as a list: scan, search, open one note. Notes written by the old meet.py
+//! (no `muninn:` key, `tags: [meeting]`) are listed too. Search is a plain case-insensitive
+//! substring over title, summary and transcript (fine for hundreds of notes; M7a adds FTS).
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
+use chrono_tz::Europe::Belgrade;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+use tauri_specta::Event;
+
+use crate::error::AppError;
+use crate::notes::{self, Note};
+use crate::state::AppState;
+use crate::summarize::note_inside;
+use crate::windows::{self, AppWindow};
+
+/// The list never returns more than this many notes.
+pub const MAX_LIST: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct NoteListItem {
+    pub path: String,
+    pub title: String,
+    /// RFC 3339 with an offset (a date without one is read as Europe/Belgrade time).
+    pub date_iso: String,
+    pub duration_min: u32,
+    pub action_count: u32,
+    pub language: String,
+    pub summary_engine: Option<String>,
+    pub kind: String,
+    pub audio_deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct NoteList {
+    pub items: Vec<NoteListItem>,
+    /// The notes folder as a path, for the empty state.
+    pub folder: String,
+    pub folder_exists: bool,
+    /// Files that could not be read or are not notes.
+    pub skipped: u32,
+    /// More than `MAX_LIST` notes matched; only the newest are returned.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct TranscriptLine {
+    /// `mm:ss` (or `h:mm:ss`), empty if the line had no timestamp.
+    pub ts: String,
+    pub speaker: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct NoteView {
+    pub title: String,
+    pub date_iso: String,
+    pub duration_min: u32,
+    pub language: String,
+    pub summary_engine: Option<String>,
+    pub summary_md: String,
+    pub transcript: Vec<TranscriptLine>,
+    pub raw_path: String,
+}
+
+/// Asks an open Meetings window to show a note (a window that is not open yet reads the pending
+/// note when it starts).
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct NoteRequested {
+    pub path: String,
+}
+
+// ---------- parsing helpers ----------
+
+/// Lines starting `- [ ]` or `- [x]` between `## Akcije` and the next `## ` heading.
+pub fn count_actions(summary_md: &str) -> u32 {
+    let mut in_section = false;
+    let mut n = 0;
+    for line in summary_md.lines() {
+        if line.starts_with("## ") {
+            in_section = line.trim_end() == "## Akcije";
+        } else if in_section && (line.starts_with("- [ ]") || line.starts_with("- [x]") || line.starts_with("- [X]")) {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// `[mm:ss] Speaker: text` lines; anything else is kept whole as text.
+pub fn parse_transcript(transcript: &str) -> Vec<TranscriptLine> {
+    transcript
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let parsed = line.strip_prefix('[').and_then(|rest| {
+                let (ts, after) = rest.split_once("] ")?;
+                let (speaker, text) = after.split_once(": ")?;
+                Some(TranscriptLine {
+                    ts: ts.to_owned(),
+                    speaker: speaker.to_owned(),
+                    text: text.to_owned(),
+                })
+            });
+            parsed.unwrap_or_else(|| TranscriptLine {
+                ts: String::new(),
+                speaker: String::new(),
+                text: line.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The note's date as an instant. Accepts RFC 3339, or `YYYY-MM-DDTHH:MM[:SS]` (meet.py) as
+/// Belgrade local time.
+fn parse_date(date: &str) -> Option<DateTime<FixedOffset>> {
+    if let Ok(d) = DateTime::parse_from_rfc3339(date) {
+        return Some(d);
+    }
+    let naive = NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M"))
+        .ok()?;
+    Some(Belgrade.from_local_datetime(&naive).earliest()?.fixed_offset())
+}
+
+fn mtime(path: &Path) -> Option<DateTime<FixedOffset>> {
+    let modified: SystemTime = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(DateTime::<chrono::Utc>::from(modified).with_timezone(&Belgrade).fixed_offset())
+}
+
+/// Title from the note, else the file name without its `YYYY-MM-DD HHMM ` prefix.
+fn title_of(note: &Note, path: &Path) -> String {
+    if !note.meta.title.trim().is_empty() {
+        return note.meta.title.clone();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Sastanak");
+    stem.get(16..).filter(|s| !s.trim().is_empty()).unwrap_or(stem).to_owned()
+}
+
+fn date_of(note: &Note, path: &Path) -> DateTime<FixedOffset> {
+    parse_date(&note.meta.date)
+        .or_else(|| mtime(path))
+        .unwrap_or_else(|| DateTime::<chrono::Utc>::UNIX_EPOCH.fixed_offset())
+}
+
+fn read_loose(path: &Path) -> Result<Note, AppError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    notes::parse_note_loose(&text)
+}
+
+fn matches_query(note: &Note, title: &str, needle: &str) -> bool {
+    title.to_lowercase().contains(needle)
+        || note.summary_md.to_lowercase().contains(needle)
+        || note.transcript.to_lowercase().contains(needle)
+}
+
+/// Lists the `*.md` notes directly in `dir`, newest first. A missing folder is an empty list
+/// with `folder_exists: false`. Unreadable or malformed files are skipped and counted.
+pub fn list_notes_in(dir: &Path, query: Option<&str>) -> NoteList {
+    let mut out = NoteList {
+        items: Vec::new(),
+        folder: dir.to_string_lossy().into_owned(),
+        folder_exists: dir.is_dir(),
+        skipped: 0,
+        truncated: false,
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let needle = query.map(str::trim).filter(|q| !q.is_empty()).map(str::to_lowercase);
+
+    let mut found: Vec<(DateTime<FixedOffset>, NoteListItem)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_md = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        if !is_md || !path.is_file() {
+            continue;
+        }
+        let note = match read_loose(&path) {
+            Ok(n) => n,
+            Err(_) => {
+                out.skipped += 1;
+                continue;
+            }
+        };
+        let title = title_of(&note, &path);
+        if let Some(n) = &needle {
+            if !matches_query(&note, &title, n) {
+                continue;
+            }
+        }
+        let date = date_of(&note, &path);
+        found.push((
+            date,
+            NoteListItem {
+                path: path.to_string_lossy().into_owned(),
+                title,
+                date_iso: date.to_rfc3339(),
+                duration_min: note.meta.duration_min,
+                action_count: count_actions(&note.summary_md),
+                language: note.meta.language.clone(),
+                summary_engine: note.meta.summary_engine.clone(),
+                kind: note.meta.kind.clone(),
+                audio_deleted: note.meta.audio_deleted,
+            },
+        ));
+    }
+    if out.skipped > 0 {
+        eprintln!("meetings: skipped {} unreadable or malformed file(s) in {}", out.skipped, out.folder);
+    }
+    // Newest first; the path breaks ties so the order is stable.
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+    out.truncated = found.len() > MAX_LIST;
+    out.items = found.into_iter().take(MAX_LIST).map(|(_, item)| item).collect();
+    out
+}
+
+/// One note for the viewer. `path` must be a `.md` file inside `dir` (`..` escapes and
+/// symlinks out of the folder are refused).
+pub fn get_note_in(dir: &Path, path: &Path) -> Result<NoteView, AppError> {
+    let path = note_inside(dir, path)?;
+    let note = read_loose(&path)?;
+    let title = title_of(&note, &path);
+    Ok(NoteView {
+        date_iso: date_of(&note, &path).to_rfc3339(),
+        title,
+        duration_min: note.meta.duration_min,
+        language: note.meta.language,
+        summary_engine: note.meta.summary_engine,
+        summary_md: note.summary_md,
+        transcript: parse_transcript(&note.transcript),
+        raw_path: path.to_string_lossy().into_owned(),
+    })
+}
+
+/// Percent-encodes for a URL query value: letters, digits, `-._~` and `/` stay, every other byte
+/// of the UTF-8 form becomes `%XX`.
+pub fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn obsidian_url(path: &Path) -> String {
+    format!("obsidian://open?path={}", percent_encode_path(&path.to_string_lossy()))
+}
+
+// ---------- commands ----------
+
+fn notes_dir(state: &AppState) -> Result<PathBuf, AppError> {
+    state.settings_snapshot().notes_dir()
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Internal {
+            message: e.to_string(),
+        })?
+}
+
+/// Notes in the notes folder, newest first, optionally filtered by `query`.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_notes(state: State<'_, AppState>, query: Option<String>) -> Result<NoteList, AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || Ok(list_notes_in(&dir, query.as_deref()))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_note(state: State<'_, AppState>, path: String) -> Result<NoteView, AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || get_note_in(&dir, Path::new(&path))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_in_obsidian(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    let checked = blocking(move || note_inside(&dir, Path::new(&path))).await?;
+    app.opener()
+        .open_url(obsidian_url(&checked), None::<&str>)
+        .map_err(|e| AppError::io(format!("could not open Obsidian: {e}")))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_in_finder(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    let checked = blocking(move || note_inside(&dir, Path::new(&path))).await?;
+    app.opener()
+        .reveal_item_in_dir(checked)
+        .map_err(|e| AppError::io(format!("could not reveal the note: {e}")))
+}
+
+/// Opens (or focuses) the Meetings window, on `path` when given.
+#[tauri::command]
+#[specta::specta]
+pub fn open_meetings(app: AppHandle, state: State<'_, AppState>, path: Option<String>) -> Result<(), AppError> {
+    if let Some(p) = &path {
+        *state
+            .pending_note
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.clone());
+    }
+    windows::open(&app, AppWindow::Meetings)?;
+    if let Some(path) = path {
+        // An already-open window listens for this; a new one reads the pending note at start.
+        let _ = NoteRequested { path }.emit(&app);
+    }
+    Ok(())
+}
+
+/// The note the popover asked for before the Meetings window existed (cleared on read).
+#[tauri::command]
+#[specta::specta]
+pub fn take_pending_note(state: State<'_, AppState>) -> Option<String> {
+    state
+        .pending_note
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("muninn-meet-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A note exactly as meet.py wrote it.
+    fn old_note(title: &str, date: &str, summary: &str, transcript: &str) -> String {
+        format!(
+            "---\ndate: {date}\ntitle: \"{title}\"\nduration_min: 12\naudio: [\"/x/a.wav\"]\ntags: [meeting]\n---\n\n# {title}\n\n{summary}\n\n> [!note]- Transkript\n{}\n",
+            transcript.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+        )
+    }
+
+    fn contract_note(title: &str, date: &str, summary: &str, transcript: &str) -> String {
+        let started = DateTime::parse_from_rfc3339(date).unwrap();
+        let meta = notes::NoteMeta::meeting(title, started, 38, "sr", Some("claude"), false);
+        notes::render_note(&meta, summary, transcript)
+    }
+
+    const SUMMARY: &str = "## Sažetak\n\nTekst.\n\n## Akcije\n\n- [ ] Ja: pošaljem CV\n- [x] Oni: pošalju zadatak\n- obična stavka\n\n## Otvorena pitanja\n\n- [ ] ne računa se";
+
+    #[test]
+    fn an_old_meet_py_note_and_a_contract_note_both_list_newest_first() {
+        let dir = temp_dir("both");
+        std::fs::write(
+            dir.join("2026-11-16 0900 Staro.md"),
+            old_note("Staro", "2026-11-16T09:00", "## Sažetak\n\nStari.", "[00:01] Ja: zdravo"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("2026-11-17 1405 Rivian prep.md"),
+            contract_note("Rivian prep", "2026-11-17T14:05:00+01:00", SUMMARY, "[00:12] Oni: Hajde"),
+        )
+        .unwrap();
+        let list = list_notes_in(&dir, None);
+        assert!(list.folder_exists);
+        assert_eq!(list.skipped, 0);
+        let titles: Vec<_> = list.items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Rivian prep", "Staro"]);
+
+        let rivian = &list.items[0];
+        assert_eq!(rivian.kind, "meeting");
+        assert_eq!(rivian.duration_min, 38);
+        assert_eq!(rivian.action_count, 2);
+        assert_eq!(rivian.summary_engine.as_deref(), Some("claude"));
+        assert_eq!(rivian.date_iso, "2026-11-17T14:05:00+01:00");
+
+        let old = &list.items[1];
+        assert_eq!(old.kind, "meeting", "no kind key defaults to meeting");
+        assert_eq!(old.duration_min, 12);
+        assert_eq!(old.summary_engine, None);
+        // No offset in the file: Belgrade local time (UTC+1 in November).
+        assert_eq!(old.date_iso, "2026-11-16T09:00:00+01:00");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_malformed_file_is_skipped_and_counted_not_fatal() {
+        let dir = temp_dir("bad");
+        std::fs::write(dir.join("a.md"), "no frontmatter at all").unwrap();
+        std::fs::write(dir.join("b.md"), "---\ndate: x\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "ignored, not .md").unwrap();
+        std::fs::write(dir.join("2026-11-17 1405 Ok.md"), old_note("Ok", "2026-11-17T14:05", "## Sažetak\n\nx", "")).unwrap();
+        let list = list_notes_in(&dir, None);
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.skipped, 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_folder_is_reported_not_an_error() {
+        let dir = temp_dir("missing").join("nope");
+        let list = list_notes_in(&dir, None);
+        assert!(!list.folder_exists);
+        assert!(list.items.is_empty());
+    }
+
+    #[test]
+    fn a_note_without_a_date_falls_back_to_the_file_time() {
+        let dir = temp_dir("mtime");
+        std::fs::write(dir.join("x.md"), "---\ntitle: \"Bez datuma\"\n---\n\n# Bez datuma\n\nTekst\n").unwrap();
+        let list = list_notes_in(&dir, None);
+        assert_eq!(list.items.len(), 1);
+        assert!(list.items[0].date_iso.starts_with("20"), "got {}", list.items[0].date_iso);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_hits_title_summary_and_transcript_case_insensitively() {
+        let dir = temp_dir("search");
+        std::fs::write(
+            dir.join("2026-11-17 1000 Alfa.md"),
+            contract_note("Alfa", "2026-11-17T10:00:00+01:00", "## Sažetak\n\nGovorili o BUDŽETU.", "[00:01] Ja: x"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("2026-11-17 1100 Beta.md"),
+            contract_note("Beta", "2026-11-17T11:00:00+01:00", "## Sažetak\n\nNista.", "[00:01] Oni: pominjemo Rivian"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("2026-11-17 1200 Gama.md"),
+            contract_note("Gama", "2026-11-17T12:00:00+01:00", "## Sažetak\n\nNista.", "[00:01] Ja: x"),
+        )
+        .unwrap();
+        let titles = |q: &str| -> Vec<String> {
+            list_notes_in(&dir, Some(q)).items.into_iter().map(|i| i.title).collect()
+        };
+        assert_eq!(titles("alfa"), ["Alfa"], "title");
+        assert_eq!(titles("budžet"), ["Alfa"], "summary, case-insensitive");
+        assert_eq!(titles("RIVIAN"), ["Beta"], "transcript");
+        assert!(titles("nema ga").is_empty());
+        assert_eq!(titles("  ").len(), 3, "a blank query lists everything");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn actions_are_counted_only_in_the_akcije_section() {
+        assert_eq!(count_actions(SUMMARY), 2);
+        assert_eq!(count_actions("## Odluke\n\n- [ ] nije akcija"), 0);
+        assert_eq!(count_actions("## Akcije\n\n- [ ] a\n## Drugo\n- [ ] b"), 1);
+        assert_eq!(count_actions(""), 0);
+    }
+
+    #[test]
+    fn transcript_lines_split_into_time_speaker_and_text() {
+        let lines = parse_transcript("[00:12] Oni: Hajde: krenimo\n\n[1:02:03] Ja: ok\nbez oznake");
+        assert_eq!(
+            lines,
+            vec![
+                TranscriptLine { ts: "00:12".into(), speaker: "Oni".into(), text: "Hajde: krenimo".into() },
+                TranscriptLine { ts: "1:02:03".into(), speaker: "Ja".into(), text: "ok".into() },
+                TranscriptLine { ts: String::new(), speaker: String::new(), text: "bez oznake".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn get_note_returns_the_parts_and_refuses_paths_outside_the_folder() {
+        let dir = temp_dir("get");
+        let outside = temp_dir("outside");
+        let file = dir.join("2026-11-17 1405 Rivian prep.md");
+        std::fs::write(&file, contract_note("Rivian prep", "2026-11-17T14:05:00+01:00", SUMMARY, "[00:12] Oni: Hajde")).unwrap();
+        let view = get_note_in(&dir, &file).unwrap();
+        assert_eq!(view.title, "Rivian prep");
+        assert_eq!(view.transcript.len(), 1);
+        assert!(view.summary_md.starts_with("## Sažetak"));
+
+        // Outside the folder, a `..` escape, and a non-.md file inside the folder.
+        let stray = outside.join("x.md");
+        std::fs::write(&stray, "---\nmuninn: 1\n---\n").unwrap();
+        assert!(get_note_in(&dir, &stray).is_err());
+        let escape = dir.join("..").join(outside.file_name().unwrap()).join("x.md");
+        assert!(get_note_in(&dir, &escape).is_err());
+        let txt = dir.join("a.txt");
+        std::fs::write(&txt, "x").unwrap();
+        assert!(get_note_in(&dir, &txt).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn percent_encoding_covers_spaces_diacritics_and_reserved_characters() {
+        assert_eq!(percent_encode_path("/a b/c"), "/a%20b/c");
+        assert_eq!(percent_encode_path("ä"), "%C3%A4");
+        assert_eq!(percent_encode_path("š"), "%C5%A1");
+        assert_eq!(percent_encode_path("a&b"), "a%26b");
+        assert_eq!(percent_encode_path("a#b"), "a%23b");
+        assert_eq!(percent_encode_path("100%"), "100%25");
+        assert_eq!(percent_encode_path("/Users/x/N-1_a.b~c"), "/Users/x/N-1_a.b~c");
+        assert_eq!(
+            obsidian_url(Path::new("/Users/d/Obsidian/2026-11-17 1405 Sastanak č.md")),
+            "obsidian://open?path=/Users/d/Obsidian/2026-11-17%201405%20Sastanak%20%C4%8D.md"
+        );
+    }
+}

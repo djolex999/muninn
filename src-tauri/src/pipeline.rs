@@ -14,13 +14,15 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
 use chrono_tz::Europe::Belgrade;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::error::AppError;
 use crate::models;
 use crate::notes::{self, NoteMeta};
+use crate::notify::notify;
 use crate::settings::Settings;
+use crate::state::AppState;
 use crate::keychain;
 use crate::summarize::{self, Summary};
 use crate::transcribe::{self, Segment, Speaker};
@@ -249,6 +251,18 @@ fn publish(app: &AppHandle, shared: &Shared, job: &Job, stage: Stage) {
     }
     // A UI that missed an event resyncs from `last`: ignore emit failures.
     let _ = update.emit(app);
+    if let Some(body) = notification_body(&update.title, &update.stage) {
+        notify(app, &body);
+    }
+}
+
+/// The notification text for the stages that end a job with a note or an error.
+fn notification_body(title: &str, stage: &Stage) -> Option<String> {
+    match stage {
+        Stage::Done { .. } => Some(format!("Note ready: {title}")),
+        Stage::Failed { message } => Some(format!("Could not make the note: {message}")),
+        _ => None,
+    }
 }
 
 fn process(app: &AppHandle, shared: &Shared, job: &Job) {
@@ -269,7 +283,10 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         return;
     };
 
-    let settings = Settings::default();
+    // The saved settings as they are when the job starts (defaults only if state is missing).
+    let settings = app
+        .try_state::<AppState>()
+        .map_or_else(Settings::default, |s| s.settings_snapshot());
     let lang = settings.language;
     let mut transcriber = |speaker: Speaker, wav: &Path, progress: &mut dyn FnMut(u8)| {
         transcribe::transcribe_track(
@@ -278,7 +295,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             wav,
             speaker,
             lang,
-            &[],
+            &settings.vocabulary,
             progress,
             &shared.cancel,
         )
@@ -491,6 +508,20 @@ mod tests {
         assert!(!dir.join("notes").exists());
         assert!(job.me_path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_done_and_failed_notify() {
+        let done = Stage::Done { note_path: "/x.md".to_owned() };
+        assert_eq!(notification_body("Rivian prep", &done).as_deref(), Some("Note ready: Rivian prep"));
+        let failed = Stage::Failed { message: "no speech".to_owned() };
+        assert_eq!(
+            notification_body("Rivian prep", &failed).as_deref(),
+            Some("Could not make the note: no speech")
+        );
+        for s in [Stage::AudioSaved, Stage::Summarizing, Stage::WritingNote, Stage::Cancelled, Stage::ModelMissing] {
+            assert_eq!(notification_body("t", &s), None);
+        }
     }
 
     #[test]

@@ -41,6 +41,54 @@ pub fn default_mic() -> Result<cpal::Device, AppError> {
         .ok_or_else(|| AppError::capture("no default input device"))
 }
 
+/// The device named `wanted`, or the system default. When a named device is not connected the
+/// default is used and the second value is a one-line warning for the UI.
+pub fn pick_mic(wanted: Option<&str>) -> Result<(cpal::Device, Option<String>), AppError> {
+    let Some(name) = wanted else {
+        return Ok((default_mic()?, None));
+    };
+    let host = cpal::default_host();
+    let found = host
+        .input_devices()
+        .map_err(AppError::capture)?
+        .find(|d| device_name(d) == name);
+    match found {
+        Some(d) => Ok((d, None)),
+        None => Ok((
+            default_mic()?,
+            Some(missing_mic_warning(name)),
+        )),
+    }
+}
+
+fn missing_mic_warning(name: &str) -> String {
+    format!("Microphone \"{name}\" is not connected, recording from the default microphone")
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct InputDevice {
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Input devices for the settings picker; the system default is flagged.
+pub fn list_devices() -> Result<Vec<InputDevice>, AppError> {
+    let host = cpal::default_host();
+    let default = host.default_input_device().map(|d| device_name(&d));
+    let mut out: Vec<InputDevice> = Vec::new();
+    for d in host.input_devices().map_err(AppError::capture)? {
+        let name = device_name(&d);
+        if out.iter().any(|o| o.name == name) {
+            continue;
+        }
+        out.push(InputDevice {
+            is_default: default.as_deref() == Some(name.as_str()),
+            name,
+        });
+    }
+    Ok(out)
+}
+
 fn mic_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, AppError> {
     let config = device.default_input_config().map_err(AppError::capture)?;
     if config.sample_format() != cpal::SampleFormat::F32 {

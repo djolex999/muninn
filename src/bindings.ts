@@ -8,7 +8,8 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  M0 round-trip: proves types flow Rust -> bindings.ts -> React. */
 	ping: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<PingReply>("ping", { name }, options),
-	startRecording: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo>("start_recording", { title }, options),
+	/**  Starts recording (shared with the global shortcut, see `controller`). */
+	startRecording: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<StartInfo_Serialize>("start_recording", { title }, options),
 	/**  Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`). */
 	stopRecording: (options?: InvokeOptions) => __TAURI_INVOKE<RecordingResult>("stop_recording", undefined, options),
 	/**  Stop and delete both files. */
@@ -36,18 +37,44 @@ export const commands = {
 	 *  failure the note is untouched and the error is returned.
 	 */
 	rerunSummary: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<RerunResult>("rerun_summary", { notePath }, options),
+	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
+	/**
+	 *  Validates and saves settings, applying the shortcut and open-at-login side effects. If a
+	 *  side effect fails the error is returned and the previous settings stay in force and on disk.
+	 */
+	updateSettings: (settings: Settings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("update_settings", { settings }, options),
+	listInputDevices: (options?: InvokeOptions) => __TAURI_INVOKE<InputDevice[]>("list_input_devices", undefined, options),
+	/**
+	 *  Native folder picker for the notes folder. `None` when the user cancels. The dialog blocks,
+	 *  so it runs on a blocking worker, never on the UI thread.
+	 */
+	pickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_folder", undefined, options),
+	/**  Notes in the notes folder, newest first, optionally filtered by `query`. */
+	listNotes: (query: string | null, options?: InvokeOptions) => __TAURI_INVOKE<NoteList_Serialize>("list_notes", { query }, options),
+	getNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<NoteView_Serialize>("get_note", { path }, options),
+	openInObsidian: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_in_obsidian", { path }, options),
+	revealInFinder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_in_finder", { path }, options),
+	/**  Opens (or focuses) the Meetings window, on `path` when given. */
+	openMeetings: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_meetings", { path }, options),
+	/**  The note the popover asked for before the Meetings window existed (cleared on read). */
+	takePendingNote: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("take_pending_note", undefined, options),
+	openWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_window", { label }, options),
 };
 
 /** Events */
 export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	pipelineUpdate: makeEvent<PipelineUpdate, PipelineUpdate>("pipeline-update"),
+	recordingChanged: makeEvent<RecordingChanged_Serialize, RecordingChanged_Deserialize>("recording-changed"),
 };
 
 /* Types */
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+
+export type AppWindow = "meetings" | "settings";
 
 export type DownloadProgress = {
 	file: string,
@@ -56,6 +83,13 @@ export type DownloadProgress = {
 	total_bytes: number,
 	done: boolean,
 };
+
+export type InputDevice = {
+	name: string,
+	is_default: boolean,
+};
+
+export type Language = "Auto" | "Sr" | "En";
 
 export type Levels = {
 	elapsed_ms: number,
@@ -73,6 +107,90 @@ export type ModelsStatus = {
 	downloading: boolean,
 };
 
+export type NoteList = NoteList_Serialize | NoteList_Deserialize;
+
+export type NoteListItem = NoteListItem_Serialize | NoteListItem_Deserialize;
+
+export type NoteListItem_Deserialize = {
+	path: string,
+	title: string,
+	/**  RFC 3339 with an offset (a date without one is read as Europe/Belgrade time). */
+	date_iso: string,
+	duration_min: number,
+	action_count: number,
+	language: string,
+	summary_engine?: string | null,
+	kind: string,
+	audio_deleted: boolean,
+};
+
+export type NoteListItem_Serialize = {
+	path: string,
+	title: string,
+	/**  RFC 3339 with an offset (a date without one is read as Europe/Belgrade time). */
+	date_iso: string,
+	duration_min: number,
+	action_count: number,
+	language: string,
+	summary_engine: string | null,
+	kind: string,
+	audio_deleted: boolean,
+};
+
+export type NoteList_Deserialize = {
+	items: NoteListItem_Deserialize[],
+	/**  The notes folder as a path, for the empty state. */
+	folder: string,
+	folder_exists: boolean,
+	/**  Files that could not be read or are not notes. */
+	skipped: number,
+	/**  More than `MAX_LIST` notes matched; only the newest are returned. */
+	truncated: boolean,
+};
+
+export type NoteList_Serialize = {
+	items: NoteListItem_Serialize[],
+	/**  The notes folder as a path, for the empty state. */
+	folder: string,
+	folder_exists: boolean,
+	/**  Files that could not be read or are not notes. */
+	skipped: number,
+	/**  More than `MAX_LIST` notes matched; only the newest are returned. */
+	truncated: boolean,
+};
+
+/**
+ *  Asks an open Meetings window to show a note (a window that is not open yet reads the pending
+ *  note when it starts).
+ */
+export type NoteRequested = {
+	path: string,
+};
+
+export type NoteView = NoteView_Serialize | NoteView_Deserialize;
+
+export type NoteView_Deserialize = {
+	title: string,
+	date_iso: string,
+	duration_min: number,
+	language: string,
+	summary_engine?: string | null,
+	summary_md: string,
+	transcript: TranscriptLine[],
+	raw_path: string,
+};
+
+export type NoteView_Serialize = {
+	title: string,
+	date_iso: string,
+	duration_min: number,
+	language: string,
+	summary_engine: string | null,
+	summary_md: string,
+	transcript: TranscriptLine[],
+	raw_path: string,
+};
+
 export type PingReply = {
 	message: string,
 	app_version: string,
@@ -86,6 +204,32 @@ export type PipelineUpdate = {
 	me_path: string,
 	them_path: string,
 	stage: Stage,
+};
+
+/**
+ *  Emitted whenever a recording starts or ends, so a popover that did not cause it (the
+ *  shortcut did) can follow along.
+ */
+export type RecordingChanged = RecordingChanged_Serialize | RecordingChanged_Deserialize;
+
+/**
+ *  Emitted whenever a recording starts or ends, so a popover that did not cause it (the
+ *  shortcut did) can follow along.
+ */
+export type RecordingChanged_Deserialize = {
+	active: boolean,
+	title?: string | null,
+	mic_device?: string | null,
+};
+
+/**
+ *  Emitted whenever a recording starts or ends, so a popover that did not cause it (the
+ *  shortcut did) can follow along.
+ */
+export type RecordingChanged_Serialize = {
+	active: boolean,
+	title: string | null,
+	mic_device: string | null,
 };
 
 export type RecordingResult = {
@@ -130,6 +274,57 @@ export type RerunResult = {
 	engine: string,
 };
 
+/**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
+export type Settings = Settings_Serialize | Settings_Deserialize;
+
+/**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
+export type Settings_Deserialize = {
+	/**  May start with `~/`; use `notes_dir()`. Saved with `~` expanded (see `normalize`). */
+	notes_folder?: string,
+	language?: Language,
+	summarizer?: Summarizer,
+	claude_model?: string,
+	ollama_model?: string,
+	/**  Base URL of the Ollama server, no trailing path. */
+	ollama_url?: string,
+	/**  Name of the microphone to record; `None` is the system default. */
+	mic_device?: string | null,
+	/**  Global start/stop shortcut in the global-shortcut plugin's syntax. */
+	shortcut?: string,
+	/**
+	 *  Stays false by default until transcription quality is verified. Stored only: nothing
+	 *  deletes audio yet.
+	 */
+	delete_audio_after_note?: boolean,
+	open_at_login?: boolean,
+	/**  Names and terms the transcriber and summarizer must spell exactly. */
+	vocabulary?: string[],
+};
+
+/**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
+export type Settings_Serialize = {
+	/**  May start with `~/`; use `notes_dir()`. Saved with `~` expanded (see `normalize`). */
+	notes_folder: string,
+	language: Language,
+	summarizer: Summarizer,
+	claude_model: string,
+	ollama_model: string,
+	/**  Base URL of the Ollama server, no trailing path. */
+	ollama_url: string,
+	/**  Name of the microphone to record; `None` is the system default. */
+	mic_device: string | null,
+	/**  Global start/stop shortcut in the global-shortcut plugin's syntax. */
+	shortcut: string,
+	/**
+	 *  Stays false by default until transcription quality is verified. Stored only: nothing
+	 *  deletes audio yet.
+	 */
+	delete_audio_after_note: boolean,
+	open_at_login: boolean,
+	/**  Names and terms the transcriber and summarizer must spell exactly. */
+	vocabulary: string[],
+};
+
 export type Speaker = "Me" | "Others";
 
 export type Stage = { stage: "AudioSaved" } | 
@@ -141,8 +336,27 @@ export type Stage = { stage: "AudioSaved" } |
 /**  No Whisper or VAD model on disk. The audio is kept; download the model, then reprocess. */
 { stage: "ModelMissing" };
 
-export type StartInfo = {
+export type StartInfo = StartInfo_Serialize | StartInfo_Deserialize;
+
+export type StartInfo_Deserialize = {
 	mic_device: string,
+	/**  One line when the chosen microphone was missing and the default was used. */
+	warning?: string | null,
+};
+
+export type StartInfo_Serialize = {
+	mic_device: string,
+	/**  One line when the chosen microphone was missing and the default was used. */
+	warning: string | null,
+};
+
+export type Summarizer = "Claude" | "Ollama";
+
+export type TranscriptLine = {
+	/**  `mm:ss` (or `h:mm:ss`), empty if the line had no timestamp. */
+	ts: string,
+	speaker: string,
+	text: string,
 };
 
 /* Tauri Specta runtime */

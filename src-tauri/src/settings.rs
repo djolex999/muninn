@@ -1,17 +1,19 @@
-//! Minimal settings, defaults only for now. No settings UI or file yet (M4).
+//! Persistent settings: `settings.json` in the app config dir, held in `AppState` behind a
+//! Mutex. The pipeline, the recorder and the summarizer read from there.
 
-// Read by the settings UI (M4) and the summarizers (M3); the pipeline uses `notes_dir` and
-// `language` today.
-#![allow(dead_code)]
-
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Manager};
 
 use crate::error::AppError;
 use crate::transcribe::Language;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub const MAX_VOCABULARY: usize = 200;
+pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+M";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum Summarizer {
     Claude,
     Ollama,
@@ -28,21 +30,26 @@ impl Summarizer {
 }
 
 /// `#[serde(default)]` on the struct: a settings file written by an older build still loads.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct Settings {
-    /// May start with `~/`; use `notes_dir()`.
+    /// May start with `~/`; use `notes_dir()`. Saved with `~` expanded (see `normalize`).
     pub notes_folder: String,
     pub language: Language,
     pub summarizer: Summarizer,
-    /// Stays false until M4 is verified: nothing deletes audio before then (the pipeline does
-    /// not read this flag yet).
-    pub delete_audio_after_note: bool,
     pub claude_model: String,
     pub ollama_model: String,
     /// Base URL of the Ollama server, no trailing path.
     pub ollama_url: String,
-    /// Names and terms the summarizer must spell exactly (persistence and UI come in M4).
+    /// Name of the microphone to record; `None` is the system default.
+    pub mic_device: Option<String>,
+    /// Global start/stop shortcut in the global-shortcut plugin's syntax.
+    pub shortcut: String,
+    /// Stays false by default until transcription quality is verified. Stored only: nothing
+    /// deletes audio yet.
+    pub delete_audio_after_note: bool,
+    pub open_at_login: bool,
+    /// Names and terms the transcriber and summarizer must spell exactly.
     pub vocabulary: Vec<String>,
 }
 
@@ -52,30 +59,152 @@ impl Default for Settings {
             notes_folder: "~/Obsidian/Meetings".to_owned(),
             language: Language::Sr,
             summarizer: Summarizer::Claude,
-            delete_audio_after_note: false,
             claude_model: "claude-sonnet-5-5".to_owned(),
             ollama_model: "qwen3:14b".to_owned(),
             ollama_url: "http://localhost:11434".to_owned(),
+            mic_device: None,
+            shortcut: DEFAULT_SHORTCUT.to_owned(),
+            delete_audio_after_note: false,
+            open_at_login: false,
             vocabulary: Vec::new(),
         }
     }
 }
 
+fn expand_home(folder: &str) -> Result<PathBuf, AppError> {
+    let home = || std::env::var_os("HOME").ok_or_else(|| AppError::io("HOME is not set"));
+    if folder == "~" {
+        return Ok(PathBuf::from(home()?));
+    }
+    match folder.strip_prefix("~/") {
+        Some(rest) => Ok(PathBuf::from(home()?).join(rest)),
+        None => Ok(PathBuf::from(folder)),
+    }
+}
+
 impl Settings {
     pub fn notes_dir(&self) -> Result<PathBuf, AppError> {
-        match self.notes_folder.strip_prefix("~/") {
-            Some(rest) => {
-                let home = std::env::var_os("HOME").ok_or_else(|| AppError::io("HOME is not set"))?;
-                Ok(PathBuf::from(home).join(rest))
+        expand_home(&self.notes_folder)
+    }
+
+    /// Validates and cleans a settings value coming from the UI. Language and summarizer are
+    /// enums, so serde already rejected unknown values. The folder is stored with `~` expanded.
+    pub fn normalize(mut self) -> Result<Self, AppError> {
+        let folder = self.notes_folder.trim();
+        if folder.is_empty() {
+            return Err(settings_err("the notes folder must not be empty"));
+        }
+        self.notes_folder = expand_home(folder)?.to_string_lossy().into_owned();
+        self.shortcut = self.shortcut.trim().to_owned();
+        if self.shortcut.is_empty() {
+            return Err(settings_err("the shortcut must not be empty"));
+        }
+        self.mic_device = self
+            .mic_device
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty());
+        self.vocabulary = clean_vocabulary(&self.vocabulary);
+        Ok(self)
+    }
+
+    /// Reads `path`. A missing file gives defaults. An unparsable file is renamed to
+    /// `settings.json.bad` (never silently overwritten) and defaults are returned.
+    pub fn load_from(path: &Path) -> Self {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("could not read {}: {e}; using defaults", path.display());
+                }
+                return Self::default();
             }
-            None => Ok(PathBuf::from(&self.notes_folder)),
+        };
+        match serde_json::from_str::<Self>(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                let bad = path.with_extension("json.bad");
+                match std::fs::rename(path, &bad) {
+                    Ok(()) => eprintln!(
+                        "{} is not valid settings ({e}); moved to {}, using defaults",
+                        path.display(),
+                        bad.display()
+                    ),
+                    Err(re) => eprintln!(
+                        "{} is not valid settings ({e}) and could not be moved aside ({re}); using defaults",
+                        path.display()
+                    ),
+                }
+                Self::default()
+            }
         }
     }
+
+    /// Atomic: write a temp file next to the target, then rename it over.
+    pub fn save_to(&self, path: &Path) -> Result<(), AppError> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| AppError::io("settings path has no parent"))?;
+        std::fs::create_dir_all(dir).map_err(|e| AppError::io(format!("{}: {e}", dir.display())))?;
+        let json = serde_json::to_string_pretty(self).map_err(AppError::io)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json).map_err(|e| AppError::io(format!("{}: {e}", tmp.display())))?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            AppError::io(format!("{}: {e}", path.display()))
+        })
+    }
+
+    pub fn load(app: &AppHandle) -> Self {
+        match settings_path(app) {
+            Ok(p) => Self::load_from(&p),
+            Err(e) => {
+                eprintln!("settings: {e}; using defaults");
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self, app: &AppHandle) -> Result<(), AppError> {
+        self.save_to(&settings_path(app)?)
+    }
+}
+
+fn settings_path(app: &AppHandle) -> Result<PathBuf, AppError> {
+    let dir = app.path().app_config_dir().map_err(AppError::io)?;
+    Ok(dir.join("settings.json"))
+}
+
+fn settings_err(message: &str) -> AppError {
+    AppError::Settings {
+        message: message.to_owned(),
+    }
+}
+
+/// Trimmed, no empties, no duplicates (case-insensitive, first spelling wins), at most 200.
+pub fn clean_vocabulary(words: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    words
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty() && seen.insert(w.to_lowercase()))
+        .take(MAX_VOCABULARY)
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("muninn-set-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn defaults_match_the_spec() {
@@ -84,19 +213,40 @@ mod tests {
         assert_eq!(s.language, Language::Sr);
         assert_eq!(s.summarizer, Summarizer::Claude);
         assert!(!s.delete_audio_after_note);
+        assert!(!s.open_at_login);
         assert_eq!(s.claude_model, "claude-sonnet-5-5");
         assert_eq!(s.ollama_model, "qwen3:14b");
         assert_eq!(s.ollama_url, "http://localhost:11434");
+        assert_eq!(s.mic_device, None);
+        assert_eq!(s.shortcut, "CmdOrCtrl+Shift+M");
         assert!(s.vocabulary.is_empty());
     }
 
     #[test]
-    fn older_settings_json_still_loads() {
+    fn json_round_trip() {
+        let s = Settings {
+            notes_folder: "/tmp/n".to_owned(),
+            language: Language::En,
+            summarizer: Summarizer::Ollama,
+            mic_device: Some("USB Mic".to_owned()),
+            shortcut: "Alt+Shift+R".to_owned(),
+            delete_audio_after_note: true,
+            open_at_login: true,
+            vocabulary: vec!["GrowthQ".to_owned()],
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
         let old = r#"{"notes_folder":"/tmp/n","language":"Sr","summarizer":"Ollama","delete_audio_after_note":false}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(s.notes_folder, "/tmp/n");
         assert_eq!(s.summarizer, Summarizer::Ollama);
         assert_eq!(s.claude_model, "claude-sonnet-5-5");
+        assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
         let empty: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, Settings::default());
     }
@@ -110,7 +260,91 @@ mod tests {
         assert_eq!(abs.notes_dir().unwrap(), PathBuf::from("/tmp/notes"));
         if let Some(home) = std::env::var_os("HOME") {
             let p = Settings::default().notes_dir().unwrap();
-            assert_eq!(p, PathBuf::from(home).join("Obsidian/Meetings"));
+            assert_eq!(p, PathBuf::from(&home).join("Obsidian/Meetings"));
+            // normalize stores the expanded path.
+            let n = Settings::default().normalize().unwrap();
+            assert_eq!(PathBuf::from(&n.notes_folder), PathBuf::from(home).join("Obsidian/Meetings"));
         }
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = temp_dir("missing");
+        assert_eq!(Settings::load_from(&dir.join("settings.json")), Settings::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unparsable_file_is_moved_aside_not_overwritten() {
+        let dir = temp_dir("bad");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json.bad")).unwrap(), "{ not json");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_enum_value_counts_as_unparsable() {
+        let dir = temp_dir("badenum");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"language":"Klingon"}"#).unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        assert!(dir.join("settings.json.bad").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_save_round_trips_and_leaves_no_temp_file() {
+        let dir = temp_dir("save");
+        let path = dir.join("nested").join("settings.json");
+        let s = Settings {
+            notes_folder: "/tmp/x".to_owned(),
+            ..Settings::default()
+        };
+        s.save_to(&path).unwrap();
+        s.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), s);
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn validation_rejects_an_empty_folder_and_shortcut() {
+        let blank_folder = Settings {
+            notes_folder: "   ".to_owned(),
+            ..Settings::default()
+        };
+        assert!(matches!(blank_folder.normalize(), Err(AppError::Settings { .. })));
+        let blank_shortcut = Settings {
+            shortcut: " ".to_owned(),
+            ..Settings::default()
+        };
+        assert!(matches!(blank_shortcut.normalize(), Err(AppError::Settings { .. })));
+    }
+
+    #[test]
+    fn a_blank_mic_name_means_the_default_device() {
+        let s = Settings {
+            mic_device: Some("  ".to_owned()),
+            ..Settings::default()
+        };
+        assert_eq!(s.normalize().unwrap().mic_device, None);
+    }
+
+    #[test]
+    fn vocabulary_is_trimmed_deduplicated_and_capped() {
+        let words: Vec<String> = [" GrowthQ ", "", "growthq", "Muninn", "  "]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(clean_vocabulary(&words), ["GrowthQ", "Muninn"]);
+        let many: Vec<String> = (0..300).map(|i| format!("term{i}")).collect();
+        assert_eq!(clean_vocabulary(&many).len(), MAX_VOCABULARY);
     }
 }

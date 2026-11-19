@@ -1,23 +1,22 @@
 use std::path::PathBuf;
 
-use chrono::DateTime;
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 
-use crate::capture::session::{self, RecordingResult, RecordingStatus, StopMode};
+use crate::capture::input::{self, InputDevice};
+use crate::capture::session::{RecordingResult, RecordingStatus, StopMode};
+use crate::controller::{self, StartInfo};
 use crate::error::AppError;
+use crate::shortcut;
 use crate::keychain;
 use crate::models::{self, ModelsStatus};
 use crate::pipeline::PipelineUpdate;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::summarize::{self, RerunResult};
-
-#[derive(Debug, Serialize, Type)]
-pub struct StartInfo {
-    pub mic_device: String,
-}
 
 #[derive(Debug, Serialize, Type)]
 pub struct PingReply {
@@ -45,59 +44,18 @@ fn lock_err<T>(_: std::sync::PoisonError<T>) -> AppError {
     }
 }
 
+/// Starts recording (shared with the global shortcut, see `controller`).
 #[tauri::command]
 #[specta::specta]
-pub async fn start_recording(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    title: String,
-) -> Result<StartInfo, AppError> {
-    if state.recording.lock().map_err(lock_err)?.is_some() {
-        return Err(AppError::AlreadyRecording);
-    }
-    // Opening devices can take a moment (and may show a permission dialog): off the main thread.
-    let active = tauri::async_runtime::spawn_blocking(move || session::start(app, title))
-        .await
-        .map_err(|e| AppError::Internal {
-            message: e.to_string(),
-        })??;
-    let info = StartInfo {
-        mic_device: active.mic_device().to_owned(),
-    };
-    *state.recording.lock().map_err(lock_err)? = Some(active);
-    Ok(info)
-}
-
-async fn stop(state: &AppState, mode: StopMode) -> Result<RecordingResult, AppError> {
-    let active = state
-        .recording
-        .lock()
-        .map_err(lock_err)?
-        .take()
-        .ok_or(AppError::NotRecording)?;
-    tauri::async_runtime::spawn_blocking(move || active.finish(mode))
-        .await
-        .map_err(|e| AppError::Internal {
-            message: e.to_string(),
-        })?
+pub async fn start_recording(app: AppHandle, title: String) -> Result<StartInfo, AppError> {
+    controller::start(&app, title).await
 }
 
 /// Stops, closes both WAVs and queues the note pipeline (progress arrives as `PipelineUpdate`).
 #[tauri::command]
 #[specta::specta]
-pub async fn stop_recording(state: State<'_, AppState>) -> Result<RecordingResult, AppError> {
-    let result = stop(&state, StopMode::Keep).await?;
-    let started = DateTime::parse_from_rfc3339(&result.started_at).map_err(|e| AppError::Internal {
-        message: format!("bad start time {}: {e}", result.started_at),
-    })?;
-    state.pipeline.enqueue(
-        result.title.clone(),
-        started,
-        result.duration_ms,
-        PathBuf::from(&result.me_path),
-        PathBuf::from(&result.them_path),
-    )?;
-    Ok(result)
+pub async fn stop_recording(app: AppHandle) -> Result<RecordingResult, AppError> {
+    controller::stop(&app, StopMode::Keep).await
 }
 
 /// The latest pipeline update, so a re-created popover can show the current job.
@@ -159,8 +117,11 @@ pub async fn clear_claude_key() -> Result<(), AppError> {
 /// failure the note is untouched and the error is returned.
 #[tauri::command]
 #[specta::specta]
-pub async fn rerun_summary(note_path: String) -> Result<RerunResult, AppError> {
-    let settings = Settings::default();
+pub async fn rerun_summary(
+    state: State<'_, AppState>,
+    note_path: String,
+) -> Result<RerunResult, AppError> {
+    let settings = state.settings_snapshot();
     // The key is read only when the engine is Claude. That read may block this worker thread
     // on a Keychain prompt; the other runtime threads keep running.
     summarize::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path)).await
@@ -179,8 +140,92 @@ async fn blocking<T: Send + 'static>(
 /// Stop and delete both files.
 #[tauri::command]
 #[specta::specta]
-pub async fn discard_recording(state: State<'_, AppState>) -> Result<(), AppError> {
-    stop(&state, StopMode::Discard).await.map(|_| ())
+pub async fn discard_recording(app: AppHandle) -> Result<(), AppError> {
+    controller::stop(&app, StopMode::Discard).await.map(|_| ())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings_snapshot()
+}
+
+/// Validates and saves settings, applying the shortcut and open-at-login side effects. If a
+/// side effect fails the error is returned and the previous settings stay in force and on disk.
+#[tauri::command]
+#[specta::specta]
+pub async fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> Result<Settings, AppError> {
+    let new = settings.normalize()?;
+    let old = state.settings_snapshot();
+    let (app2, old2, new2) = (app.clone(), old.clone(), new.clone());
+    // Registering a shortcut waits for the main thread: not on this async worker's own turn.
+    blocking(move || apply_settings(&app2, &old2, &new2)).await?;
+    *state.settings.lock().map_err(lock_err)? = new.clone();
+    Ok(new)
+}
+
+/// Side effects first, then the file; anything that fails undoes what was done before it.
+fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) -> Result<(), AppError> {
+    let shortcut_changed = old.shortcut != new.shortcut;
+    if shortcut_changed {
+        shortcut::change(app, &old.shortcut, &new.shortcut)?;
+    }
+    let undo_shortcut = || {
+        if shortcut_changed {
+            if let Err(e) = shortcut::change(app, &new.shortcut, &old.shortcut) {
+                eprintln!("could not restore the previous shortcut: {e}");
+            }
+        }
+    };
+
+    let autostart_changed = old.open_at_login != new.open_at_login;
+    if autostart_changed {
+        if let Err(e) = set_autostart(app, new.open_at_login) {
+            undo_shortcut();
+            return Err(e);
+        }
+    }
+    if let Err(e) = new.save(app) {
+        if autostart_changed {
+            let _ = set_autostart(app, old.open_at_login);
+        }
+        undo_shortcut();
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), AppError> {
+    let manager = app.autolaunch();
+    let result = if enabled { manager.enable() } else { manager.disable() };
+    result.map_err(|e| AppError::Settings {
+        message: format!("open at login: {e}"),
+    })
+}
+
+/// Native folder picker for the notes folder. `None` when the user cancels. The dialog blocks,
+/// so it runs on a blocking worker, never on the UI thread.
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, AppError> {
+    blocking(move || {
+        let Some(picked) = app.dialog().file().set_title("Notes folder").blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(AppError::io)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_input_devices() -> Result<Vec<InputDevice>, AppError> {
+    blocking(input::list_devices).await
 }
 
 #[tauri::command]
