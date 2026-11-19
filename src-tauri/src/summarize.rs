@@ -944,6 +944,32 @@ mod tests {
     }
 
     #[test]
+    fn rerun_keeps_ticks_on_matching_actions_and_backs_up_hand_edits() {
+        let dir = temp_dir("rerun-ticks");
+        let path = failed_note(&dir);
+        // The user ticked one action and edited the summary by hand.
+        let edited_summary = "## Sažetak\n\nMoja ručna izmena.\n\n## Akcije\n- [x] Ja: poslati ponudu (rok: 2026-11-20)\n- [ ] Oni: javiti cenu\n";
+        let original = std::fs::read_to_string(&path).unwrap();
+        let edited = notes::replace_summary_text(&original, edited_summary, "claude").unwrap();
+        std::fs::write(&path, &edited).unwrap();
+
+        let reply = r###"{"content":[{"type":"text","text":"## Sažetak\nNovo.\n\n## Akcije\n- [ ] Ja: poslati ponudu (rok: 2026-11-21)\n- [ ] Oni: javiti cenu\n- [ ] Ja: novo"}]}"###;
+        let (url, _rx) = fake_server(200, reply);
+        let key = || Ok(Some("sk-k".to_owned()));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(
+            note.summary_md,
+            "## Sažetak\nNovo.\n\n## Akcije\n- [x] Ja: poslati ponudu (rok: 2026-11-21)\n- [ ] Oni: javiti cenu\n- [ ] Ja: novo"
+        );
+        let backup = notes::backup_path(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), edited, "the .bak is the note before the rerun");
+        assert!(backup.file_name().unwrap().to_string_lossy().starts_with('.'), "the .bak is hidden");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn rerun_failure_leaves_the_file_untouched() {
         let dir = temp_dir("rerun-fail");
         let path = failed_note(&dir);
@@ -965,6 +991,7 @@ mod tests {
         let (url, _rx) = fake_server(200, r#"{"content":[{"type":"text","text":"  "}]}"#);
         assert!(block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!notes::backup_path(&path).unwrap().exists(), "no backup when nothing was replaced");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

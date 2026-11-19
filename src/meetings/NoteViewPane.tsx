@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { commands, type NoteView_Serialize } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
+import { hasTickedAction, RERUN_WARNING } from "../notepad/NoteDoc";
 import { NOTES_KEY } from "../shared/useNotes";
 import { isFollowUp, splitSections } from "./sections";
 
@@ -109,6 +110,15 @@ function Header({ note }: { note: NoteView_Serialize }) {
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });
     },
   });
+  const [confirming, setConfirming] = useState(false);
+  const onRerun = () => {
+    if (hasTickedAction(note.summary_md)) setConfirming(true);
+    else rerun.mutate();
+  };
+  const confirmRerun = () => {
+    setConfirming(false);
+    rerun.mutate();
+  };
   const reveal = useMutation({ mutationFn: () => commands.revealInFinder(note.raw_path) });
   const obsidian = useMutation({ mutationFn: () => commands.openInObsidian(note.raw_path) });
   const engine = engineLabel(note.summary_engine);
@@ -134,7 +144,7 @@ function Header({ note }: { note: NoteView_Serialize }) {
         </div>
       </div>
       <div className="mt-note__actions">
-        <button className="mt-btn" onClick={() => rerun.mutate()} disabled={rerun.isPending}>
+        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming}>
           {rerun.isPending ? (
             <>
               <span className="mt-spinner" aria-hidden="true" />
@@ -159,6 +169,17 @@ function Header({ note }: { note: NoteView_Serialize }) {
           Open in Obsidian
         </button>
       </div>
+      {confirming && (
+        <div className="mt-confirm" role="alertdialog" aria-label="Rerun summary?">
+          <p>{RERUN_WARNING}</p>
+          <button className="mt-btn mt-btn--primary" onClick={confirmRerun}>
+            Rerun anyway
+          </button>{" "}
+          <button className="mt-btn" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
       {error && <p className="mt-error">{describeError(error)}</p>}
     </header>
   );

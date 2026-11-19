@@ -17,6 +17,7 @@ use chrono_tz::Europe::Belgrade;
 use serde::Serialize;
 use specta::Type;
 
+use crate::actions::{parse_actions, Owner};
 use crate::error::AppError;
 use crate::notepad::{LineKind, NoteLine, Tag};
 use crate::transcribe::fmt_ts;
@@ -762,6 +763,7 @@ pub fn replace_summary_text(
     }
     let region_end = region_end
         .ok_or_else(|| note_err("note has no `## Moje beleške` heading or transcript callout"))?;
+    let new_summary = carry_ticks(&text[region_start..region_end], new_summary);
 
     let mut front = text[..front_end].to_owned();
     let mut line_start = 0;
@@ -784,13 +786,64 @@ pub fn replace_summary_text(
     ))
 }
 
-/// Rewrites the summary of the note at `path` (see `replace_summary_text`). Atomic: the new text
-/// goes to a temp file in the same folder, then is renamed over the note. On any error the note
-/// is untouched.
+/// `new_summary` with the box of each open action line ticked when an action with the same owner
+/// and text (due date and `<!--L:n-->` ignored) was ticked in `old_summary`. Each old tick is
+/// used once, so of two identical new lines only as many are ticked as were ticked before.
+fn carry_ticks(old_summary: &str, new_summary: &str) -> String {
+    let mut ticked: Vec<(Owner, String)> = parse_actions(old_summary)
+        .into_iter()
+        .filter(|a| a.done)
+        .map(|a| (a.owner, a.text))
+        .collect();
+    if ticked.is_empty() {
+        return new_summary.to_owned();
+    }
+    let mut lines: Vec<String> = new_summary.split('\n').map(str::to_owned).collect();
+    for action in parse_actions(new_summary) {
+        let Some(i) = ticked
+            .iter()
+            .position(|(owner, text)| *owner == action.owner && *text == action.text)
+        else {
+            continue;
+        };
+        ticked.swap_remove(i);
+        if action.done {
+            continue;
+        }
+        let Some(line) = usize::try_from(action.line_no)
+            .ok()
+            .and_then(|n| lines.get_mut(n.wrapping_sub(1)))
+        else {
+            continue;
+        };
+        // `parse_actions` accepted this line, so after the leading spaces it is `- [ ] `.
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        line.replace_range(indent + 3..indent + 4, "x");
+    }
+    lines.join("\n")
+}
+
+/// The hidden copy of a note taken right before its summary is replaced: `.<name>.bak` next to
+/// it. Only the latest copy is kept.
+pub fn backup_path(path: &Path) -> Result<PathBuf, AppError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| note_err(format!("{} has no file name", path.display())))?
+        .to_string_lossy();
+    Ok(path.with_file_name(format!(".{name}.bak")))
+}
+
+/// Rewrites the summary of the note at `path` (see `replace_summary_text`). The note as it was,
+/// hand edits included, is first copied to `backup_path`; if that copy fails nothing is replaced.
+/// Atomic: the new text goes to a temp file in the same folder, then is renamed over the note. On
+/// any error the note is untouched.
 pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Result<(), AppError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     let updated = replace_summary_text(&text, new_summary_md, engine)?;
+    let backup = backup_path(path)?;
+    std::fs::write(&backup, text.as_bytes())
+        .map_err(|e| AppError::io(format!("{}: {e}", backup.display())))?;
     write_atomic(path, &updated)
 }
 
@@ -1184,6 +1237,37 @@ Tekst.\n\
     }
 
     #[test]
+    fn replace_summary_carries_ticks_to_matching_action_lines() {
+        let old_summary = "## Sažetak\n\nStaro.\n\n## Akcije\n- [x] Ja: poslati (rok: 2026-11-19) <!--L:2-->\n- [X] Oni: platiti\n- [x] Ja: dupla\n- [ ] Ja: otvoreno\n";
+        let old = render_note(&meta_with(Some("claude")), old_summary, TRANSCRIPT);
+        let new_summary = "## Sažetak\n\nNovo.\n\n## Akcije\n- [ ] Ja: poslati (rok: 2026-11-20)\n- [ ] Ja: platiti\n- [ ] Ja: dupla\n- [ ] Ja: dupla\n- [ ] Ja: otvoreno\n  - [ ] Oni: platiti\n";
+        let new = replace_summary_text(&old, new_summary, "claude").unwrap();
+        // Golden: same text ticked (due date and line link ignored), owner must match, each old
+        // tick used once, open stays open, indented lines count.
+        let expected = "## Sažetak\n\nNovo.\n\n## Akcije\n- [x] Ja: poslati (rok: 2026-11-20)\n- [ ] Ja: platiti\n- [x] Ja: dupla\n- [ ] Ja: dupla\n- [ ] Ja: otvoreno\n  - [x] Oni: platiti\n";
+        assert_eq!(new, render_note(&meta_with(Some("claude")), expected, TRANSCRIPT));
+    }
+
+    #[test]
+    fn replace_summary_on_disk_writes_a_hidden_backup_with_the_hand_edits() {
+        let dir = temp_dir("bak");
+        let started = started();
+        let meta = meta_with(Some("claude"));
+        let path = write_note(&dir, started, &meta, OLD_SUMMARY, TRANSCRIPT).unwrap();
+        let hand_edited = std::fs::read_to_string(&path).unwrap().replace("Sažetak nije uspeo", "Ručno napisano");
+        std::fs::write(&path, &hand_edited).unwrap();
+
+        replace_summary(&path, NEW_SUMMARY, "claude").unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let backup = dir.join(format!(".{name}.bak"));
+        assert_eq!(backup_path(&path).unwrap(), backup);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), hand_edited);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("Ručno napisano"));
+        assert!(note_files(&dir).iter().all(|p| p != &backup), "the backup is not a note");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn replace_summary_refuses_notes_it_cannot_place() {
         let old = render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT);
         assert!(replace_summary_text(&old, "  \n", "claude").is_err());
@@ -1370,8 +1454,11 @@ Tekst.\n\
         assert_eq!(note.summary_md, NEW_SUMMARY.trim());
         assert_eq!(note.meta.summary_engine.as_deref(), Some("ollama"));
         assert_eq!(note.transcript, TRANSCRIPT);
-        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(files.len(), 1, "{files:?}");
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        files.sort();
+        // The note and its backup (fix1), no temp file.
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(dir.join(&files[0]), backup_path(&path).unwrap(), "{files:?}");
 
         // A refused rewrite leaves the file as it was.
         let before = std::fs::read(&path).unwrap();

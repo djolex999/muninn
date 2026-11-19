@@ -22,6 +22,15 @@ type View = "mine" | "enhanced" | "transcript";
 
 const TAG_LABEL: Record<Tag, string> = { Action: "Action", Decision: "Decision", Question: "Question" };
 
+/** True when the summary has a ticked action line (`- [x] ...`), which a rerun rewrites. */
+export function hasTickedAction(summaryMd: string): boolean {
+  return /^ *[-*] \[[xX]\] /m.test(summaryMd);
+}
+
+/** Shown before a rerun of a note with ticked actions. */
+export const RERUN_WARNING =
+  "This rewrites the summary and actions. Ticks carry over only to actions with the same text; the note as it is now is saved as a hidden .bak file next to it.";
+
 function FlagIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -165,6 +174,7 @@ export function NoteDoc({ path }: { path: string }) {
   const note = useQuery({ queryKey: [NOTE_KEY, path], queryFn: () => commands.getNote(path) });
   const [view, setView] = useState<View>("enhanced");
   const [hit, setHit] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   const rerun = useMutation({
     mutationFn: () => commands.rerunSummary(path),
@@ -189,7 +199,12 @@ export function NoteDoc({ path }: { path: string }) {
   const onToggle = () => {
     if (showMineOnly) setView("mine");
     else if (hasMarkers) setView("enhanced");
+    else if (hasTickedAction(n.summary_md)) setConfirming(true);
     else rerun.mutate();
+  };
+  const confirmRerun = () => {
+    setConfirming(false);
+    rerun.mutate();
   };
 
   const tabs: { id: View; label: string }[] = [
@@ -227,6 +242,17 @@ export function NoteDoc({ path }: { path: string }) {
           <span className="np-chip-meta">{n.duration_min} min</span>
           {n.my_notes.length > 0 && <span className="np-chip-meta">{n.my_notes.length} of your lines</span>}
         </div>
+        {confirming && (
+          <div className="np-confirm" role="alertdialog" aria-label="Enhance notes?">
+            <p>{RERUN_WARNING}</p>
+            <button className="np-btn np-btn--primary" onClick={confirmRerun}>
+              Enhance anyway
+            </button>{" "}
+            <button className="np-btn" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        )}
         {rerun.isError && <p className="np-error">{describeError(rerun.error)}</p>}
       </header>
 
