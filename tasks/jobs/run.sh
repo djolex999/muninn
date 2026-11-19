@@ -75,6 +75,10 @@ done
 if [ "$job" = "plan" ]; then
   tools=("Read" "Glob" "Grep" "Write(tasks/jobs/**)" "Edit(tasks/jobs/**)" "Bash(ls:*)")
   deny+=("Edit(tasks/jobs/LOG.md)" "Write(tasks/jobs/LOG.md)")
+elif [[ "$job" == review* ]]; then
+  # read-only reviewers: they may only write their report under tasks/reviews/
+  tools=("Read" "Glob" "Grep" "Write(tasks/reviews/**)" "Edit(tasks/reviews/**)" "Bash(ls:*)" "Bash(git log:*)" "Bash(git diff:*)" "Bash(git status:*)")
+  deny+=("Edit(src/**)" "Write(src/**)" "Edit(src-tauri/src/**)" "Write(src-tauri/src/**)" "Edit(tasks/jobs/**)" "Write(tasks/jobs/**)")
 else
   tools=("Read" "Edit" "Write" "Glob" "Grep"
     "Bash(./scripts/check.sh)" "Bash(cargo test:*)" "Bash(cargo check:*)" "Bash(cargo build:*)" "Bash(cargo fetch:*)"
