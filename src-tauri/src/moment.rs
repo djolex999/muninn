@@ -440,11 +440,10 @@ pub fn moment_files(
     }
     let mut files = vec![note.clone()];
 
-    // The picture the note embeds, else the one that shares its stem.
+    // Only the picture the note embeds. A picture that merely shares its stem can belong to a later
+    // moment (`free_stem` cannot see notes that are still queued), so it is never guessed.
     let text = std::fs::read_to_string(&note).unwrap_or_default();
-    let png = embedded_png(&text)
-        .map(|n| moments.join(n))
-        .or_else(|| note.file_stem().map(|s| moments.join(format!("{}.png", s.to_string_lossy()))));
+    let png = embedded_png(&text).map(|n| moments.join(n));
     if let Some(png) = png.filter(|p| p.is_file()) {
         files.push(png);
     }
@@ -801,6 +800,17 @@ mod tests {
         }
         // Nothing was deleted by any of the refusals (this function never deletes).
         assert!(meeting.exists() && idea.exists() && stray.exists() && wav.exists() && note.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_note_without_an_embed_never_takes_a_picture_that_only_shares_its_stem() {
+        // E8: moment 1 has no picture; moment 2 (`X 2.md`) embeds `X.png`.
+        let (root, notes, raw, note, _wav) = vault();
+        std::fs::write(&note, "# X\n\nNema govora.\n").unwrap();
+        let files = moment_files(&notes, &raw, &note, None).unwrap();
+        assert_eq!(files, vec![note.canonicalize().unwrap()]);
+        assert!(notes.join("Moments/2026-11-19 1100 X.png").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

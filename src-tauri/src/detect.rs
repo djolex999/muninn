@@ -23,6 +23,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::calendar::{self, CalAuth};
 use crate::error::AppError;
+use crate::notify::notify;
 use crate::prompt;
 use crate::state::AppState;
 
@@ -468,8 +469,11 @@ fn run(app: &AppHandle) {
     // Failures are logged on the way in, not every 3 s.
     let mut audio_failing = false;
     let mut calendar_failing = false;
+    let mut told_user = false;
     loop {
         std::thread::sleep(POLL);
+        // One bad poll (odd calendar data, a nil from a system getter) must not end detection.
+        let panicked = guarded_poll(|| {
         let state = app.state::<AppState>();
         let ask = state.settings_snapshot().ask_on_meeting;
         let recording = state.recording.lock().is_ok_and(|g| g.is_some());
@@ -485,7 +489,7 @@ fn run(app: &AppHandle) {
                         eprintln!("meeting detection: {e}");
                     }
                     audio_failing = true;
-                    continue;
+                    return;
                 }
             }
         } else {
@@ -516,7 +520,18 @@ fn run(app: &AppHandle) {
         if let Some(spec) = detector.step(now, &mic_users, &events, ask, recording) {
             prompt::show(app, spec);
         }
+        });
+        if panicked && !told_user {
+            told_user = true;
+            eprintln!("meeting detection: a poll panicked; detection continues");
+            notify(app, "Meeting detection hit an error. It keeps running; restart Muninn if it stops asking.");
+        }
     }
+}
+
+/// Runs one poll, reporting whether it panicked instead of letting the panic end the thread.
+fn guarded_poll(f: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
 }
 
 #[cfg(test)]
@@ -943,10 +958,38 @@ mod tests {
             ("detect.rs", include_str!("detect.rs")),
             ("calendar.rs", include_str!("calendar.rs")),
         ] {
+            // E12: not only `controller::start`. Any mention of the controller or the recorder
+            // session (an aliased import, `start_idea`), and any route through `prompt::answer`,
+            // would let detection start a recording. Only `prompt::show` (asking) is allowed.
             // Built from parts so this test's own text does not trip the scan.
-            let needle = ["controller", "::", "start"].concat();
             let code = source.split("#[cfg(test)]").next().unwrap_or(source);
-            assert!(!code.contains(&needle), "{name} must not call the recorder");
+            for needle in [
+                ["controller"].concat(),
+                ["session", "::"].concat(),
+                ["prompt", "::", "answer"].concat(),
+                ["answer", "_prompt"].concat(),
+                ["start", "_in_person"].concat(),
+                ["start", "_idea"].concat(),
+                ["start", "_kind"].concat(),
+            ] {
+                assert!(!code.contains(&needle), "{name} must not reach the recorder via `{needle}`");
+            }
         }
+    }
+
+    #[test]
+    fn a_panicking_poll_is_contained_and_reported() {
+        // E10: the detector thread survives a panic in one poll.
+        assert!(guarded_poll(|| panic!("odd calendar data")));
+        assert!(!guarded_poll(|| {}));
+    }
+
+    #[test]
+    fn the_detector_loop_runs_every_poll_through_the_guard() {
+        let code = include_str!("detect.rs").split("#[cfg(test)]").next().unwrap_or_default();
+        let run = code.split("fn run(app").nth(1).unwrap_or_default();
+        let run = run.split("\nfn guarded_poll").next().unwrap_or_default();
+        assert!(run.contains(&["guarded", "_poll("].concat()), "the loop body must be guarded");
+        assert!(!run.contains("continue;"), "a `continue` would skip the guard");
     }
 }

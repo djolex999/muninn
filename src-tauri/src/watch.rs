@@ -37,6 +37,8 @@ const CHUNK: usize = 1024;
 const GAP_TOLERANCE_MS: u64 = 20;
 /// Silence is fed in blocks of this many input frames, never allocated in one piece.
 const SILENCE_BLOCK: usize = 8192;
+/// This many placing errors in a row make the buffer count as failing.
+const FAILING_AFTER: u32 = 3;
 /// How often the consumer checks that the tap's rate did not change (an output switch).
 const RATE_POLL: Duration = Duration::from_millis(500);
 
@@ -146,9 +148,34 @@ pub struct Core {
     clock: Arc<SessionClock>,
     /// When the buffer last started empty (start, resize): `buffered_s` counts from here.
     since: Instant,
+    /// Resampler/placing errors in a row, and the last one's text (E11).
+    failures: u32,
+    last_error: Option<String>,
 }
 
 impl Core {
+    /// Notes the outcome of a `place` or `set_rate`. A success ends a streak of errors. Returns
+    /// true on the error that makes the buffer count as failing (so the caller logs it once).
+    pub fn record(&mut self, result: Result<(), AppError>) -> bool {
+        match result {
+            Ok(()) => {
+                self.failures = 0;
+                self.last_error = None;
+                false
+            }
+            Err(e) => {
+                self.failures = self.failures.saturating_add(1);
+                self.last_error = Some(e.to_string());
+                self.failures == FAILING_AFTER
+            }
+        }
+    }
+
+    /// Several errors in a row: what is in the ring is no longer the real system audio.
+    pub fn failing(&self) -> bool {
+        self.failures >= FAILING_AFTER
+    }
+
     pub fn new(seconds: u32, in_rate: u32, clock: Arc<SessionClock>) -> Result<Self, AppError> {
         let resampler = new_resampler(in_rate)?;
         let skip_out = resampler.output_delay();
@@ -162,6 +189,8 @@ impl Core {
             skip_out,
             clock,
             since: Instant::now(),
+            failures: 0,
+            last_error: None,
         })
     }
 
@@ -177,6 +206,10 @@ impl Core {
 
     /// Whole seconds in the buffer: the time since it started, up to its length.
     pub fn buffered_s(&self) -> u32 {
+        if self.failing() {
+            // Honest status: nothing real is being buffered.
+            return 0;
+        }
         u32::try_from(self.since.elapsed().as_secs()).unwrap_or(u32::MAX).min(self.seconds())
     }
 
@@ -267,6 +300,14 @@ impl Core {
     /// The buffer as of `now_rel_ns` on the session clock: silence is added up to that time, then
     /// the last `capacity` samples, oldest first. Shorter than the ring only while it is still filling.
     pub fn dump_at(&mut self, now_rel_ns: u64) -> Result<Vec<i16>, AppError> {
+        if self.failing() {
+            return Err(AppError::Capture {
+                message: format!(
+                    "Watch mode lost the system audio ({}). Turn it off and on again.",
+                    self.last_error.as_deref().unwrap_or("unknown error")
+                ),
+            });
+        }
         let expected = self.frames_at(now_rel_ns);
         if expected > self.consumed_in {
             self.pad(expected - self.consumed_in)?;
@@ -314,13 +355,15 @@ impl Running {
                     let mut core = lock(&core);
                     match msg {
                         Ok(Msg::Chunk(c)) => {
-                            if let Err(e) = core.place(&c) {
-                                eprintln!("watch mode: {e}");
+                            let placed = core.place(&c);
+                            if core.record(placed) {
+                                eprintln!("watch mode lost the system audio: {:?}", core.last_error);
                             }
                         }
                         Ok(Msg::SetRate(r)) => {
-                            if let Err(e) = core.set_rate(r) {
-                                eprintln!("watch mode: {e}");
+                            let set = core.set_rate(r);
+                            if core.record(set) {
+                                eprintln!("watch mode lost the system audio: {:?}", core.last_error);
                             }
                         }
                         Ok(Msg::Finish { .. }) | Err(RecvTimeoutError::Timeout) => {}
@@ -332,8 +375,9 @@ impl Running {
                             if now != rate {
                                 eprintln!("watch tap rate {rate} -> {now} Hz");
                                 rate = now;
-                                if let Err(e) = core.set_rate(now) {
-                                    eprintln!("watch mode: {e}");
+                                let set = core.set_rate(now);
+                                if core.record(set) {
+                                    eprintln!("watch mode lost the system audio: {:?}", core.last_error);
                                 }
                             }
                         }
@@ -392,7 +436,26 @@ struct Inner {
     wanted: bool,
     /// A meeting recording runs: the tap is closed although `wanted` is true.
     suspended: bool,
+    /// A meeting start or recording owns the system tap (set by `suspend`, cleared by `resume`),
+    /// even while the switch is off or the meeting is still opening its devices.
+    meeting: bool,
     running: Option<Running>,
+}
+
+impl Inner {
+    /// A meeting takes over the tap: returns ours so the caller can stop it.
+    fn begin_meeting(&mut self) -> Option<Running> {
+        self.meeting = true;
+        if self.wanted {
+            self.suspended = true;
+        }
+        self.running.take()
+    }
+
+    /// Whether turning the switch on must stay paused (no second tap next to the meeting's).
+    fn pause_on_enable(&self, meeting_recording: bool) -> bool {
+        self.meeting || meeting_recording
+    }
 }
 
 /// Watch mode's state, kept in `AppState`. `op` serializes the slow operations (opening the tap can
@@ -452,7 +515,7 @@ pub fn set_mode(app: &AppHandle, on: bool) -> Result<WatchStatus, AppError> {
             return Ok(status(app));
         }
         // With a meeting recording, watch mode is on but paused: no second tap.
-        let suspended = meeting_running(app);
+        let suspended = lock(&state.watch.inner).pause_on_enable(meeting_running(app));
         let running = if suspended {
             None
         } else {
@@ -492,12 +555,7 @@ pub fn suspend(app: &AppHandle) {
     let state = watch_state(app);
     let _op = lock(&state.watch.op);
     let running = {
-        let mut inner = lock(&state.watch.inner);
-        if !inner.wanted {
-            return;
-        }
-        inner.suspended = true;
-        inner.running.take()
+        lock(&state.watch.inner).begin_meeting()
     };
     if let Some(r) = running {
         r.stop();
@@ -509,7 +567,8 @@ pub fn resume(app: &AppHandle) {
     let state = watch_state(app);
     let _op = lock(&state.watch.op);
     {
-        let inner = lock(&state.watch.inner);
+        let mut inner = lock(&state.watch.inner);
+        inner.meeting = false;
         if !inner.wanted || !inner.suspended {
             return;
         }
@@ -743,6 +802,49 @@ mod tests {
         core.place(&dc(48_000, 0.0, 2.0)).unwrap();
         let snap = core.dump_at(2_000_000_000).unwrap();
         assert!(snap.len() < 3 * 16_000 && snap.len() > 28_000, "{}", snap.len());
+    }
+
+    #[test]
+    fn repeated_placing_errors_are_reported_instead_of_a_silent_buffer() {
+        // E11: three errors in a row: status stops claiming a buffer and a dump says why.
+        let mut core = Core::new(10, 48_000, clock()).unwrap();
+        core.place(&dc(48_000, 0.0, 2.0)).unwrap();
+        let err = || Err(AppError::Capture { message: "resampler".to_owned() });
+        assert!(!core.record(err()) && !core.record(err()), "not failing yet");
+        assert!(!core.failing());
+        assert!(core.record(err()), "the third error is reported once");
+        assert!(!core.record(err()), "and not again");
+        assert!(core.failing());
+        assert_eq!(core.buffered_s(), 0);
+        let e = core.dump_at(2_000_000_000).unwrap_err().to_string();
+        assert!(e.contains("resampler"), "{e}");
+        // One success ends the streak.
+        core.record(Ok(()));
+        assert!(!core.failing());
+        assert!(core.dump_at(2_000_000_000).is_ok());
+    }
+
+    #[test]
+    fn a_meeting_starting_blocks_a_second_tap_even_with_the_switch_off() {
+        // E7: the meeting is still opening its devices (not recording yet), watch mode was off.
+        let mut inner = Inner::default();
+        assert!(!inner.pause_on_enable(false), "idle: turning on opens the tap");
+        assert!(inner.begin_meeting().is_none());
+        assert!(inner.pause_on_enable(false), "a flip now must stay paused");
+        // With the switch on, the meeting pauses it as before.
+        let mut on = Inner { wanted: true, ..Inner::default() };
+        on.begin_meeting();
+        assert!(on.suspended);
+        // A recording that is already in state also pauses it.
+        assert!(Inner::default().pause_on_enable(true));
+    }
+
+    #[test]
+    fn resume_clears_the_meeting_flag_even_when_the_switch_is_off() {
+        let src = include_str!("watch.rs").split("\n#[cfg(test)]\nmod tests").next().unwrap_or_default();
+        let resume = src.split("pub fn resume(").nth(1).unwrap_or_default();
+        let first = resume.split("if !inner.wanted").next().unwrap_or_default();
+        assert!(first.contains("inner.meeting = false"), "cleared before the early return");
     }
 
     #[test]
