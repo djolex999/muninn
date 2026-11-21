@@ -5,10 +5,12 @@
 //! `NSCalendarsFullAccessUsageDescription` in Info.plist (read-only access needs FULL access;
 //! write-only access cannot read events). Without them the permission prompt never appears.
 
+use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::Bool;
 use objc2::AnyThread;
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStatus, EKEventStore};
-use objc2_foundation::NSDate;
+use objc2_foundation::{NSDate, NSError};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -42,14 +44,19 @@ pub fn authorization() -> CalAuth {
 
 /// Asks macOS for full calendar access. Called only from the "Connect calendar" button, never at
 /// startup.
-// BLOCKED: `requestFullAccessToEventsWithCompletion:` takes an Objective-C block, and building
-// one needs the `block2` crate as a DIRECT dependency (objc2-event-kit does not re-export it).
-// Cargo.toml may not be edited by the job. Fix: add `block2 = "0.6"` (already in Cargo.lock) and
-// see tasks/jobs/BLOCKED.md for the ready-to-paste body.
+///
+/// The dialog is asynchronous and this does not wait for it: the completion block is empty, and
+/// the Settings row re-reads `authorization()` (a global class method) afterwards.
 pub fn request_access() -> Result<(), AppError> {
-    Err(AppError::Settings {
-        message: "asking for calendar access is not built yet (needs the block2 crate)".to_owned(),
-    })
+    let handler = RcBlock::new(|_granted: Bool, _error: *mut NSError| {});
+    STORE.with(|store| {
+        // SAFETY: the block is valid for the call and EventKit copies it before returning; the
+        // request runs on the thread that owns this store.
+        unsafe {
+            store.requestFullAccessToEventsWithCompletion(RcBlock::as_ptr(&handler));
+        }
+    });
+    Ok(())
 }
 
 /// Events overlapping `[from_ts, to_ts]` (unix seconds), canceled ones skipped. Empty when access
