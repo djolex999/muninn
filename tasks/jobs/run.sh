@@ -28,7 +28,7 @@ while IFS= read -r need; do
   command -v "$need" >/dev/null || { echo "$job needs '$need' (install it first, e.g. brew install $need)" >&2; exit 1; }
 done < <(grep '^Needs:' "$spec" | sed 's/^Needs:[[:space:]]*//')
 # Only these installs can ever be allowed, in exactly these forms.
-rust_ok='reqwest|sha2|futures-util|whisper-rs|chrono|chrono-tz|keyring|rusqlite|objc2-event-kit|tauri-plugin-(global-shortcut|notification|autostart|dialog|opener)'
+rust_ok='reqwest|sha2|futures-util|whisper-rs|chrono|chrono-tz|keyring|rusqlite|objc2-event-kit|block2|tauri-plugin-(global-shortcut|notification|autostart|dialog|opener)'
 js_ok='@tanstack/react-query|react-markdown|remark-gfm|@tauri-apps/plugin-(global-shortcut|notification|autostart|dialog|opener)'
 allow_re="^Bash\((cargo add --manifest-path src-tauri/Cargo\.toml ($rust_ok)|pnpm add ($js_ok)):\*\)$"
 deps=()
