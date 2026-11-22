@@ -657,6 +657,7 @@ export function Settings() {
   };
 
   const folderMissing = notes.data?.folder_exists === false;
+  const outsideVault = notes.data?.in_obsidian_vault === false;
 
   return (
     <div className="settings">
@@ -681,6 +682,12 @@ export function Settings() {
         {folderMissing && (
           <p className="st-warn">
             This folder does not exist yet. Muninn creates it when the first note is written.
+          </p>
+        )}
+        {outsideVault && (
+          <p className="st-warn">
+            This folder is not inside an Obsidian vault, so Open in Obsidian will not work. In Obsidian choose
+            Open folder as vault and pick this folder or one above it.
           </p>
         )}
         <Row label="Default language" error={errors["language"]}>

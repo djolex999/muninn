@@ -438,6 +438,11 @@ export type NoteList_Deserialize = {
 	skipped: number,
 	/**  More than `MAX_LIST` notes matched; only the newest are returned. */
 	truncated: boolean,
+	/**
+	 *  Whether the notes folder sits inside a vault Obsidian knows about; `None` when Obsidian's
+	 *  vault list cannot be read (not installed, or never opened).
+	 */
+	in_obsidian_vault?: boolean | null,
 };
 
 export type NoteList_Serialize = {
@@ -449,6 +454,11 @@ export type NoteList_Serialize = {
 	skipped: number,
 	/**  More than `MAX_LIST` notes matched; only the newest are returned. */
 	truncated: boolean,
+	/**
+	 *  Whether the notes folder sits inside a vault Obsidian knows about; `None` when Obsidian's
+	 *  vault list cannot be read (not installed, or never opened).
+	 */
+	in_obsidian_vault: boolean | null,
 };
 
 /**

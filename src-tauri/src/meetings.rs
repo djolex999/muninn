@@ -46,6 +46,9 @@ pub struct NoteList {
     pub skipped: u32,
     /// More than `MAX_LIST` notes matched; only the newest are returned.
     pub truncated: bool,
+    /// Whether the notes folder sits inside a vault Obsidian knows about; `None` when Obsidian's
+    /// vault list cannot be read (not installed, or never opened).
+    pub in_obsidian_vault: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -175,6 +178,7 @@ pub fn list_notes_in(dir: &Path, query: Option<&str>) -> NoteList {
         folder_exists: dir.is_dir(),
         skipped: 0,
         truncated: false,
+        in_obsidian_vault: None,
     };
     if !out.folder_exists {
         return out;
@@ -261,6 +265,35 @@ pub fn obsidian_url(path: &Path) -> String {
     format!("obsidian://open?path={}", percent_encode_path(&path.to_string_lossy()))
 }
 
+/// Vault folders listed in Obsidian's `obsidian.json` (`{"vaults": {id: {"path": ...}}}`).
+/// Malformed JSON gives `None`.
+pub fn vaults_from_obsidian_json(json: &str) -> Option<Vec<PathBuf>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let vaults = value.get("vaults")?.as_object()?;
+    Some(
+        vaults
+            .values()
+            .filter_map(|v| v.get("path")?.as_str().map(PathBuf::from))
+            .collect(),
+    )
+}
+
+/// Obsidian's registered vaults, or `None` when its vault list cannot be read.
+fn registered_vaults() -> Option<Vec<PathBuf>> {
+    let home = std::env::var_os("HOME")?;
+    let file = Path::new(&home).join("Library/Application Support/obsidian/obsidian.json");
+    vaults_from_obsidian_json(&std::fs::read_to_string(file).ok()?)
+}
+
+/// True when `path` is a vault folder or inside one. Compares whole path components.
+pub fn inside_any_vault(path: &Path, vaults: &[PathBuf]) -> bool {
+    vaults.iter().any(|v| path.starts_with(v))
+}
+
+fn in_obsidian_vault(path: &Path) -> Option<bool> {
+    registered_vaults().map(|v| inside_any_vault(path, &v))
+}
+
 // ---------- commands ----------
 
 fn notes_dir(state: &AppState) -> Result<PathBuf, AppError> {
@@ -282,7 +315,12 @@ pub async fn blocking<T: Send + 'static>(
 #[specta::specta]
 pub async fn list_notes(state: State<'_, AppState>, query: Option<String>) -> Result<NoteList, AppError> {
     let dir = notes_dir(&state)?;
-    blocking(move || Ok(list_notes_in(&dir, query.as_deref()))).await
+    blocking(move || {
+        let mut list = list_notes_in(&dir, query.as_deref());
+        list.in_obsidian_vault = in_obsidian_vault(&dir);
+        Ok(list)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -296,7 +334,20 @@ pub async fn get_note(state: State<'_, AppState>, path: String) -> Result<NoteVi
 #[specta::specta]
 pub async fn open_in_obsidian(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), AppError> {
     let dir = notes_dir(&state)?;
-    let checked = blocking(move || note_inside(&dir, Path::new(&path))).await?;
+    let checked = blocking(move || {
+        let checked = note_inside(&dir, Path::new(&path))?;
+        // Obsidian only opens files inside a vault it knows; otherwise it shows "Vault not found".
+        if in_obsidian_vault(&checked) == Some(false) {
+            return Err(AppError::Note {
+                message: format!(
+                    "{} is not inside an Obsidian vault. In Obsidian choose \"Open folder as vault\" and pick this folder or one above it",
+                    dir.display()
+                ),
+            });
+        }
+        Ok(checked)
+    })
+    .await?;
     app.opener()
         .open_url(obsidian_url(&checked), None::<&str>)
         .map_err(|e| AppError::io(format!("could not open Obsidian: {e}")))
@@ -574,6 +625,19 @@ mod tests {
         assert!(get_note_in(&dir, &txt).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn obsidian_vault_list_and_containment() {
+        let json = r#"{"vaults":{"a":{"path":"/Users/d/Obsidian","ts":1},"b":{"path":"/Users/d/Vir/vir","open":true}},"cli":true}"#;
+        let vaults = vaults_from_obsidian_json(json).expect("parses");
+        assert_eq!(vaults.len(), 2);
+        assert!(inside_any_vault(Path::new("/Users/d/Obsidian/Meetings/x.md"), &vaults));
+        assert!(inside_any_vault(Path::new("/Users/d/Obsidian"), &vaults));
+        assert!(!inside_any_vault(Path::new("/Users/d/ObsidianOld/x.md"), &vaults));
+        assert!(!inside_any_vault(Path::new("/Users/d/Notes/x.md"), &vaults));
+        assert!(vaults_from_obsidian_json("not json").is_none());
+        assert!(vaults_from_obsidian_json("{}").is_none());
     }
 
     #[test]
