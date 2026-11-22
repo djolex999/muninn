@@ -312,6 +312,36 @@ pub async fn reveal_in_finder(app: AppHandle, state: State<'_, AppState>, path: 
         .map_err(|e| AppError::io(format!("could not reveal the note: {e}")))
 }
 
+/// Moves a note and its hidden `.bak` copy to the macOS Trash, so Finder's "Put Back" undoes it.
+/// Raw audio in `~/Meetings/raw` stays: the note does not record which WAVs it came from.
+pub fn trash_note_in(dir: &Path, path: &Path) -> Result<(), AppError> {
+    let checked = note_inside(dir, path)?;
+    let backup = notes::backup_path(&checked)?;
+    move_to_trash(&checked)?;
+    if backup.exists() {
+        move_to_trash(&backup)?;
+    }
+    Ok(())
+}
+
+fn move_to_trash(path: &Path) -> Result<(), AppError> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .map_err(|e| AppError::io(format!("could not move {} to the Trash: {}", path.display(), e.localizedDescription())))
+}
+
+/// Moves a note to the Trash and refreshes the index (search, commitments).
+#[tauri::command]
+#[specta::specta]
+pub async fn trash_note(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    blocking(move || trash_note_in(&dir, Path::new(&path))).await?;
+    crate::index::reindex_in_background(&app);
+    Ok(())
+}
+
 /// Renames a speaker in an in-person note (`Govornik` to a name): the transcript lines and the
 /// `people` entry. Action owners (`Ja:` / `Oni:`) are not touched.
 #[tauri::command]
@@ -542,6 +572,20 @@ mod tests {
         let txt = dir.join("a.txt");
         std::fs::write(&txt, "x").unwrap();
         assert!(get_note_in(&dir, &txt).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn trash_refuses_paths_outside_the_folder_and_leaves_them() {
+        let dir = temp_dir("trash");
+        let outside = temp_dir("trash-outside");
+        let stray = outside.join("x.md");
+        std::fs::write(&stray, "---\nmuninn: 1\n---\n").unwrap();
+        assert!(trash_note_in(&dir, &stray).is_err());
+        let escape = dir.join("..").join(outside.file_name().unwrap()).join("x.md");
+        assert!(trash_note_in(&dir, &escape).is_err());
+        assert!(stray.exists());
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
     }

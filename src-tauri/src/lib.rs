@@ -74,6 +74,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             meetings::draft_summary_mail,
             meetings::open_in_obsidian,
             meetings::reveal_in_finder,
+            meetings::trash_note,
             meetings::open_meetings,
             meetings::take_pending_note,
             queries::reindex_notes,

@@ -119,6 +119,16 @@ function Header({ note }: { note: NoteView_Serialize }) {
     setConfirming(false);
     rerun.mutate();
   };
+  const [confirmingTrash, setConfirmingTrash] = useState(false);
+  const trash = useMutation({
+    mutationFn: () => commands.trashNote(note.raw_path),
+    onSuccess: async () => {
+      setConfirmingTrash(false);
+      client.removeQueries({ queryKey: [NOTE_KEY, note.raw_path] });
+      // The list no longer has this note, so Meetings selects the newest one.
+      await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+    },
+  });
   const reveal = useMutation({ mutationFn: () => commands.revealInFinder(note.raw_path) });
   const obsidian = useMutation({ mutationFn: () => commands.openInObsidian(note.raw_path) });
   const engine = engineLabel(note.summary_engine);
@@ -128,7 +138,7 @@ function Header({ note }: { note: NoteView_Serialize }) {
     languageName(note.language),
     engine,
   ].filter((p): p is string => p !== null && p !== "");
-  const error = rerun.error ?? reveal.error ?? obsidian.error ?? draft.error;
+  const error = rerun.error ?? reveal.error ?? obsidian.error ?? draft.error ?? trash.error;
 
   return (
     <header className="mt-note__head">
@@ -168,7 +178,26 @@ function Header({ note }: { note: NoteView_Serialize }) {
         <button className="mt-btn mt-btn--primary" onClick={() => obsidian.mutate()}>
           Open in Obsidian
         </button>
+        <button
+          className="mt-btn mt-btn--danger"
+          onClick={() => setConfirmingTrash(true)}
+          disabled={trash.isPending || confirmingTrash}
+          title="Moves the note to the Trash. Finder's Put Back restores it."
+        >
+          Move to Trash
+        </button>
       </div>
+      {confirmingTrash && (
+        <div className="mt-confirm" role="alertdialog" aria-label="Move note to Trash?">
+          <p>Move this note to the Trash? Its audio in ~/Meetings/raw stays.</p>
+          <button className="mt-btn mt-btn--danger" onClick={() => trash.mutate()} disabled={trash.isPending}>
+            Move to Trash
+          </button>{" "}
+          <button className="mt-btn" onClick={() => setConfirmingTrash(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
       {confirming && (
         <div className="mt-confirm" role="alertdialog" aria-label="Rerun summary?">
           <p>{RERUN_WARNING}</p>

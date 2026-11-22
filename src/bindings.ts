@@ -89,6 +89,8 @@ export const commands = {
 	draftSummaryMail: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("draft_summary_mail", { notePath }, options),
 	openInObsidian: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_in_obsidian", { path }, options),
 	revealInFinder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_in_finder", { path }, options),
+	/**  Moves a note to the Trash and refreshes the index (search, commitments). */
+	trashNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("trash_note", { path }, options),
 	/**  Opens (or focuses) the Meetings window, on `path` when given. */
 	openMeetings: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_meetings", { path }, options),
 	/**  The note the popover asked for before the Meetings window existed (cleared on read). */

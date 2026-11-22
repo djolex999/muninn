@@ -197,6 +197,10 @@
   font-weight: 600;
 }
 
+.mt-btn--danger {
+  color: var(--danger);
+}
+
 .mt-btn--small {
   height: 30px;
   padding: 0 10px;
