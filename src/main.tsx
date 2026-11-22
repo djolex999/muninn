@@ -7,7 +7,10 @@ import { Notepad } from "./notepad/Notepad";
 import { Popover } from "./popover/Popover";
 import { Prompt } from "./prompt/Prompt";
 import { Settings } from "./settings/Settings";
+import { initTheme } from "./shared/theme";
 import "./shared/tokens.css";
+
+initTheme();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing from index.html");

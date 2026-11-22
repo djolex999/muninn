@@ -1,7 +1,7 @@
 .meetings {
   display: flex;
   height: 100%;
-  background: #fff;
+  background: var(--bg);
   color: var(--ink);
   font-size: 14px;
 }
@@ -20,8 +20,8 @@
   flex: 0 0 300px;
   display: flex;
   flex-direction: column;
-  background: #f5f5f7;
-  border-right: 1px solid #e4e4e7;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
   min-height: 0;
 }
 
@@ -46,7 +46,7 @@
   border-radius: 8px;
   font: inherit;
   font-size: 13px;
-  background: #fff;
+  background: var(--bg);
 }
 
 .mt-list {
@@ -89,8 +89,8 @@
 }
 
 .mt-item--active {
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  background: var(--bg);
+  box-shadow: 0 1px 2px var(--shadow-2);
 }
 
 .mt-item__title {
@@ -110,12 +110,12 @@
 .mt-side__settings {
   padding: 14px 16px;
   border: none;
-  border-top: 1px solid #e4e4e7;
+  border-top: 1px solid var(--line);
   background: transparent;
   font: inherit;
   font-size: 13px;
   text-align: left;
-  color: #3a3a3f;
+  color: var(--ink-2);
   cursor: pointer;
 }
 
@@ -137,7 +137,7 @@
 
 .mt-note__head {
   padding: 20px 32px 16px;
-  border-bottom: 1px solid #ececef;
+  border-bottom: 1px solid var(--fill);
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
@@ -174,7 +174,7 @@
   padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--bg);
   font: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -193,7 +193,7 @@
 .mt-btn--primary {
   border: none;
   background: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
   font-weight: 600;
 }
 
@@ -207,7 +207,7 @@
 .mt-spinner {
   width: 12px;
   height: 12px;
-  border: 2px solid #c7c7cc;
+  border: 2px solid var(--line-2);
   border-top-color: var(--ink);
   border-radius: 50%;
   animation: mt-spin 0.8s linear infinite;
@@ -222,7 +222,7 @@
 .mt-error {
   margin: 0;
   font-size: 12px;
-  color: #b42318;
+  color: var(--danger);
   flex-basis: 100%;
 }
 
@@ -252,7 +252,7 @@
 
 .mt-sec--card {
   padding: 16px;
-  border: 1px solid #e4e4e7;
+  border: 1px solid var(--line);
   border-radius: 12px;
 }
 
@@ -278,7 +278,7 @@
 
 .mt-sec--card .mt-md {
   font-size: 14px;
-  color: #3a3a3f;
+  color: var(--ink-2);
 }
 
 .mt-md p {
@@ -312,7 +312,7 @@
 }
 
 .mt-transcript {
-  border-top: 1px solid #ececef;
+  border-top: 1px solid var(--fill);
   padding-top: 16px;
 }
 
@@ -351,8 +351,8 @@
   flex-direction: column;
   gap: 2px;
   padding: 16px 8px;
-  background: #fafafa;
-  border-right: 1px solid #e4e4e7;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
 }
 
 .mt-nav__item {
@@ -368,7 +368,7 @@
 }
 
 .mt-nav__item--active {
-  background: #ececef;
+  background: var(--fill);
   font-weight: 600;
   color: var(--ink);
 }

@@ -12,11 +12,18 @@ import {
 import { useEvent } from "../notepad/hooks";
 import { describeError } from "../popover/useRecorder";
 import { useNotes } from "../shared/useNotes";
+import { useTheme, type Theme } from "../shared/theme";
 import { SETTINGS_KEY, useSettings } from "../shared/useSettings";
 import { captureShortcut, shortcutGlyphs } from "./shortcut";
 import "./settings.css";
 
 type Errors = Record<string, string>;
+
+const THEME_OPTIONS: readonly { value: Theme; text: string }[] = [
+  { value: "system", text: "System" },
+  { value: "light", text: "Light" },
+  { value: "dark", text: "Dark" },
+];
 type Commit = (field: string, patch: Partial<Settings_Serialize>) => Promise<boolean>;
 
 const DEBOUNCE_MS = 400;
@@ -620,6 +627,7 @@ export function Settings() {
   const { settings, error: loadError, save } = useSettings();
   const notes = useNotes("");
   const [errors, setErrors] = useState<Errors>({});
+  const [theme, setTheme] = useTheme();
 
   const commit: Commit = useCallback(
     async (field, patch) => {
@@ -653,6 +661,12 @@ export function Settings() {
   return (
     <div className="settings">
       <h1 className="st-title">Settings</h1>
+
+      <Section title="Appearance">
+        <Row label="Theme" hint="System follows macOS light or dark mode">
+          <Segmented label="Theme" value={theme} options={THEME_OPTIONS} onChange={setTheme} />
+        </Row>
+      </Section>
 
       <Section title="Notes">
         <Row

@@ -37,7 +37,7 @@
 
 .cm__tabs {
   display: flex;
-  background: #f0f0f2;
+  background: var(--fill);
   border-radius: 8px;
   padding: 2px;
   gap: 2px;
@@ -56,15 +56,15 @@
 }
 
 .cm__tab--active {
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  background: var(--bg);
+  box-shadow: 0 1px 2px var(--shadow);
   font-weight: 600;
   color: var(--ink);
 }
 
 .cm__table-wrap {
   overflow-x: auto;
-  border: 1px solid #e4e4e7;
+  border: 1px solid var(--line);
   border-radius: 12px;
 }
 
@@ -76,7 +76,7 @@
 }
 
 .cm__table thead tr {
-  background: #f7f7f8;
+  background: var(--surface);
   text-align: left;
 }
 
@@ -89,7 +89,7 @@
 
 .cm__table td {
   padding: 14px 16px;
-  border-top: 1px solid #ececef;
+  border-top: 1px solid var(--fill);
   vertical-align: middle;
 }
 
@@ -100,7 +100,7 @@
 .cm__check input {
   width: 18px;
   height: 18px;
-  accent-color: #1c1c1e;
+  accent-color: var(--ink);
 }
 
 .cm__text {
@@ -112,14 +112,14 @@
   border: none;
   background: none;
   font: inherit;
-  color: #3a3a3f;
+  color: var(--ink-2);
   text-align: left;
   text-decoration: underline;
   cursor: pointer;
 }
 
 .cm__due {
-  color: #3a3a3f;
+  color: var(--ink-2);
   white-space: nowrap;
 }
 
@@ -131,8 +131,8 @@
   display: inline-block;
   padding: 3px 8px;
   border-radius: 6px;
-  background: #f0f0f2;
-  color: #3a3a3f;
+  background: var(--fill);
+  color: var(--ink-2);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -140,7 +140,7 @@
 
 /* Red text is for overdue only. */
 .cm__status--overdue {
-  color: #d92d20;
+  color: var(--recording);
 }
 
 .cm__empty {
@@ -154,7 +154,7 @@
 .cm__notice {
   margin: 0;
   font-size: 13px;
-  color: #3a3a3f;
+  color: var(--ink-2);
 }
 
 .cm__error {

@@ -1,11 +1,91 @@
+/* Colour tokens. Light is the default; dark follows the logo (charcoal tile, off-white mark,
+   red eye). html[data-theme] forces one; without it the app follows macOS. */
 :root {
+  --bg: #ffffff;
+  --surface: #f7f7f8; /* quiet panels and rows */
+  --fill: #f0f0f2; /* chips, hovers, inputs */
+  --fill-2: #e4e4e7; /* stronger fill, pressed */
+  --line: #d4d4d8;
+  --line-2: #c7c7cc;
   --ink: #1c1c1e;
   --ink-2: #5c5c63;
-  --line: #d4d4d8;
-  --bg: #ffffff;
+  --ink-3: #8e8e93;
+  --ink-hover: #3a3a3f; /* hover on ink-filled buttons */
+  --on-ink: #ffffff; /* text and icons on ink-filled surfaces */
   --recording: #d92d20;
+  --recording-soft: rgba(217, 45, 32, 0.18);
+  --danger: #b42318;
+  --success: #067647;
+  --success-2: #1a7f37;
+  --success-bg: #ecfdf3;
+  --warn: #b54708;
+  --warn-bg: #fef0c7;
+  --highlight: #fff3c4;
+  --shadow: rgba(0, 0, 0, 0.12);
+  --shadow-2: rgba(0, 0, 0, 0.08);
+  --glass: rgba(255, 255, 255, 0.96);
+  --glass-line: rgba(255, 255, 255, 0.18);
+  color-scheme: light;
   font-family: -apple-system, system-ui, sans-serif;
   color: var(--ink);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1c1c1e;
+    --surface: #232325;
+    --fill: #2c2c2e;
+    --fill-2: #36363a;
+    --line: #3a3a3d;
+    --line-2: #4a4a4f;
+    --ink: #f4f2ee;
+    --ink-2: #a8a8ad;
+    --ink-3: #7c7c82;
+    --ink-hover: #dcdad5;
+    --on-ink: #1c1c1e;
+    --recording: #e5483a;
+    --recording-soft: rgba(229, 72, 58, 0.25);
+    --danger: #ff6b5e;
+    --success: #5fd38a;
+    --success-2: #5fd38a;
+    --success-bg: #15301f;
+    --warn: #f0a84a;
+    --warn-bg: #3a2c14;
+    --highlight: #4a3f12;
+    --shadow: rgba(0, 0, 0, 0.5);
+    --shadow-2: rgba(0, 0, 0, 0.35);
+    --glass: rgba(28, 28, 30, 0.96);
+    --glass-line: rgba(0, 0, 0, 0.14);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #1c1c1e;
+  --surface: #232325;
+  --fill: #2c2c2e;
+  --fill-2: #36363a;
+  --line: #3a3a3d;
+  --line-2: #4a4a4f;
+  --ink: #f4f2ee;
+  --ink-2: #a8a8ad;
+  --ink-3: #7c7c82;
+  --ink-hover: #dcdad5;
+  --on-ink: #1c1c1e;
+  --recording: #e5483a;
+  --recording-soft: rgba(229, 72, 58, 0.25);
+  --danger: #ff6b5e;
+  --success: #5fd38a;
+  --success-2: #5fd38a;
+  --success-bg: #15301f;
+  --warn: #f0a84a;
+  --warn-bg: #3a2c14;
+  --highlight: #4a3f12;
+  --shadow: rgba(0, 0, 0, 0.5);
+  --shadow-2: rgba(0, 0, 0, 0.35);
+  --glass: rgba(28, 28, 30, 0.96);
+  --glass-line: rgba(0, 0, 0, 0.14);
+  color-scheme: dark;
 }
 
 html,

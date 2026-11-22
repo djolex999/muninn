@@ -2,7 +2,7 @@
   box-sizing: border-box;
   height: 100%;
   padding: 14px;
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--glass);
   border-radius: 16px;
   display: flex;
   flex-direction: column;
@@ -60,7 +60,7 @@
 
 .prompt__body {
   font-size: 13px;
-  color: #3a3a3f;
+  color: var(--ink-2);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -82,7 +82,7 @@
   height: 36px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: #fff;
+  background: var(--bg);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
@@ -100,6 +100,6 @@
 .prompt__btn--dark {
   background: var(--ink);
   border-color: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
   font-weight: 600;
 }
