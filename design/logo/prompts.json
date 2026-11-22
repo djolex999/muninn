@@ -1,0 +1,12 @@
+{
+  "model": "gpt-image-2-6/flare-text-to-image",
+  "app_suffix": "macOS app icon, rounded-square squircle tile in deep charcoal (#1c1c1e) with a very subtle top-to-bottom gradient, the mark centered in off-white with exactly one small signal-red (#ff3b30) accent, flat vector, crisp edges, generous padding, no text, no letters, no border frame, plain light grey background around the tile.",
+  "mono_suffix": "Monochrome menu bar template icon: the same mark as a single solid pure-black filled shape on a pure white background, no tile, no colour at all (ignore any red mentioned above: the eye is a small white cut-out hole), no gradients, no grey, no outline strokes thinner than the main shapes, bold and simple enough to read at 16 pixels, centered, no text.",
+  "marks": {
+    "01-geometric": "A minimal geometric raven head in right-facing profile, built from 5-7 flat angular facets, sharp strong beak, the eye is a small red circle.",
+    "02-soundwave": "A raven in flight seen from the side, its outstretched wing feathers formed by vertical audio waveform bars of varying height, like a voice recording; a small red dot as the eye.",
+    "03-rune": "A raven head in profile constructed only from straight carved strokes in the style of Elder Futhark runes, echoing the Ansuz rune of Odin, Viking stone-carving geometry, small red dot as the eye.",
+    "04-memory-ring": "A raven perched inside a single continuous circle, the circle line flows into the raven's tail and back, suggesting a loop of memory and Norse knotwork, minimal line weight, red dot eye.",
+    "05-record-eye": "A bold raven head silhouette in profile whose eye is a red recording dot, the head shape rounded and friendly, iconic like a premium productivity app, inspired by Odin's raven of memory."
+  }
+}
