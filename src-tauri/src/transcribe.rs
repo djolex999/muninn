@@ -20,6 +20,13 @@ const NO_SPEECH_MAX: f32 = 0.6;
 const VOCABULARY_MAX_CHARS: usize = 400;
 /// Same-speaker segments closer than this are joined into one line (meet.py `merge`).
 const MERGE_GAP_S: f64 = 2.0;
+/// A track whose loudest sample stays below this (about -50 dBFS) is treated as silent and not
+/// transcribed: on digital silence Whisper invents text ("Thank you", "Hvala što pratite kanal").
+const SILENCE_PEAK: f32 = 0.003;
+/// How many earlier segments of the same track a repeat is checked against.
+const REPEAT_WINDOW: usize = 3;
+/// Shorter texts ("Da.", "Ok.") may honestly repeat, so they are never dropped as a loop.
+const REPEAT_MIN_CHARS: usize = 12;
 /// How often the calling thread forwards progress and checks the cancel flag.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -72,7 +79,7 @@ impl Language {
         match self {
             Language::Auto => "",
             Language::Sr => {
-                "Sastanak na srpskom, latinicom. Pominju se Next.js, Supabase, deploy, klijent, rok."
+                "Sastanak na srpskom, ekavicom i latinicom. Proveravam, vreme, primer, rešenje. Pominju se Next.js, Supabase, deploy, klijent, rok."
             }
             Language::En => "A work meeting about software, clients and deadlines.",
         }
@@ -172,7 +179,7 @@ pub fn transcribe_track(
         return Err(AppError::TranscribeCancelled);
     }
     let audio = read_track(wav)?;
-    if audio.is_empty() {
+    if is_silent(&audio) {
         return Ok(Vec::new());
     }
     let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
@@ -212,9 +219,78 @@ pub fn transcribe_track(
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::TranscribeCancelled);
     }
-    outcome.map_err(|_| AppError::Transcribe {
+    let segments = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
-    })?
+    })??;
+    Ok(drop_repeats(segments))
+}
+
+/// True for an empty track or one whose loudest sample is below `SILENCE_PEAK`.
+fn is_silent(audio: &[f32]) -> bool {
+    audio.iter().all(|s| s.abs() < SILENCE_PEAK)
+}
+
+/// Lowercase letters and digits only, words joined by one space: the form repeats are compared in.
+fn normalize(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Splits after `.`, `?`, `!` and `…`, keeping the punctuation with its sentence.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if matches!(c, '.' | '?' | '!' | '…') {
+            let end = i + c.len_utf8();
+            let s = text[start..end].trim();
+            if !s.is_empty() {
+                out.push(s);
+            }
+            start = end;
+        }
+    }
+    let rest = text[start..].trim();
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
+/// Whisper's repetition loop: the same sentence over and over inside a segment, and the same
+/// segment again and again. Keeps the first of each run; texts under `REPEAT_MIN_CHARS` stay.
+fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
+    let mut kept: Vec<Segment> = Vec::new();
+    let mut recent: Vec<String> = Vec::new();
+    for mut seg in segments {
+        let mut text_parts: Vec<&str> = Vec::new();
+        let mut last_norm = String::new();
+        for sentence in sentences(&seg.text) {
+            let norm = normalize(sentence);
+            if norm.chars().count() >= REPEAT_MIN_CHARS && norm == last_norm {
+                continue;
+            }
+            last_norm = norm;
+            text_parts.push(sentence);
+        }
+        seg.text = text_parts.join(" ");
+        let norm = normalize(&seg.text);
+        if norm.is_empty() {
+            continue;
+        }
+        if norm.chars().count() >= REPEAT_MIN_CHARS && recent.contains(&norm) {
+            continue;
+        }
+        recent.push(norm);
+        if recent.len() > REPEAT_WINDOW {
+            recent.remove(0);
+        }
+        kept.push(seg);
+    }
+    kept
 }
 
 /// Everything that touches whisper: load the model, run, read the segments. The context and
@@ -339,6 +415,49 @@ mod tests {
             speaker,
             text: text.to_string(),
         }
+    }
+
+    #[test]
+    fn silence_is_detected_by_peak() {
+        assert!(is_silent(&[]));
+        assert!(is_silent(&[0.0; 16_000]));
+        assert!(is_silent(&[0.001, -0.002, 0.0029]));
+        assert!(!is_silent(&[0.0, 0.0, 0.01]));
+    }
+
+    #[test]
+    fn repetition_loop_inside_a_segment_is_collapsed() {
+        let loop_text = "Zvog iskustva rada i kolega koju čude? ".repeat(8);
+        let out = drop_repeats(vec![seg(0.0, 9.0, Speaker::Me, loop_text.trim())]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].text, "Zvog iskustva rada i kolega koju čude?");
+    }
+
+    #[test]
+    fn repeated_segments_are_dropped_but_short_replies_stay() {
+        let line = "Marko šalje ponudu do petka.";
+        let out = drop_repeats(vec![
+            seg(0.0, 1.0, Speaker::Me, line),
+            seg(1.0, 2.0, Speaker::Me, "Da."),
+            seg(2.0, 3.0, Speaker::Me, "Da."),
+            seg(3.0, 4.0, Speaker::Me, line),
+            seg(4.0, 5.0, Speaker::Me, "Nešto sasvim novo ovde."),
+        ]);
+        let texts: Vec<_> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, [line, "Da.", "Da.", "Nešto sasvim novo ovde."]);
+    }
+
+    #[test]
+    fn a_sentence_that_returns_after_three_other_segments_is_kept() {
+        let line = "Marko šalje ponudu do petka.";
+        let out = drop_repeats(vec![
+            seg(0.0, 1.0, Speaker::Me, line),
+            seg(1.0, 2.0, Speaker::Me, "Prva druga stvar ovde."),
+            seg(2.0, 3.0, Speaker::Me, "Treća stvar sasvim drugačija."),
+            seg(3.0, 4.0, Speaker::Me, "Četvrta stvar opet drugačija."),
+            seg(4.0, 5.0, Speaker::Me, line),
+        ]);
+        assert_eq!(out.len(), 5);
     }
 
     #[test]

@@ -7,9 +7,10 @@
 
 ## After the test
 - [x] Move to Trash for notes (Meetings header, confirm; note + .bak to macOS Trash, raw WAVs stay): built and tried by hand 2026-11-22
-- [ ] Auto-detect wrote a 0-min note "2026-11-22 1419 Sastanak" (only "Thank you"): skip notes for near-empty recordings?
-- [ ] Whisper fixes: repetition loop on Ja, silence hallucinations on an empty Oni track ("Sampai jumpa"), Polish/ijekavian drift (report items 1, 2, 4)
-- [ ] Discard during a recording produced a note: reproduce, then fix (report item 6)
+- [x] 0-min auto note: its 1 s recording was digital silence on both tracks; the silence gate now gives "no speech" and no note
+- [ ] Why did auto-detect start and stop a 1 s recording at 14:19? (look at detect.rs)
+- [x] Whisper fixes 2026-11-22: silent tracks (peak < -50 dBFS) are skipped, repeated sentences/segments dropped, ekavian prompt. Unit-tested; check on the next real call that the loop and ijekavian forms are gone
+- [x] Discard: not reproduced 2026-11-22 (Discard in the app deleted both WAVs, no note); the earlier note was most likely a missed click
 - [ ] Narrow /klin:verify (Opus) on what broke + notes write-back (fix1-3), capture/tap.rs unsafe, calendar.rs block2 unsafe; classify PROPOSE_FIX/CONTEST; fix via API jobs
 - [ ] Merge build/m2-m7 into main once the test passes (main is still the M1 baseline ee8b029)
 - [ ] CLAUDE.md + tasks/jobs/_rules.md decisions 4-5 still say M8-M12 wait two weeks (they were built 2026-11-19)
