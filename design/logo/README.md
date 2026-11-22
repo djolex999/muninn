@@ -21,7 +21,11 @@ accent, flat vector, no text.
 **Mono suffix:** single solid black shape on white, no colour (eye as a white cut-out), no grey, bold enough
 for 16 px.
 
-**Picked 2026-11-22: 04 Memory ring** (`04-memory-ring-app.png`, `04-memory-ring-mono.png`).
+**Switched 2026-11-22 (evening) to 02 Sound wave**, wired the same way (mono mark on the charcoal tile,
+red dot over the eye cut-out, 44x44 tray template, 144 px `src/assets/muninn-icon.png`).
+`04-wired-preview.png` shows the earlier pick.
+
+**First pick 2026-11-22: 04 Memory ring** (`04-memory-ring-app.png`, `04-memory-ring-mono.png`).
 Wired into `src-tauri/icons` the same day: the solid mono mark in off-white on the original charcoal tile,
 with the eye as the red recording dot (`source-1024.png`, 32/128/256/512 PNGs, `icon.icns` via `iconutil`),
 and `tray-idle.png` as a 44x44 black-on-transparent template with the eye cut out.
