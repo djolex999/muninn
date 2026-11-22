@@ -31,9 +31,7 @@ export function Prompt() {
   return (
     <div className="prompt" role="alertdialog" aria-label={vir ? "Send to Vir" : inPerson ? "In-person meeting" : "Meeting detected"}>
       <div className="prompt__head">
-        <div className="prompt__tile" aria-hidden="true">
-          <div className="prompt__dot" />
-        </div>
+        <div className="prompt__tile" aria-hidden="true" />
         <div className="prompt__text">
           <div className="prompt__top">
             <span className="prompt__app">Muninn</span>

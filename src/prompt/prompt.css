@@ -24,18 +24,7 @@
   width: 36px;
   height: 36px;
   flex-shrink: 0;
-  border-radius: 9px;
-  background: var(--ink);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.prompt__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--recording);
+  background: url("../assets/muninn-icon.png") center / contain no-repeat;
 }
 
 .prompt__text {

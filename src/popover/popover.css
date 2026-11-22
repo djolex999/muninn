@@ -22,17 +22,7 @@
 .popover__logo {
   width: 22px;
   height: 22px;
-  border-radius: 6px;
-  background: var(--ink);
-  position: relative;
-}
-
-.popover__logo::after {
-  content: "";
-  position: absolute;
-  inset: 7px;
-  border-radius: 50%;
-  background: var(--recording);
+  background: url("../assets/muninn-icon.png") center / contain no-repeat;
 }
 
 .popover__name {
