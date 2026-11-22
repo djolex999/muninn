@@ -1,22 +1,30 @@
 # Todo
 
 ## Now: first real test (signed release app built 2026-11-21, /Applications/Muninn.app)
-- [ ] Run the 6-step test: install + launch (blank popover = suspect fix4 CSP), API key in Keychain, model download incl. one Cancel, real Meet call (time Stop to "Note ready"), check the note, tick a commitment (only that line changes), Rerun summary (tick survives, .bak written)
-- [ ] Quit the old debug Muninn first (pid 57831 was still running on 2026-11-21)
+- [x] 6-step test done 2026-11-22: all steps pass, solo recording only (see tasks/test-report-2026-11-22.md)
+- [ ] Real Meet call with another person (not done yet)
 - [ ] Quiet "Ja" bug (Tap4: 20-25 dB too quiet): record Mic2 (Meet open, built-in mic), read the `Mic:` per-channel peaks, then fix the 3-channel downmix (only a warning ships now)
 
 ## After the test
+- [x] Move to Trash for notes (Meetings header, confirm; note + .bak to macOS Trash, raw WAVs stay): built and tried by hand 2026-11-22
+- [ ] Auto-detect wrote a 0-min note "2026-11-22 1419 Sastanak" (only "Thank you"): skip notes for near-empty recordings?
+- [ ] Whisper fixes: repetition loop on Ja, silence hallucinations on an empty Oni track ("Sampai jumpa"), Polish/ijekavian drift (report items 1, 2, 4)
+- [ ] Discard during a recording produced a note: reproduce, then fix (report item 6)
 - [ ] Narrow /klin:verify (Opus) on what broke + notes write-back (fix1-3), capture/tap.rs unsafe, calendar.rs block2 unsafe; classify PROPOSE_FIX/CONTEST; fix via API jobs
 - [ ] Merge build/m2-m7 into main once the test passes (main is still the M1 baseline ee8b029)
 - [ ] CLAUDE.md + tasks/jobs/_rules.md decisions 4-5 still say M8-M12 wait two weeks (they were built 2026-11-19)
 - [ ] Decide whether Vir stays auto-enabled before the real `vir ingest` CLI is checked by hand
 - [ ] Rotate the API key pasted in chat; use a scoped, spend-limited key for future jobs
 
+## Logo + dark mode (built 2026-11-22, not checked by eye)
+- [ ] Look at the popover, Settings, Meetings, notepad and prompt in Dark and Light; fix any token that reads badly (see L11)
+- [ ] Native title bars (Meetings, Settings) ignore the theme switch: add `core:window:allow-set-theme` and call `getCurrentWindow().setTheme()` from theme.ts
+- [ ] Optional: vector redraw of the 04 Memory ring mark for crisper 16-32 px icons; the charcoal header tile blends into the dark popover a little
+
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
 - [ ] Frontend test runner (needs a package approval)
 - [ ] Job hardening left from security reviews: integrity checks before AND after the checks, GIT_CONFIG_GLOBAL=/dev/null + empty HOME for chain git, write-deny everything outside the repo, separate macOS user for jobs
-- [ ] `.klin/task.md` is still the M1 task from 2026-11-18: close it with /klin:done
 
 ## Done
 - [x] M0-M12 built and committed on build/m2-m7 (M0-M1 here, M2-M12 by headless API jobs, $39.04 total), check.sh OK, 399 tests

@@ -1,16 +1,21 @@
 # Lessons
 
-## L1: Core Audio tap: idle output gives no callbacks (2026-11-18)
-cpal 0.18.2 loopback tap in the bundled app: sound playing gave 555,008 stereo-48k samples; idle device gave NO callbacks (not zero buffers) in 6 s, same permission. Place "Oni" frames by capture timestamp and pad gaps, never by counting samples. cpal `Xrun` errors are non-fatal: count them. Mic: 48 kHz mono f32.
-Applies when: cpal 0.18.x loopback on macOS 14.6+, built-in speakers. Revisit if: a global tap (objc2-core-audio) or another output device behaves differently, or mid-call silence is tested.
+## L1: System audio needs our own global tap; idle output gives no callbacks (2026-11-21)
+Idle output gives NO callbacks (not zero buffers): place "Oni" frames by capture timestamp and pad gaps, never count samples; Xruns are non-fatal, count them. cpal 0.18.2 loopback failed: bound to the start device (AirPods switch = zeros) and any headset with input channels gets its MIC recorded. Own global mono tap (`capture/tap.rs`, objc2-core-audio) passed: AirPods switch mid-call (1.2 s gap), start with AirPods, 351 s Meet call with equal frame counts, RSS flat, kill -9 leaves readable WAVs (header flush every 2 s).
+Applies when: macOS 14.6+, Core Audio process taps. Revisit if: the tap reports a rate change, or a device behaves differently.
+
+## L9: Shared clock and resampling APIs for capture (2026-11-21)
+cpal `InputCallbackInfo::timestamp()` and `AudioConvertHostTimeToNanos` share mach host time: anchor the first callback to `Instant::now()` once to map both tracks to session time. rubato 5.x takes `rubato::audioadapter_buffers::direct::InterleavedSlice`; drop `output_delay()` frames at start, flush with zero chunks to the target length. std mpsc from the callback was enough (no ring-buffer crate).
+Applies when: cpal 0.18.x, rubato 5.x, objc2-core-audio 0.3. Revisit if: any of those crates change major version.
 
 ## L2: macOS signing and permissions for the Tauri bundle (2026-11-18)
 Tauri's bundler turns on hardened runtime even for ad-hoc signing, so entitlements apply; ad-hoc designated requirement is a cdhash that changes every build. Sign with a keychain identity: `APPLE_SIGNING_IDENTITY=<sha1> pnpm tauri build --debug --bundles app` (hash from `security find-identity -v -p codesigning`), keeping tauri.conf.json at "-" so no email enters the repo. TCC.db is unreadable without Full Disk Access: prove permissions with the probe from the bundle, not the database.
 Applies when: Tauri 2.12.x on macOS, tauri.conf.json signingIdentity "-". Revisit if: a dedicated cert replaces the Apple Development identity.
 
-## L3: Launching and debugging the bundled app (2026-11-18)
+## L3: Launching, installing and debugging the bundled app (2026-11-22)
 Sandboxed Bash can `open` a GUI app that then dies silently, and attribution may go to the wrong parent. Launch from the user's Terminal panel: `open -n --stderr /tmp/x.err Muninn.app`, then read the file. A debug build must not export bindings to a relative path: a bundle runs with cwd `/` and panicked (`CARGO_MANIFEST_DIR` absolute path fixed it).
-Applies when: macOS, Tauri bundle launched via `open`. Revisit if: launches are driven by a tool that keeps the app attached.
+Swap the installed app: `osascript -e 'tell application id "com.growthqlab.muninn" to quit'`, move the old /Applications/Muninn.app to a backup (not rm), `ditto` the new bundle in, `codesign --verify --deep --strict`. `screencapture` from Bash fails ("could not create image from display"): ask the user for a screenshot.
+Applies when: macOS, Tauri bundle launched via `open`, release build in /Applications. Revisit if: launches are driven by a tool that keeps the app attached.
 
 ## L4: Toolchain gotchas (2026-11-18)
 `rustup component add clippy` was missing on stable. tauri-specta 2.0.0-rc.29 needs `specta =2.0.0-rc.28` pinned with `=` (rc churn, 3 releases in 4 weeks); specta types `f32` as `number | null` in TS, so handle with `?? 0`. whisper-rs-sys needs cmake (not installed).
@@ -31,3 +36,11 @@ Applies when: billing Claude Code through a promotional/credit grant. Revisit if
 ## L8: Small scoped headless jobs are cheap; merge only when parts share files (2026-11-21)
 Real costs: 15 build/review/fix jobs with Sonnet/Opus, $0.21 to $2.85 each, $39 total, always far under their caps; a whole milestone (M4) ran fine as one job. Read the job's own "not verified" list: it is honest and is the checklist for the hand test. Tests the jobs write prove only that they pass their own checks.
 Applies when: planning more API jobs for Muninn. Revisit if: jobs start hitting their caps.
+
+## L10: Kie.ai gpt-image-2.6 model id and key (2026-11-22)
+The model id is the slash form `gpt-image-2-6/flare-text-to-image` (or `/sunburst-...`); the dash form used for 2.5 returns 422 "model not supported". Input: prompt, aspect_ratio, resolution, background. The key is KIE_AI_API_KEY in ~/growthq_us/apps/backend/.env; auto mode blocks reading it until the user approves in chat.
+Applies when: Kie.ai image generation from this Mac. Revisit if: Kie renames models or the key moves.
+
+## L11: Where Muninn's brand and colours live (2026-11-22)
+The logo is in two places: src-tauri/icons (app icon set + tray-idle.png, a 44x44 template loaded by `include_bytes!` in tray.rs) and the frontend (src/assets/muninn-icon.png in popover__logo and prompt__tile). Rebuild both from design/logo/04 with Pillow + `iconutil`, not `pnpm tauri icon` (it adds Windows/iOS files). Every colour is a token in src/shared/tokens.css (light + dark); new CSS must use tokens, and text on red stays literal #fff. The theme choice is in localStorage (`muninn.theme`), not Rust settings.
+Applies when: changing icons, colours or the theme. Revisit if: the theme moves into Rust settings or native title bars get setTheme.
