@@ -527,6 +527,8 @@ pub fn set_mode(app: &AppHandle, on: bool) -> Result<WatchStatus, AppError> {
             inner.suspended = suspended;
             inner.running = running;
         }
+        // Moments need Screen Recording for their screenshot: say so once if it is off (M20).
+        crate::moment::check_screen_access(app);
         // The shortcut exists only while watch mode is on. Failing to register it (another app holds
         // it) leaves the button working, so the switch still turns on.
         if let Err(e) = shortcut::register_action(app, &settings.moment_shortcut, Action::SaveMoment) {

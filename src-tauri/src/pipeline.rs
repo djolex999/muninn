@@ -42,6 +42,8 @@ pub struct MomentCtx {
     pub app: Option<String>,
     /// The PNG already saved next to the future note (in `Moments/`).
     pub screenshot: Option<PathBuf>,
+    /// The screenshot as a base64 JPEG for Claude; `None` for Ollama, no picture or a failed resize.
+    pub image_b64: Option<String>,
     pub seconds: u32,
 }
 
@@ -257,8 +259,9 @@ fn run_moment(
     let segments = transcribe_tracks(vec![(Speaker::Others, job.me_path.as_path())], transcribe, emit)?;
     let transcript = transcribe::render_transcript(&segments);
 
-    // Music or silence is not an error: the screenshot and the source are the value.
-    let (summary, engine) = if segments.is_empty() {
+    // Music or silence is not an error: the screenshot and the source are the value. With a
+    // picture for Claude (`image_b64` is only set for Claude) the summary comes from the screen alone.
+    let (summary, engine) = if segments.is_empty() && ctx.image_b64.is_none() {
         ("Nema govora.".to_owned(), None)
     } else {
         emit(Stage::Summarizing);
@@ -703,6 +706,10 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         *raw_summary.borrow_mut() = Some(summary.markdown.clone());
         Ok(summary)
     };
+    let moment_image = match &job.kind {
+        JobKind::Moment(ctx) => ctx.image_b64.as_deref(),
+        _ => None,
+    };
     let shaper = |what: Shape, title: &str, transcript: &str| -> Result<Summary, AppError> {
         let summary = tauri::async_runtime::block_on(huginn::shape(
             &settings,
@@ -712,6 +719,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             transcript,
             &settings.vocabulary,
             date,
+            moment_image.filter(|_| what == Shape::Moment),
         ))?;
         if matches!(what, Shape::InPerson) {
             *raw_summary.borrow_mut() = Some(summary.markdown.clone());
@@ -1421,6 +1429,7 @@ mod tests {
             url: Some("https://x.test/v".to_owned()),
             app: Some("Google Chrome".to_owned()),
             screenshot: Some(dir.join("notes/Moments/2026-11-19 1100 Karpathy talk.png")),
+            image_b64: None,
             seconds: 90,
         }
     }
@@ -1555,6 +1564,31 @@ mod tests {
     }
 
     #[test]
+    fn a_moment_with_no_speech_but_a_picture_for_claude_is_summarized_from_the_screen() {
+        let dir = temp_dir("moment-image-only");
+        let mut job = moment_job(&dir);
+        job.kind = JobKind::Moment(MomentCtx { image_b64: Some("AAAA".to_owned()), ..moment_ctx(&dir) });
+        let mut stages = Vec::new();
+        let path = super::run_job(
+            &job,
+            &settings(&dir),
+            &mut |_, _, _| Ok(Vec::new()),
+            &no_summary,
+            &|what, title, transcript| {
+                assert_eq!((what, title, transcript), (Shape::Moment, "Karpathy talk", ""));
+                Ok(Summary { markdown: "Slajd o agentima.".to_owned(), engine: "claude" })
+            },
+            &mut |s| stages.push(s),
+        )
+        .unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert!(note.summary_md.ends_with("Slajd o agentima."));
+        assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
+        assert!(stages.contains(&Stage::Summarizing));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_moment_with_speech_is_shaped_and_skips_missing_context() {
         let dir = temp_dir("moment-speech");
         let mut job = moment_job(&dir);
@@ -1562,6 +1596,7 @@ mod tests {
             url: None,
             app: None,
             screenshot: None,
+            image_b64: None,
             ..moment_ctx(&dir)
         });
         let path = super::run_job(

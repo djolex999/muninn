@@ -285,7 +285,25 @@ pub async fn summarize_claude(
     model: &str,
     user_message: &str,
 ) -> Result<String, AppError> {
-    claude_reply(base_url, api_key, model, SYSTEM_PROMPT, user_message).await
+    claude_reply(base_url, api_key, model, SYSTEM_PROMPT, user_message, None).await
+}
+
+/// The Claude request body. A moment with a picture sends `content` as an array (image first, then
+/// the text); everything else keeps the plain string, byte for byte as before.
+fn claude_body(model: &str, system: &str, user_message: &str, image_b64: Option<&str>) -> serde_json::Value {
+    let content = match image_b64 {
+        Some(data) => json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
+            {"type": "text", "text": user_message},
+        ]),
+        None => json!(user_message),
+    };
+    json!({
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+    })
 }
 
 async fn claude_reply(
@@ -294,13 +312,9 @@ async fn claude_reply(
     model: &str,
     system: &str,
     user_message: &str,
+    image_b64: Option<&str>,
 ) -> Result<String, AppError> {
-    let body = json!({
-        "model": model,
-        "max_tokens": MAX_TOKENS,
-        "system": system,
-        "messages": [{"role": "user", "content": user_message}],
-    });
+    let body = claude_body(model, system, user_message, image_b64);
     let url = format!("{}/v1/messages", base_url.trim_end_matches('/'));
     let reply = post_json(
         &client(CLAUDE_TIMEOUT)?,
@@ -397,7 +411,9 @@ async fn summarize_at(
 }
 
 /// One request to the engine in `settings` with any system prompt: the HTTP code for meetings,
-/// ideas and moments is the same. Claude needs a key from `key_lookup`.
+/// ideas and moments is the same. Claude needs a key from `key_lookup`. (The app goes through
+/// `summarize_with_image_at`; this plain form is the tests' entry point.)
+#[cfg(test)]
 pub async fn summarize_with(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
@@ -414,6 +430,18 @@ async fn summarize_with_at(
     system: &str,
     user_message: &str,
 ) -> Result<Summary, AppError> {
+    summarize_with_image_at(claude_base_url, settings, key_lookup, system, user_message, None).await
+}
+
+/// `summarize_with_at` plus an optional base64 JPEG that only Claude receives (Ollama ignores it).
+async fn summarize_with_image_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    system: &str,
+    user_message: &str,
+    image_b64: Option<&str>,
+) -> Result<Summary, AppError> {
     let markdown = match settings.summarizer {
         Summarizer::Claude => {
             let key = key_lookup()?
@@ -422,7 +450,7 @@ async fn summarize_with_at(
                 .ok_or_else(|| {
                     summary_err("no Claude API key in the Keychain (set it in Settings)")
                 })?;
-            claude_reply(claude_base_url, &key, &settings.claude_model, system, user_message).await?
+            claude_reply(claude_base_url, &key, &settings.claude_model, system, user_message, image_b64).await?
         }
         Summarizer::Ollama => {
             ollama_reply(&settings.ollama_url, &settings.ollama_model, system, user_message).await?
@@ -458,13 +486,16 @@ Vrati prvo jednu liniju "Naslov: " i naslov od najviše 8 reči, zatim prazan re
 (jedan konkretan sledeći korak)
 "#;
 
-/// The moment's own system prompt: a clip of system audio, one to three sentences.
-pub const MOMENT_SYSTEM_PROMPT: &str = r#"Ti beležiš kratak isečak zvuka koji je Djole sačuvao dok je nešto gledao ili slušao.
+/// The moment's own system prompt: a clip of system audio (and, for Claude, a screenshot), one to
+/// three sentences, then optionally the visible details.
+pub const MOMENT_SYSTEM_PROMPT: &str = r#"Ti beležiš kratak isečak zvuka koji je Djole sačuvao dok je nešto gledao ili slušao. Možda dobijaš i sliku ekrana u tom trenutku.
 Transkript je automatski i ima greške. Ispravi očigledne greške u imenima i terminima samo kad si siguran.
-Napiši jednu do tri rečenice: šta isečak govori i zašto bi Djoletu moglo biti važno.
-Piši na jeziku isečka (srpski latinicom ili engleski). Bez naslova, bez lista, bez sekcija.
+Koristi i ono što se govori u isečku i ono što je na ekranu (tekst na slajdu, kod, grafikon, slika). Ako nema govora, opiši samo ekran.
+Napiši jednu do tri rečenice: šta isečak govori ili prikazuje i zašto bi Djoletu moglo biti važno.
+Ako ekran ima konkretne detalje (naslovi, brojevi, imena, nazivi u kodu), dodaj posle toga red "Na ekranu:" i do 5 tačaka (- ) sa tim detaljima. Bez slike ili bez detalja, izostavi taj deo.
+Piši na jeziku isečka (srpski latinicom ili engleski). Bez naslova, bez sekcija.
 Nikad ne koristi em dash (dugu crtu). Koristi zareze, tačke ili zagrade.
-Ne izmišljaj ništa što nije rečeno. Ako nema šta da se kaže, napiši samo "Nema."
+Ne izmišljaj ništa što nije rečeno ili vidljivo. Ako nema šta da se kaže, napiši samo "Nema."
 "#;
 
 /// `Ispravni nazivi i termini ...` for the user message, or `None` without vocabulary. The
@@ -517,6 +548,8 @@ pub fn build_idea_message(transcript: &str, vocabulary: &[String], today: NaiveD
 
 /// The user message for a moment: where it came from, the transcript, vocabulary.
 pub fn build_moment_message(title: &str, transcript: &str, vocabulary: &[String]) -> String {
+    // No speech only reaches here with a picture: say so, so the model does not look for a transcript.
+    let transcript = if transcript.trim().is_empty() { "(nema govora, samo slika ekrana)" } else { transcript };
     let mut msg = format!("Izvor: {title}\n\nTranskript:\n{transcript}");
     if let Some(line) = vocabulary_line(vocabulary) {
         msg.push_str("\n\n");
@@ -525,7 +558,9 @@ pub fn build_moment_message(title: &str, transcript: &str, vocabulary: &[String]
     msg
 }
 
-/// Shapes an idea or a moment transcript with the engine in `settings`.
+/// Shapes an idea or a moment transcript with the engine in `settings`. `image_b64` is used for a
+/// moment only (the screenshot, Claude only).
+#[allow(clippy::too_many_arguments)]
 pub async fn shape(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
@@ -534,13 +569,16 @@ pub async fn shape(
     transcript: &str,
     vocabulary: &[String],
     date: NaiveDate,
+    image_b64: Option<&str>,
 ) -> Result<Summary, AppError> {
     let (system, message) = match what {
         Shape::Idea => (IDEA_SYSTEM_PROMPT, build_idea_message(transcript, vocabulary, date)),
         Shape::Moment => (MOMENT_SYSTEM_PROMPT, build_moment_message(title, transcript, vocabulary)),
         Shape::InPerson => (SYSTEM_PROMPT, build_in_person_message(title, transcript, vocabulary, date)),
     };
-    summarize_with(settings, key_lookup, system, &message).await
+    // Only a moment carries a picture, whatever the caller passed.
+    let image_b64 = image_b64.filter(|_| what == Shape::Moment);
+    summarize_with_image_at(CLAUDE_BASE_URL, settings, key_lookup, system, &message, image_b64).await
 }
 
 /// Takes the `Naslov: ...` line off the front of an idea reply. Without one the title is
@@ -1865,6 +1903,69 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let out = block_on(summarize_with(&ollama, &key, MOMENT_SYSTEM_PROMPT, "m")).unwrap();
         assert_eq!((out.markdown.as_str(), out.engine), ("Nema.", "ollama"));
         assert_eq!(rx.recv().unwrap().json()["messages"][0]["content"], MOMENT_SYSTEM_PROMPT);
+    }
+
+    #[test]
+    fn the_moment_prompt_uses_screen_and_speech_and_keeps_its_length_rule() {
+        let p = MOMENT_SYSTEM_PROMPT;
+        assert!(p.contains("jednu do tri rečenice"));
+        assert!(p.contains("\"Na ekranu:\""));
+        assert!(p.contains("do 5 tačaka"));
+        assert!(p.contains("Ako nema govora, opiši samo ekran"));
+        assert!(p.contains("Bez naslova, bez sekcija"));
+        assert!(p.contains("nije rečeno ili vidljivo"));
+    }
+
+    #[test]
+    fn a_moment_with_no_speech_says_so_in_its_message() {
+        let msg = build_moment_message("Slajd", "", &[]);
+        assert_eq!(msg, "Izvor: Slajd\n\nTranskript:\n(nema govora, samo slika ekrana)");
+    }
+
+    #[test]
+    fn the_moment_claude_body_has_the_image_first_and_the_text_second() {
+        let body = claude_body("m", MOMENT_SYSTEM_PROMPT, "poruka", Some("QUJD"));
+        let content = &body["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["source"]["type"], "base64");
+        assert_eq!(content[0]["source"]["media_type"], "image/jpeg");
+        assert_eq!(content[0]["source"]["data"], "QUJD");
+        assert_eq!(content[1], json!({"type": "text", "text": "poruka"}));
+        assert_eq!(content.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn without_an_image_the_claude_body_is_byte_identical_to_the_old_one() {
+        let old = json!({
+            "model": "m",
+            "max_tokens": MAX_TOKENS,
+            "system": SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": "poruka"}],
+        });
+        assert_eq!(claude_body("m", SYSTEM_PROMPT, "poruka", None).to_string(), old.to_string());
+    }
+
+    #[test]
+    fn only_a_moment_sends_the_image_and_only_to_claude() {
+        let key = || Ok(Some("k".to_owned()));
+        // No image: the request stays a plain string (`shape` drops the image for ideas and in-person).
+        let (url, rx) = fake_server(200, r#"{"content":[{"type":"text","text":"Naslov: A"}]}"#);
+        let settings = Settings::default();
+        block_on(summarize_with_image_at(&url, &settings, &key, IDEA_SYSTEM_PROMPT, "m", None)).unwrap();
+        assert_eq!(rx.recv().unwrap().json()["messages"][0]["content"], "m");
+        // Moment with an image: the array form reaches the wire.
+        let (url, rx) = fake_server(200, r#"{"content":[{"type":"text","text":"Slajd."}]}"#);
+        block_on(summarize_with_image_at(&url, &settings, &key, MOMENT_SYSTEM_PROMPT, "m", Some("QUJD"))).unwrap();
+        let body = rx.recv().unwrap().json();
+        assert_eq!(body["messages"][0]["content"][0]["type"], "image");
+        assert_eq!(body["messages"][0]["content"][1]["text"], "m");
+        // Ollama ignores the image: today's request.
+        let (url, rx) = fake_server(200, "{\"message\":{\"content\":\"Nema.\"}}");
+        let ollama = Settings { summarizer: Summarizer::Ollama, ollama_url: url, ..Settings::default() };
+        block_on(summarize_with_image_at(CLAUDE_BASE_URL, &ollama, &key, MOMENT_SYSTEM_PROMPT, "m", Some("QUJD"))).unwrap();
+        let body = rx.recv().unwrap().json();
+        assert_eq!(body["messages"][1]["content"], "m");
+        assert!(!body.to_string().contains("QUJD"));
     }
 
     #[test]

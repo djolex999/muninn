@@ -107,6 +107,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             moment::save_moment,
             moment::delete_moment,
             moment::moment_thumbnail,
+            moment::screen_capture_allowed,
+            moment::request_screen_capture,
         ])
         .events(collect_events![
             capture::session::Levels,

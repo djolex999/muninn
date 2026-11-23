@@ -170,6 +170,9 @@ export const commands = {
 	 *  other path is refused.
 	 */
 	momentThumbnail: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("moment_thumbnail", { path }, options),
+	screenCaptureAllowed: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("screen_capture_allowed", undefined, options),
+	/**  Shows the system prompt (first time) or just reports (already decided); returns the state now. */
+	requestScreenCapture: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("request_screen_capture", undefined, options),
 };
 
 /** Events */

@@ -330,6 +330,46 @@ const CALENDAR_TEXT: Record<CalAuth, string> = {
   Denied: "Calendar access denied: allow it in System Settings > Privacy & Security > Calendars",
 };
 
+function ScreenshotRow() {
+  const client = useQueryClient();
+  const status = useQuery({
+    queryKey: ["screen-capture-allowed"],
+    queryFn: () => commands.screenCaptureAllowed(),
+    // Re-read when the window gains focus: the user may have changed it in System Settings.
+    staleTime: 0,
+  });
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const request = async () => {
+    setError(undefined);
+    try {
+      await commands.requestScreenCapture();
+    } catch (e) {
+      setError(describeError(e));
+    }
+    await client.invalidateQueries({ queryKey: ["screen-capture-allowed"] });
+  };
+
+  const allowed = status.data;
+  return (
+    <Row
+      label={allowed === undefined ? "Screenshot" : allowed ? "Screenshot: allowed" : "Screenshot: not allowed"}
+      hint={
+        allowed === false
+          ? "Without Screen Recording, moments are saved without a screenshot. Turn it on in System Settings, Privacy & Security, Screen Recording, then restart Muninn."
+          : "Save moment adds a screenshot of the front window, and Claude reads it too"
+      }
+      error={error ?? (status.isError ? describeError(status.error) : undefined)}
+    >
+      {allowed === false && (
+        <button className="st-btn" onClick={() => void request()}>
+          Allow screenshots
+        </button>
+      )}
+    </Row>
+  );
+}
+
 function CalendarRow() {
   const client = useQueryClient();
   const status = useQuery({
@@ -842,6 +882,7 @@ export function Settings() {
           error={errors["moment_shortcut"]}
           onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
         />
+        <ScreenshotRow />
         <Row
           label="Moment length"
           hint="How much system audio watch mode keeps in memory. Changing it empties the buffer."

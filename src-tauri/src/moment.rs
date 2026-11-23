@@ -195,6 +195,114 @@ pub fn screenshot_args(bounds: Option<Bounds>, png: &Path) -> Option<Vec<OsStrin
     ])
 }
 
+// ---------- the picture for Claude (M20) ----------
+
+const SIPS: &str = "/usr/bin/sips";
+const SIPS_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest side of the copy sent to Claude (its recommended maximum before it downsizes).
+const IMAGE_MAX_SIDE: u32 = 1568;
+/// A JPEG bigger than this is not sent (the API limit is 5 MB for the base64 text).
+const IMAGE_MAX_BYTES: u64 = 3_500_000;
+
+/// `sips -s format jpeg -Z <side> <png> --out <jpg>`: a smaller JPEG copy, the PNG untouched.
+pub fn sips_args(png: &Path, jpg: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from("-s"),
+        "format".into(),
+        "jpeg".into(),
+        "-Z".into(),
+        IMAGE_MAX_SIDE.to_string().into(),
+        png.as_os_str().to_owned(),
+        "--out".into(),
+        jpg.as_os_str().to_owned(),
+    ]
+}
+
+/// Standard-alphabet base64 with padding (RFC 4648). Small on purpose: no crate for 20 lines.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, b)| acc | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The screenshot as a base64 JPEG for Claude, or `None` (with the reason logged) when sips fails
+/// or the copy is too big. The temporary copy is always removed.
+fn image_for_claude(png: &Path, tmp_jpg: &Path) -> Option<String> {
+    let result = run_with_timeout(SIPS, &sips_args(png, tmp_jpg), SIPS_TIMEOUT);
+    let bytes = match result {
+        Ok(_) => std::fs::metadata(tmp_jpg).ok().and_then(|m| {
+            if m.len() > IMAGE_MAX_BYTES {
+                eprintln!("moment: image not sent: {} bytes is over the limit", m.len());
+                None
+            } else {
+                std::fs::read(tmp_jpg).ok()
+            }
+        }),
+        Err(e) => {
+            eprintln!("moment: image not sent: {e}");
+            None
+        }
+    };
+    let _ = std::fs::remove_file(tmp_jpg);
+    bytes.filter(|b| !b.is_empty()).map(|b| base64_encode(&b))
+}
+
+// ---------- Screen Recording permission (M20) ----------
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+/// Whether Muninn may capture the screen. Without it `screencapture` writes the wallpaper only.
+pub fn screen_capture_allowed_now() -> bool {
+    // SAFETY: a plain CoreGraphics call with no arguments and no pointers.
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn screen_capture_allowed() -> bool {
+    screen_capture_allowed_now()
+}
+
+/// Shows the system prompt (first time) or just reports (already decided); returns the state now.
+#[tauri::command]
+#[specta::specta]
+pub fn request_screen_capture() -> bool {
+    // SAFETY: as above.
+    unsafe { CGRequestScreenCaptureAccess() }
+}
+
+pub const SCREEN_OFF_NOTICE: &str = "Screen Recording is off for Muninn: moments are saved without a screenshot. Turn it on in System Settings, Privacy & Security, Screen Recording.";
+
+static SCREEN_NOTICE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True the first time it is called with `shown`, false afterwards: the notice appears once per run.
+fn first_time(shown: &std::sync::atomic::AtomicBool) -> bool {
+    !shown.swap(true, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Tells the user, once per app run, that moments have no screenshot. Returns whether access is on.
+pub fn check_screen_access(app: &AppHandle) -> bool {
+    let allowed = screen_capture_allowed_now();
+    if !allowed && first_time(&SCREEN_NOTICE_SHOWN) {
+        notify(app, SCREEN_OFF_NOTICE);
+    }
+    allowed
+}
+
 /// Runs `program` and returns its stdout; kills it when `timeout` passes. A non-zero exit is an error.
 pub fn run_with_timeout(program: &str, args: &[OsString], timeout: Duration) -> Result<String, AppError> {
     let mut child = Command::new(program)
@@ -304,7 +412,17 @@ pub fn save(app: &AppHandle) -> Result<MomentSaved, AppError> {
     // (c) The screenshot goes straight into Moments/ under the stem the note will have.
     let state = app.state::<AppState>();
     let notes_dir = state.settings_snapshot().notes_dir()?;
-    let screenshot = take_screenshot(&notes_dir.join(MOMENTS_DIR), &title, started.fixed_offset(), ctx.bounds);
+    // Without Screen Recording macOS returns the wallpaper alone: no picture at all is better.
+    let screenshot = if check_screen_access(app) {
+        take_screenshot(&notes_dir.join(MOMENTS_DIR), &title, started.fixed_offset(), ctx.bounds)
+    } else {
+        None
+    };
+    // Only Claude gets the picture (Ollama keeps today's text-only request).
+    let image_b64 = screenshot
+        .as_deref()
+        .filter(|_| state.settings_snapshot().summarizer == crate::settings::Summarizer::Claude)
+        .and_then(|png| image_for_claude(png, &raw.join(format!("{stamp}_moment_shot.jpg"))));
 
     // (d) The note, in the background.
     let job_ctx = MomentCtx {
@@ -312,6 +430,7 @@ pub fn save(app: &AppHandle) -> Result<MomentSaved, AppError> {
         url: ctx.url.clone(),
         app: ctx.app.clone(),
         screenshot: screenshot.clone(),
+        image_b64,
         seconds,
     };
     let job_id = state.pipeline.enqueue(
@@ -655,6 +774,58 @@ mod tests {
         assert!(!frontmost_script().join("\n").contains("Safari"));
         let args = osascript_args(&["a".to_owned(), "b".to_owned()]);
         assert_eq!(args, ["-e", "a", "-e", "b"].map(OsString::from));
+    }
+
+    #[test]
+    fn base64_matches_the_rfc_4648_vectors() {
+        for (input, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(input.as_bytes()), want, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn base64_of_binary_has_the_right_shape() {
+        let blob: Vec<u8> = (0..=255u8).collect();
+        let out = base64_encode(&blob);
+        assert_eq!(out.len(), 256usize.div_ceil(3) * 4);
+        assert!(out.ends_with('='), "256 bytes leave one byte over: two padding signs");
+        assert!(out.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')));
+        assert_eq!(&out[..8], "AAECAwQF", "bytes 0,1,2,3,4,5");
+        assert_eq!(base64_encode(&[0xFB, 0xFF, 0xBF]), "+/+/", "the two non-alphanumeric symbols");
+    }
+
+    #[test]
+    fn sips_makes_a_1568_px_jpeg_next_to_the_png() {
+        let args = sips_args(Path::new("/r/a.png"), Path::new("/r/a.jpg"));
+        let got: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(got, ["-s", "format", "jpeg", "-Z", "1568", "/r/a.png", "--out", "/r/a.jpg"]);
+    }
+
+    #[test]
+    fn a_failed_resize_sends_no_image_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("muninn-m20-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpg = dir.join("x.jpg");
+        // The source does not exist, so sips fails.
+        assert_eq!(image_for_claude(&dir.join("missing.png"), &jpg), None);
+        assert!(!jpg.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_screen_notice_shows_once_per_run() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
+        assert!(SCREEN_OFF_NOTICE.starts_with("Screen Recording is off for Muninn"));
     }
 
     #[test]
