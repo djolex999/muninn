@@ -202,9 +202,12 @@ pub fn transcribe_track(
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::TranscribeCancelled);
     }
-    let audio = read_track(wav)?;
+    let mut audio = read_track(wav)?;
     if is_silent(&audio) {
         return Ok(Vec::new());
+    }
+    if speaker == Speaker::Me {
+        gate_quiet(&mut audio);
     }
     let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
         message: format!("VAD path is not valid UTF-8: {}", vad.display()),
@@ -336,6 +339,48 @@ fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
             Some(seg)
         })
         .collect()
+}
+
+/// Half-second windows for `gate_quiet`.
+const GATE_WINDOW: usize = 8_000;
+/// A window this many dB below the track's own loud level (its 95th percentile) is not the
+/// user speaking: it is room noise or the others leaking from the speakers.
+const GATE_BELOW_DB: f32 = 25.0;
+/// With a loud level under this, there is too little speech to judge by: no gating.
+const GATE_MIN_REF_DB: f32 = -40.0;
+
+/// Mutes the quiet stretches of the mic track before Whisper sees them.
+///
+/// 2026-11-23 19:57 call: while the others talked for 8 minutes, the mic held only -48 to -74 dBFS
+/// of room noise and speaker bleed (the user's speech sits near -17). Silero VAD let that
+/// speech-like murmur through and Whisper looped "Taka igrađa." 374 times. The threshold is
+/// relative to the track's own speech, so a quiet mic is judged against itself; one window either
+/// side of a loud one is kept so word endings survive.
+fn gate_quiet(audio: &mut [f32]) {
+    let dbs: Vec<f32> = audio
+        .chunks(GATE_WINDOW)
+        .map(|w| {
+            let rms = (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
+            20.0 * rms.max(1e-9).log10()
+        })
+        .collect();
+    if dbs.is_empty() {
+        return;
+    }
+    let mut sorted = dbs.clone();
+    sorted.sort_by(f32::total_cmp);
+    let reference = sorted[(sorted.len() - 1) * 95 / 100];
+    if reference < GATE_MIN_REF_DB {
+        return;
+    }
+    let threshold = reference - GATE_BELOW_DB;
+    let loud: Vec<bool> = dbs.iter().map(|&db| db >= threshold).collect();
+    for (i, chunk) in audio.chunks_mut(GATE_WINDOW).enumerate() {
+        let near_loud = loud[i.saturating_sub(1)..=(i + 1).min(loud.len() - 1)].iter().any(|&l| l);
+        if !near_loud {
+            chunk.fill(0.0);
+        }
+    }
 }
 
 /// True for an empty track or one whose loudest sample is below `SILENCE_PEAK`.
@@ -601,6 +646,32 @@ mod tests {
         let out = drop_split_loops(segs);
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["Imamo plan.", "Da.", "Da.", "Da."]);
+    }
+
+    /// `n` half-second windows of a sine at `amp` (0..1).
+    fn tone(n: usize, amp: f32) -> Vec<f32> {
+        (0..n * GATE_WINDOW).map(|i| amp * (i as f32 * 0.05).sin()).collect()
+    }
+
+    #[test]
+    fn the_mic_gate_mutes_bleed_far_below_the_users_speech_and_keeps_word_edges() {
+        // speech (~-17 dBFS) x4, bleed (~-50) x8, a soft word end (~-35) x1, bleed x8, speech x4
+        let mut audio = [tone(4, 0.2), tone(8, 0.004), tone(1, 0.025), tone(8, 0.004), tone(4, 0.2)].concat();
+        gate_quiet(&mut audio);
+        let win = |k: usize| &audio[k * GATE_WINDOW..(k + 1) * GATE_WINDOW];
+        assert!(win(0).iter().any(|s| *s != 0.0), "speech stays");
+        assert!(win(4).iter().any(|s| *s != 0.0), "the window right after speech stays");
+        assert!(win(6).iter().all(|s| *s == 0.0), "bleed is muted");
+        assert!(win(12).iter().any(|s| *s != 0.0), "a soft word within 25 dB stays");
+        assert!(win(24).iter().any(|s| *s != 0.0), "speech at the end stays");
+    }
+
+    #[test]
+    fn the_mic_gate_leaves_a_track_with_too_little_loud_speech_alone() {
+        let quiet = [tone(20, 0.004), tone(2, 0.006)].concat();
+        let mut audio = quiet.clone();
+        gate_quiet(&mut audio);
+        assert_eq!(audio, quiet);
     }
 
     #[test]
@@ -876,6 +947,31 @@ mod tests {
 
     /// Benchmark, needs the models in the app data folder and a recording; skipped otherwise.
     /// Run: `cargo test --manifest-path src-tauri/Cargo.toml bench_transcribe -- --ignored --nocapture`
+    /// Real mic WAV through the gate + filters: `MUNINN_ME_WAV=<path> cargo test --release --lib
+    /// real_me_wav -- --ignored --nocapture` (2026-11-23: the 16:00-27:00 excerpt of the 19:57 call).
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_me_wav_prints_segments() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let wav = std::path::PathBuf::from(std::env::var("MUNINN_ME_WAV").expect("set MUNINN_ME_WAV"));
+        let segs = transcribe_track(
+            &models.join(crate::models::TURBO.name),
+            &models.join(crate::models::VAD.name),
+            &wav,
+            Speaker::Me,
+            Language::Sr,
+            &[],
+            |_| {},
+            &AtomicBool::new(false),
+        )
+        .expect("transcribe");
+        for s in &segs {
+            println!("[{:05.1}] {}", s.start_s, s.text);
+        }
+        println!("{} segments", segs.len());
+    }
+
     #[test]
     #[ignore]
     fn bench_transcribe() {
