@@ -38,6 +38,43 @@ pub const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(1500);
 
 static LAST_TOGGLE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
+/// The calendar invite's names for the running meeting recording, by session id (M24). Filled by
+/// a background task right after the start (the calendar must never delay a recording), taken
+/// when the recording stops.
+static INVITED: std::sync::Mutex<Vec<(u32, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Looks up the event this meeting recording belongs to and keeps its guests for `session_id`.
+/// No access, no event or any failure: nothing is kept and nothing else changes.
+fn remember_invited(session_id: u32) {
+    let now = chrono::Utc::now().timestamp();
+    let events = match crate::calendar::fetch_events(now - 3600, now + 3600) {
+        Ok(events) => events,
+        Err(e) => {
+            eprintln!("calendar invite not read: {e}");
+            return;
+        }
+    };
+    let names = crate::detect::invited_names(&events, now);
+    if names.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = INVITED.lock() {
+        map.retain(|(id, _)| *id != session_id);
+        map.push((session_id, names));
+    }
+}
+
+/// The names kept for `session_id` (and forgets them, with any older session's: a recording that
+/// was discarded never comes back to take its own).
+fn take_invited(session_id: u32) -> Vec<String> {
+    let Ok(mut map) = INVITED.lock() else {
+        return Vec::new();
+    };
+    let found = map.iter().find(|(id, _)| *id == session_id).map(|(_, names)| names.clone());
+    map.retain(|(id, _)| *id > session_id);
+    found.unwrap_or_default()
+}
+
 /// True when a shortcut toggle at `now` should be ignored because the previous one was at `last`.
 pub fn toggle_too_soon(last: Option<Instant>, now: Instant) -> bool {
     last.is_some_and(|t| now.saturating_duration_since(t) < TOGGLE_DEBOUNCE)
@@ -139,6 +176,10 @@ async fn start_kind(
     notify(app, "Recording");
     emit_changed(app, true, Some(kind), Some(title), Some(info.mic_device.clone()));
     crate::notice::copy_on_start(app, &settings, kind);
+    if kind == SessionKind::Meeting {
+        // Off the start path: EventKit may take a moment, the recording must not wait for it.
+        drop(tauri::async_runtime::spawn_blocking(move || remember_invited(id)));
+    }
     if kind == SessionKind::Clip {
         spawn_clip_timer(app.clone(), id);
     }
@@ -296,6 +337,9 @@ async fn stop_session(
                 })
             }
         };
+        if kind == SessionKind::Meeting {
+            state.pipeline.set_invited(PathBuf::from(&result.me_path), take_invited(session_id));
+        }
         result = queue_note(result, kind, |r| {
             state.pipeline.enqueue(
                 job_kind,
@@ -631,6 +675,23 @@ mod tests {
         assert_eq!(decide(true, false), Toggle::Stop);
         assert_eq!(decide(false, true), Toggle::Refuse);
         assert_eq!(decide(true, true), Toggle::Refuse);
+    }
+
+    #[test]
+    fn a_recording_takes_its_own_invited_names_once_and_drops_older_ones() {
+        // Session ids far above anything another test uses, since the map is shared.
+        let (old, mine, newer) = (4_000_000_001, 4_000_000_002, 4_000_000_003);
+        {
+            let mut map = INVITED.lock().unwrap();
+            map.push((old, vec!["Ana".to_owned()]));
+            map.push((mine, vec!["Nevena Petrović".to_owned()]));
+            map.push((newer, vec!["Marko".to_owned()]));
+        }
+        assert_eq!(take_invited(mine), ["Nevena Petrović"]);
+        assert!(take_invited(mine).is_empty(), "taken once");
+        assert!(take_invited(old).is_empty(), "an older recording's names go with it");
+        assert_eq!(take_invited(newer), ["Marko"]);
+        assert!(take_invited(4_000_000_099).is_empty(), "no event: no names");
     }
 
     #[test]

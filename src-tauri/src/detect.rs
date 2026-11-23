@@ -127,6 +127,45 @@ pub struct CalEvent {
     pub attendees: Vec<String>,
 }
 
+/// A recording that starts this long before an event counts as that event's call (people join early).
+pub const INVITE_EARLY_SECS: i64 = 5 * 60;
+/// How far ahead the overlap is measured when several events fit (`invited_names`).
+const INVITE_HORIZON_SECS: i64 = 60 * 60;
+/// Most names kept with a recording.
+pub const MAX_INVITED: usize = 20;
+
+/// The invited people's names for a meeting recording that starts at `now_ts` (M24): the timed
+/// event with guests that overlaps now (starts within 5 minutes or earlier, has not ended) and
+/// overlaps the next hour the most (the earlier start on a tie), its attendees capped at 20.
+/// Events without guests are not candidates: a "Focus" block cannot name anyone, and must not
+/// beat the real call. Attendees already exclude the user (`isCurrentUser` in calendar.rs); a
+/// blank name is dropped here. No event: empty.
+pub fn invited_names(events: &[CalEvent], now_ts: i64) -> Vec<String> {
+    let overlap = |e: &CalEvent| e.end_ts.min(now_ts + INVITE_HORIZON_SECS) - e.start_ts.max(now_ts);
+    events
+        .iter()
+        .filter(|e| {
+            !e.all_day
+                && !e.attendees.is_empty()
+                && e.start_ts <= now_ts + INVITE_EARLY_SECS
+                && e.end_ts >= now_ts
+        })
+        .max_by_key(|e| (overlap(e), std::cmp::Reverse(e.start_ts)))
+        .map(|e| {
+            let mut names: Vec<String> = Vec::new();
+            for name in e.attendees.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+                if names.len() == MAX_INVITED {
+                    break;
+                }
+            }
+            names
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventClass {
     Online,
@@ -985,6 +1024,55 @@ mod tests {
         // E10: the detector thread survives a panic in one poll.
         assert!(guarded_poll(|| panic!("odd calendar data")));
         assert!(!guarded_poll(|| {}));
+    }
+
+    fn guests(id: &str, start: i64, end: i64, names: &[&str]) -> CalEvent {
+        CalEvent {
+            end_ts: end,
+            attendees: names.iter().map(|n| (*n).to_owned()).collect(),
+            ..event(id, start)
+        }
+    }
+
+    #[test]
+    fn the_invite_comes_from_the_event_with_the_most_overlap_with_the_next_hour() {
+        let now = 10_000;
+        // Ends in 10 minutes, a longer one started 20 minutes ago, one that starts in 4 minutes.
+        let ending = guests("a", now - 3000, now + 600, &["Ana"]);
+        let running = guests("b", now - 1200, now + 5000, &["Nevena Petrović", "Marko"]);
+        let soon = guests("c", now + 240, now + 3840, &["Ivan"]);
+        // 600 s, 3600 s (capped at the hour), 3360 s: the running one wins.
+        assert_eq!(invited_names(&[ending.clone(), soon.clone(), running], now), ["Nevena Petrović", "Marko"]);
+        // Without it, the one that starts in 4 minutes beats the one that is nearly over.
+        assert_eq!(invited_names(&[ending, soon], now), ["Ivan"]);
+    }
+
+    #[test]
+    fn the_invite_ignores_events_that_do_not_fit_or_have_no_guests() {
+        let now = 10_000;
+        let mut all_day = guests("d", now - 100, now + 3000, &["Ana"]);
+        all_day.all_day = true;
+        let later = guests("e", now + 301, now + 4000, &["Ana"]); // starts in more than 5 minutes
+        let over = guests("f", now - 4000, now - 1, &["Ana"]); // already ended
+        let alone = guests("g", now - 100, now + 3000, &[]); // a focus block
+        assert!(invited_names(&[all_day, later, over, alone.clone()], now).is_empty());
+        assert!(invited_names(&[], now).is_empty());
+        // A guest-less block does not beat the real call.
+        let call = guests("h", now, now + 1800, &["Ana"]);
+        assert_eq!(invited_names(&[alone, call], now), ["Ana"]);
+    }
+
+    #[test]
+    fn the_invite_keeps_at_most_twenty_distinct_names() {
+        let now = 10_000;
+        let mut names: Vec<String> = (1..=30).map(|i| format!("Osoba{i}")).collect();
+        names.insert(1, "Osoba1".to_owned());
+        names.insert(0, "  ".to_owned());
+        let e = CalEvent { attendees: names, ..event("i", now) };
+        let out = invited_names(&[e], now);
+        assert_eq!(out.len(), MAX_INVITED);
+        assert_eq!(out[0], "Osoba1");
+        assert_eq!(out[19], "Osoba20");
     }
 
     #[test]

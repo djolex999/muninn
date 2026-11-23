@@ -51,6 +51,8 @@ pub struct NoteMeta {
     pub consent_at: Option<String>,
     pub audio_deleted: bool,
     pub url: Option<String>,
+    /// Names from the calendar invite (M24), for Huginn. Optional key: absent when empty.
+    pub invited: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,6 +314,7 @@ impl NoteMeta {
             consent_at: None,
             audio_deleted,
             url: None,
+            invited: Vec::new(),
         }
     }
 }
@@ -345,6 +348,7 @@ impl NoteMeta {
             consent_at: None,
             audio_deleted: false,
             url: None,
+            invited: Vec::new(),
         }
     }
 
@@ -446,6 +450,14 @@ fn render_note_with_section(
         .collect::<Vec<_>>()
         .join("\n");
     let mode = meta.mode.as_deref().map_or_else(|| "null".to_owned(), str::to_owned);
+    // Optional key, last in the frontmatter: absent when nobody was invited, so a note without
+    // an invite is byte for byte what it was before M24.
+    let invited = if meta.invited.is_empty() {
+        String::new()
+    } else {
+        let list = meta.invited.iter().map(|p| yaml_str(p)).collect::<Vec<_>>().join(", ");
+        format!("invited: [{list}]\n")
+    };
     format!(
         "---\n\
          muninn: {}\n\
@@ -464,6 +476,7 @@ fn render_note_with_section(
          consent_at: {}\n\
          audio_deleted: {}\n\
          url: {}\n\
+         {}\
          ---\n\n\
          # {}\n\n\
          {}\n\n\
@@ -485,6 +498,7 @@ fn render_note_with_section(
         yaml_opt(meta.consent_at.as_deref()),
         meta.audio_deleted,
         yaml_opt(meta.url.as_deref()),
+        invited,
         meta.title,
         summary_block,
         transcript_block,
@@ -712,6 +726,10 @@ fn meta_from(map: &HashMap<String, Value>, loose: bool) -> Result<NoteMeta, AppE
         consent_at: opt("consent_at"),
         audio_deleted: matches!(map.get("audio_deleted"), Some(Value::Bool(true))),
         url: opt("url"),
+        invited: match map.get("invited") {
+            Some(Value::List(l)) => l.clone(),
+            _ => Vec::new(),
+        },
     })
 }
 
@@ -2090,6 +2108,36 @@ Tekst.\n\
         let back = parse_note(&out).unwrap();
         assert_eq!(back.meta, meta);
         assert_eq!(back.transcript, "[00:00] Ja: ideja");
+    }
+
+    #[test]
+    fn invited_is_an_optional_last_key_that_round_trips() {
+        let plain = NoteMeta::meeting("Kafa", started(), 12, "sr", Some("claude"), false);
+        let without = render_note(&plain, "## Sažetak\n\nX", "[00:00] Ja: a");
+        // Without names: the contract's sixteen keys, exactly as before M24.
+        assert_eq!(front_keys(&without), CONTRACT_KEYS);
+        assert!(!without.contains("invited"));
+        assert_eq!(parse_note(&without).unwrap().meta, plain);
+
+        let meta = NoteMeta { invited: vec!["Nevena Petrović".to_owned(), "Bob \"B\"".to_owned()], ..plain };
+        let with = render_note(&meta, "## Sažetak\n\nX", "[00:00] Ja: a");
+        assert_eq!(
+            with,
+            without.replacen(
+                "url: null\n",
+                "url: null\ninvited: [\"Nevena Petrović\", \"Bob \\\"B\\\"\"]\n",
+                1
+            )
+        );
+        let keys = front_keys(&with);
+        assert_eq!(keys[..16], CONTRACT_KEYS);
+        assert_eq!(keys[16], "invited");
+        assert_eq!(parse_note(&with).unwrap().meta, meta);
+        // An old note (no key) parses with no names, and an editor that does not know the key
+        // keeps it: renaming a speaker leaves the line alone.
+        assert!(parse_note(&without).unwrap().meta.invited.is_empty());
+        let renamed = rename_speaker_text(&with, "Ja", "Djole").unwrap();
+        assert_eq!(parse_note(&renamed).unwrap().meta.invited, meta.invited);
     }
 
     #[test]

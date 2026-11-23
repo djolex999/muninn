@@ -70,6 +70,8 @@ pub struct Job {
     pub duration_ms: u32,
     pub me_path: PathBuf,
     pub them_path: PathBuf,
+    /// Names from the calendar invite (M24); meetings only, empty when there was no event.
+    pub invited: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -358,6 +360,7 @@ fn run_meeting(
     if let Some(people) = voices::people(&segments) {
         meta.people = people;
     }
+    meta.invited.clone_from(&job.invited);
     notes::write_note_with_notes(&settings.notes_dir()?, job.started, &meta, &summary_md, &my_lines, &transcript)
 }
 
@@ -415,6 +418,9 @@ struct Shared {
     /// One line per job id that the "Note ready" notification must carry (a quiet partial
     /// failure, such as unreadable notepad lines). Taken when the job's `Done` is published.
     notices: Mutex<HashMap<u32, String>>,
+    /// The calendar invite's names per `me_path` (M24), set before the job is queued and kept so a
+    /// `reprocess` of the same recording (a failed job) summarizes with them again.
+    invited: Mutex<HashMap<PathBuf, Vec<String>>>,
 }
 
 impl Shared {
@@ -424,6 +430,7 @@ impl Shared {
             next_id: AtomicU32::new(1),
             last: Mutex::new(None),
             kinds: Mutex::new(HashMap::new()),
+            invited: Mutex::new(HashMap::new()),
             replacements: Mutex::new(HashMap::new()),
             notices: Mutex::new(HashMap::new()),
         }
@@ -487,6 +494,18 @@ impl Pipeline {
         Ok(Self { tx, shared })
     }
 
+    /// Remembers the calendar invite's names for the recording at `me_path`; the next `enqueue`
+    /// (and any `reprocess`) of that recording takes them. Empty names clear the entry.
+    pub fn set_invited(&self, me_path: PathBuf, names: Vec<String>) {
+        if let Ok(mut map) = self.shared.invited.lock() {
+            if names.is_empty() {
+                map.remove(&me_path);
+            } else {
+                map.insert(me_path, names);
+            }
+        }
+    }
+
     /// Queues a job; returns its id. Jobs run one at a time, in order.
     pub fn enqueue(
         &self,
@@ -501,6 +520,16 @@ impl Pipeline {
         if let Ok(mut kinds) = self.shared.kinds.lock() {
             kinds.insert(me_path.clone(), kind.clone());
         }
+        let invited = if matches!(kind, JobKind::Meeting) {
+            self.shared
+                .invited
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&me_path).cloned())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         self.tx
             .send(Job {
                 id,
@@ -510,6 +539,7 @@ impl Pipeline {
                 duration_ms,
                 me_path,
                 them_path,
+                invited,
             })
             .map_err(|_| AppError::Internal {
                 message: "pipeline worker is gone".to_owned(),
@@ -561,6 +591,10 @@ impl Pipeline {
                 message: "this recording is already being reprocessed".to_owned(),
             });
         }
+        // The names the old note was made with (M24): a reprocess summarizes with the same invite.
+        // An unreadable old note simply has none; `replace_note` in notes.rs fails on it later.
+        let invited = notes::read_note(&old_note).map(|n| n.meta.invited).unwrap_or_default();
+        self.set_invited(me_path.clone(), invited);
         pending.insert(me_path.clone(), old_note);
         drop(pending);
         self.enqueue(kind, title, started, duration_ms, me_path.clone(), them_path)
@@ -702,6 +736,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             &settings.vocabulary,
             date,
             my_notes,
+            &job.invited,
         ))?;
         *raw_summary.borrow_mut() = Some(summary.markdown.clone());
         Ok(summary)
@@ -934,6 +969,7 @@ mod tests {
             duration_ms: 38 * 60_000,
             me_path: me,
             them_path: them,
+            invited: Vec::new(),
         }
     }
 
@@ -1051,6 +1087,30 @@ mod tests {
         assert_eq!(fallback, today);
         assert!(today.contains("people: [\"Ja\", \"Oni\"]"), "{today}");
         assert!(today.contains("[00:00] Oni: Zdravo"));
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    /// Golden (M24): a meeting with an invite gets one more frontmatter line, last; the rest of the
+    /// note is the same bytes as without it, and a meeting with no event has no such line.
+    #[test]
+    fn the_invite_adds_one_frontmatter_line_and_nothing_else() {
+        let (a, b) = (temp_dir("invite-a"), temp_dir("invite-b"));
+        let plain_job = job(&a, true);
+        let plain = std::fs::read_to_string(
+            run_job(&plain_job, &settings(&a), &mut fake, &|_, _, _| Ok(ok_summary()), &mut |_| {}).unwrap(),
+        )
+        .unwrap();
+        assert!(!plain.contains("invited"), "{plain}");
+
+        let invited_job = Job { invited: vec!["Nevena Petrović".to_owned(), "Marko \"M\"".to_owned()], ..job(&b, true) };
+        let path = run_job(&invited_job, &settings(&b), &mut fake, &|_, _, _| Ok(ok_summary()), &mut |_| {}).unwrap();
+        let with = std::fs::read_to_string(path).unwrap();
+        let line = "invited: [\"Nevena Petrović\", \"Marko \\\"M\\\"\"]\n";
+        assert!(with.contains(&format!("url: null\n{line}---\n")), "{with}");
+        assert_eq!(with.replacen(line, "", 1), plain);
+        let back = notes::parse_note(&with).unwrap();
+        assert_eq!(back.meta.invited, ["Nevena Petrović", "Marko \"M\""]);
         std::fs::remove_dir_all(&a).unwrap();
         std::fs::remove_dir_all(&b).unwrap();
     }
@@ -1331,6 +1391,56 @@ mod tests {
         (Pipeline { tx, shared: Arc::new(Shared::new()) }, rx)
     }
 
+    // M24: the invite's names travel with the recording, only for a meeting, and survive a reprocess.
+    #[test]
+    fn the_invited_names_reach_the_job_of_a_meeting_and_its_reprocess() {
+        let dir = temp_dir("invited-queue");
+        let (pipeline, rx) = test_pipeline();
+        let started = chrono::Utc::now().fixed_offset();
+        let me = dir.join("2026-11-19_0900_me.wav");
+        let them = dir.join("2026-11-19_0900_them.wav");
+        write_wav(&me, 16_000);
+        let names = vec!["Nevena Petrović".to_owned(), "Marko".to_owned()];
+        pipeline.set_invited(me.clone(), names.clone());
+        pipeline.enqueue(JobKind::Meeting, "T".to_owned(), started, 1000, me.clone(), them.clone()).unwrap();
+        assert_eq!(rx.recv().unwrap().invited, names);
+        pipeline.reprocess(me.clone(), them.clone(), "T".to_owned()).unwrap();
+        assert_eq!(rx.recv().unwrap().invited, names, "a reprocess lost the invite");
+
+        // No event: nothing kept, nothing sent. Another kind never takes names.
+        pipeline.set_invited(me.clone(), Vec::new());
+        pipeline.enqueue(JobKind::Meeting, "T".to_owned(), started, 1000, me.clone(), them.clone()).unwrap();
+        assert!(rx.recv().unwrap().invited.is_empty());
+        pipeline.set_invited(me.clone(), names);
+        pipeline.enqueue(JobKind::Idea, "T".to_owned(), started, 1000, me, them).unwrap();
+        assert!(rx.recv().unwrap().invited.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // M24: replacing a note summarizes with the names the old note was made with.
+    #[test]
+    fn replace_note_takes_the_invited_names_from_the_old_note() {
+        let dir = temp_dir("invited-replace");
+        let (pipeline, rx) = test_pipeline();
+        let me = dir.join("2026-11-19_0900_me.wav");
+        write_wav(&me, 16_000);
+        let meta = NoteMeta {
+            invited: vec!["Nevena Petrović".to_owned()],
+            ..NoteMeta::meeting("T", started_from_raw_name(&me).unwrap(), 1, "sr", Some("claude"), false)
+        };
+        let old = notes::write_note(&dir, started_from_raw_name(&me).unwrap(), &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap();
+        pipeline.replace_note(old, me.clone(), dir.join("2026-11-19_0900_them.wav"), "T".to_owned(), JobKind::Meeting).unwrap();
+        assert_eq!(rx.recv().unwrap().invited, ["Nevena Petrović"]);
+
+        // An old note without the key (every note before M24) queues no names.
+        let plain = NoteMeta::meeting("U", started_from_raw_name(&me).unwrap(), 1, "sr", Some("claude"), false);
+        let old = notes::write_note(&dir, started_from_raw_name(&me).unwrap(), &plain, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap();
+        pipeline.shared.replacements.lock().unwrap().clear();
+        pipeline.replace_note(old, me, dir.join("2026-11-19_0900_them.wav"), "U".to_owned(), JobKind::Meeting).unwrap();
+        assert!(rx.recv().unwrap().invited.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     // D1: before the fix `reprocess` always queued `JobKind::Meeting`.
     #[test]
     fn reprocess_runs_a_job_again_as_the_kind_it_was_queued_as() {
@@ -1420,6 +1530,7 @@ mod tests {
             me_path: me,
             // An idea has no system track: this file never exists.
             them_path: dir.join("2026-11-19_1030_them.wav"),
+            invited: Vec::new(),
         }
     }
 
@@ -1445,6 +1556,7 @@ mod tests {
             duration_ms: 90_000,
             me_path: wav,
             them_path: dir.join("none.wav"),
+            invited: Vec::new(),
         }
     }
 

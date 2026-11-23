@@ -87,9 +87,11 @@ pub fn build_user_message(
     vocabulary: &[String],
     today: NaiveDate,
     notepad: &[ParsedNoteLine],
+    invited: &[String],
 ) -> String {
     let mut msg = base_message(title, transcript, vocabulary, today);
     msg.push_str(&owner_hint(transcript));
+    msg.push_str(&invited_sentence(transcript, invited));
     if !notepad.is_empty() {
         msg.push_str(NOTEPAD_INTRO);
         for (i, line) in notepad.iter().enumerate() {
@@ -187,6 +189,22 @@ fn owner_hint(transcript: &str) -> String {
     format!(
         " Ostali na sastanku su različiti glasovi koje je program sam prepoznao ({list}); prepoznavanje može da pogreši. Vlasnika akcije piši kao \"Ja:\" ili \"Osoba N:\". Ako i samo ako transkript jasno pokazuje ime osobe (neko joj se obrati imenom ili se ona sama predstavi), piši \"Ime (Osoba N):\". Nikad ne pogađaj ime, a osobe nemoj da spajaš ni deliš."
     )
+}
+
+/// The calendar invite's names (M24), one sentence after the owner hint; empty without names, so
+/// a note with no invite gets today's message byte for byte. With `Osoba N` labels the names may
+/// only go to a voice when the transcript supports it; without labels they are spelling help.
+fn invited_sentence(transcript: &str, invited: &[String]) -> String {
+    let names: Vec<&str> = invited.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    let list = names.join(", ");
+    if osoba_voices(transcript).is_empty() {
+        format!(" Na sastanak su pozvani: {list}. Koristi ova imena samo kao pomoć za pravopis imena koja se pominju u transkriptu.")
+    } else {
+        format!(" Na sastanak su pozvani: {list}. Ime dodeli nekoj osobi \"Osoba N\" samo kad to transkript podržava (neko joj se obrati imenom, ona se sama predstavi, ili od pozvanih samo jedna osoba odgovara onome što se govori); nikad ne dodeljuj ime samo zato što je na listi.")
+    }
 }
 
 const NOTEPAD_INTRO: &str = "\n\nMoje beleške tokom sastanka (broj, vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.";
@@ -383,6 +401,7 @@ async fn ollama_reply(
 }
 
 /// Summarizes with the engine in `settings`. Claude needs a key from `key_lookup`.
+#[allow(clippy::too_many_arguments)]
 pub async fn summarize(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
@@ -391,8 +410,9 @@ pub async fn summarize(
     vocabulary: &[String],
     date: NaiveDate,
     notepad: &[ParsedNoteLine],
+    invited: &[String],
 ) -> Result<Summary, AppError> {
-    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad).await
+    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited).await
 }
 
 /// `summarize` with the Claude base URL as a parameter, for tests.
@@ -406,8 +426,9 @@ async fn summarize_at(
     vocabulary: &[String],
     date: NaiveDate,
     notepad: &[ParsedNoteLine],
+    invited: &[String],
 ) -> Result<Summary, AppError> {
-    let user_message = build_user_message(title, transcript, vocabulary, date, notepad);
+    let user_message = build_user_message(title, transcript, vocabulary, date, notepad, invited);
     summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await
 }
 
@@ -686,6 +707,7 @@ async fn rerun_at(
             &settings.vocabulary,
             date,
             &note.my_notes,
+            &note.meta.invited,
         )
         .await?
     };
@@ -1445,7 +1467,7 @@ mod tests {
 
     #[test]
     fn user_message_is_exact() {
-        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
+        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[], &[]);
         assert_eq!(
             msg,
             "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga. Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe.\n\nSastanak je trajao oko 0 min. Sažetak: 2 do 4 rečenice, bez liste tema. Svaka rečenica u sažetku nosi konkretnu činjenicu iz transkripta: ime, broj, datum, iznos, format, odluku ili razlog. Primer: umesto \"Razgovarali su o ocenjivanju.\" napiši \"Ocenjivanje je oko 80% ideja i pitch, a 15 do 20% kod.\""
@@ -1462,7 +1484,7 @@ mod tests {
             "Naslov: T\n\nTranskript:\n{transcript}\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.{OWNER_HINT}{}",
             summary_length_rule(transcript)
         );
-        assert_eq!(build_user_message("T", transcript, &[], day(), &[]), expected);
+        assert_eq!(build_user_message("T", transcript, &[], day(), &[], &[]), expected);
         assert!(expected.contains("Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."));
         let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
         assert!(suggest.contains(OWNER_HINT), "suggest keeps the old hint too");
@@ -1478,7 +1500,7 @@ mod tests {
         assert!(hint.contains("\"Ime (Osoba N):\""));
         assert!(hint.contains("Nikad ne pogađaj ime"));
         assert!(!hint.contains("\"Oni:\""), "it replaces the Ja/Oni hint instead of contradicting it");
-        let summary = build_user_message("T", transcript, &[], day(), &[]);
+        let summary = build_user_message("T", transcript, &[], day(), &[], &[]);
         assert!(summary.ends_with(&format!("{hint}{}", summary_length_rule(transcript))));
         let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
         assert!(suggest.contains(&hint) && !suggest.contains(OWNER_HINT));
@@ -1492,9 +1514,45 @@ mod tests {
     }
 
     #[test]
+    fn the_invited_sentence_depends_on_names_and_osoba_labels() {
+        let names = vec!["Nevena Petrović".to_owned(), "Marko Jović".to_owned()];
+        let plain = "[00:00] Ja: Cao\n[00:02] Oni: Zdravo";
+        let voices = "[00:00] Ja: Cao\n[00:02] Osoba 1: Zdravo, ja sam Nevena.";
+        let message = |transcript: &str, invited: &[String]| build_user_message("T", transcript, &[], day(), &[], invited);
+
+        // No names: byte for byte the message from before M24, with or without voices.
+        for transcript in [plain, voices] {
+            assert_eq!(
+                message(transcript, &[]),
+                format!(
+                    "{}{}{}",
+                    base_message("T", transcript, &[], day()),
+                    owner_hint(transcript),
+                    summary_length_rule(transcript)
+                )
+            );
+        }
+        // Names, no voices: spelling help only, no assignment talk.
+        let spelling = message(plain, &names);
+        assert!(spelling.contains("Na sastanak su pozvani: Nevena Petrović, Marko Jović."), "{spelling}");
+        assert!(spelling.contains("pomoć za pravopis"));
+        assert!(!spelling.contains("Osoba N"));
+        // Names and voices: right after the owner hint, with the three grounds and the ban.
+        let assign = message(voices, &names);
+        let after_hint = format!("{}{}", owner_hint(voices), invited_sentence(voices, &names));
+        assert!(assign.contains(&after_hint), "{assign}");
+        assert!(assign.contains("Na sastanak su pozvani: Nevena Petrović, Marko Jović."));
+        assert!(assign.contains("obrati imenom") && assign.contains("sama predstavi") && assign.contains("samo jedna osoba"));
+        assert!(assign.contains("nikad ne dodeljuj ime samo zato što je na listi"));
+        assert!(!assign.contains("pomoć za pravopis"));
+        // Blank names count as none.
+        assert_eq!(message(voices, &["  ".to_owned()]), message(voices, &[]));
+    }
+
+    #[test]
     fn user_message_lists_the_vocabulary_before_the_date() {
         let vocab = vec!["Muninn".to_owned(), "GrowthQ".to_owned()];
-        let msg = build_user_message("T", "x", &vocab, day(), &[]);
+        let msg = build_user_message("T", "x", &vocab, day(), &[], &[]);
         assert!(msg.contains("\n\nIspravni nazivi i termini (piši tačno ovako): Muninn, GrowthQ.\n\nDanas je 2026-11-19."));
     }
 
@@ -1512,9 +1570,9 @@ mod tests {
     #[test]
     fn user_message_with_notepad_lines_appends_the_outline_block_and_nothing_else_changes() {
         let rule = summary_length_rule("[00:00] Ja: Cao");
-        let plain_full = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
+        let plain_full = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[], &[]);
         let plain = plain_full.strip_suffix(&rule).unwrap();
-        let msg_full = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &pad());
+        let msg_full = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &pad(), &[]);
         let msg = msg_full.strip_suffix(&rule).expect("the length rule comes last");
         // The part before the block is the old message, byte for byte.
         assert!(msg.starts_with(plain));
@@ -1533,20 +1591,20 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     #[test]
     fn notepad_lines_are_numbered_so_the_model_copies_the_ordinal() {
         // C1: the ordinal of a marker is the number printed in front of the line, in order.
-        let msg = build_user_message("T", "x", &[], day(), &pad());
+        let msg = build_user_message("T", "x", &[], day(), &pad(), &[]);
         for (i, shown) in ["[03:12] ", "[07:40] ", "[16:48] ", "[1:02:05] "].iter().enumerate() {
             assert!(msg.contains(&format!("\nL{}: {shown}", i + 1)), "line {} is not numbered: {msg}", i + 1);
         }
         assert!(!msg.contains("\nL5: "));
         // Without lines there is no numbering block at all.
-        assert!(!build_user_message("T", "x", &[], day(), &[]).contains("\nL1: "));
+        assert!(!build_user_message("T", "x", &[], day(), &[], &[]).contains("\nL1: "));
     }
 
     #[test]
     fn every_meeting_message_says_owners_are_ja_or_oni_never_a_name() {
         // C2: the hint used to ride along with the notepad block only.
         for pad in [&[][..], &pad()[..]] {
-            let msg = build_user_message("T", "x", &[], day(), pad);
+            let msg = build_user_message("T", "x", &[], day(), pad, &[]);
             assert!(msg.contains(OWNER_HINT), "no owner hint (notepad lines: {})", pad.len());
             assert!(OWNER_HINT.contains("\"Ja:\"") && OWNER_HINT.contains("\"Oni:\"") && OWNER_HINT.contains("nikad imenom"));
         }
@@ -1690,17 +1748,17 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     fn claude_without_a_key_fails_before_any_request() {
         let settings = Settings::default();
         let none = || Ok(None);
-        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day(), &[])).unwrap_err();
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day(), &[], &[])).unwrap_err();
         assert!(err.to_string().contains("no Claude API key"), "{err}");
         let blank = || Ok(Some("  ".to_owned()));
-        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day(), &[])).is_err());
+        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day(), &[], &[])).is_err());
     }
 
     #[test]
     fn a_keychain_error_is_passed_on() {
         let settings = Settings::default();
         let denied = || Err(AppError::Keychain { message: "denied".to_owned() });
-        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day(), &[])).unwrap_err();
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day(), &[], &[])).unwrap_err();
         assert!(matches!(err, AppError::Keychain { .. }));
     }
 
@@ -1710,13 +1768,13 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let settings = Settings::default();
         let key = || Ok(Some(" sk-k \n".to_owned()));
         let vocab = vec!["Muninn".to_owned()];
-        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day(), &[])).unwrap();
+        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[])).unwrap();
         assert_eq!(out, Summary { markdown: "## Sažetak\nOK".to_owned(), engine: "claude" });
         let req = rx.recv().unwrap();
         assert_eq!(req.header("x-api-key"), Some("sk-k"));
         assert_eq!(
             req.json()["messages"][0]["content"],
-            build_user_message("Naslov", "[00:00] Ja: a", &vocab, day(), &[])
+            build_user_message("Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[])
         );
     }
 
@@ -1729,7 +1787,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
             ..Settings::default()
         };
         let no_key = || -> Result<Option<String>, AppError> { panic!("the Ollama path must not read the key") };
-        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day(), &[])).unwrap();
+        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day(), &[], &[])).unwrap();
         assert_eq!(out.engine, "ollama");
     }
 
@@ -1783,11 +1841,40 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
         assert_eq!(
             sent,
-            build_user_message("Rivian prep", "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao", &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(), &[])
+            build_user_message("Rivian prep", "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao", &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(), &[], &[])
         );
         let note = notes::read_note(&path).unwrap();
         assert_eq!(note.summary_md, "## Sažetak\nDobro.");
         assert_eq!(note.transcript, "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rerun_gives_huginn_the_names_the_note_was_invited_with() {
+        let dir = temp_dir("rerun-invited");
+        let path = failed_note(&dir);
+        // The same note with an `invited` key, as the pipeline writes it for a meeting with an invite.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let with = text.replacen("url: null\n", "url: null\ninvited: [\"Nevena Petrović\"]\n", 1);
+        assert_ne!(with, text);
+        std::fs::write(&path, with).unwrap();
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
+        let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
+        let names = vec!["Nevena Petrović".to_owned()];
+        assert_eq!(
+            sent,
+            build_user_message(
+                "Rivian prep",
+                "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao",
+                &[],
+                NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
+                &[],
+                &names
+            )
+        );
+        assert!(sent.contains("Nevena Petrović"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1797,7 +1884,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let base = base_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
         assert_eq!(
             format!("{base}{OWNER_HINT}{}", summary_length_rule("[00:00] Govornik: Cao")),
-            build_user_message("Kafa", "[00:00] Govornik: Cao", &vocab, day(), &[]),
+            build_user_message("Kafa", "[00:00] Govornik: Cao", &vocab, day(), &[], &[]),
             "the meeting message is the base plus the owner hint"
         );
         let msg = build_in_person_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
@@ -2061,7 +2148,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let v = vec!["Muninn".to_owned(), "Đorđe".to_owned()];
         let line = vocabulary_line(&v).unwrap();
         let with: [(&str, String); 4] = [
-            ("meeting", build_user_message("T", "x", &v, day(), &[])),
+            ("meeting", build_user_message("T", "x", &v, day(), &[], &[])),
             ("in-person", build_in_person_message("T", "x", &v, day())),
             ("idea", build_idea_message("x", &v, day())),
             ("moment", build_moment_message("T", "x", &v)),
@@ -2070,7 +2157,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
             assert!(msg.contains(&line), "{name} message lacks the vocabulary line");
         }
         let without: [(&str, String); 4] = [
-            ("meeting", build_user_message("T", "x", &[], day(), &[])),
+            ("meeting", build_user_message("T", "x", &[], day(), &[], &[])),
             ("in-person", build_in_person_message("T", "x", &[], day())),
             ("idea", build_idea_message("x", &[], day())),
             ("moment", build_moment_message("T", "x", &[])),
