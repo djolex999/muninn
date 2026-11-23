@@ -30,6 +30,10 @@ const REPEAT_MIN_CHARS: usize = 12;
 /// The same sentence this many times in a row inside one segment is a Whisper loop, however
 /// short it is ("Taka igrađa." x374 on a muted mic, 2026-11-23); the whole run is dropped.
 const LOOP_RUN: usize = 4;
+/// Back-to-back segments of one short sentence: at most this gap between them (seconds) ...
+const SPLIT_LOOP_GAP_S: f64 = 30.0;
+/// ... and at least this many copies in total make a loop.
+const SPLIT_LOOP_MIN: usize = 6;
 /// Letters Serbian Latin and English never use: Whisper drifting into Romanian ("Să vă mulțumesc
 /// pentru vizionare") on noise. A sentence with any of them is dropped (sentence level only, so
 /// the rest of the segment stays).
@@ -242,7 +246,7 @@ pub fn transcribe_track(
     let segments = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
-    Ok(drop_repeats(drop_hallucinations(segments)))
+    Ok(drop_split_loops(drop_repeats(drop_hallucinations(segments))))
 }
 
 /// Phrases Whisper is known to invent on silence or noise (YouTube subtitle residue), already in
@@ -411,6 +415,47 @@ fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
     kept
 }
 
+/// A short loop split over many small segments ("Taka igrađa." in 12 segments within 3 minutes,
+/// 2026-11-23): back-to-back segments that are nothing but one short sentence, each within
+/// `SPLIT_LOOP_GAP_S` of the last, are dropped together once the sentence appears
+/// `SPLIT_LOOP_MIN` times in total. A few honest "Da." replies stay.
+fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
+    // The single short sentence a segment consists of (repeated or not), if that is all it is.
+    fn only_short(seg: &Segment) -> Option<(String, usize)> {
+        let all = sentences(&seg.text);
+        let first = normalize(all.first()?);
+        if first.is_empty() || first.chars().count() >= REPEAT_MIN_CHARS {
+            return None;
+        }
+        all.iter().all(|s| normalize(s) == first).then_some((first, all.len()))
+    }
+    let mut drop = vec![false; segments.len()];
+    let mut i = 0;
+    while i < segments.len() {
+        let Some((norm, count)) = only_short(&segments[i]) else {
+            i += 1;
+            continue;
+        };
+        let (mut j, mut total) = (i + 1, count);
+        while j < segments.len()
+            && segments[j].start_s - segments[j - 1].end_s <= SPLIT_LOOP_GAP_S
+            && only_short(&segments[j]).is_some_and(|(n, _)| n == norm)
+        {
+            total += only_short(&segments[j]).map_or(0, |(_, c)| c);
+            j += 1;
+        }
+        if total >= SPLIT_LOOP_MIN {
+            drop[i..j].iter_mut().for_each(|d| *d = true);
+        }
+        i = j;
+    }
+    segments
+        .into_iter()
+        .zip(drop)
+        .filter_map(|(seg, d)| (!d).then_some(seg))
+        .collect()
+}
+
 /// Everything that touches whisper: load the model, run, read the segments. The context and
 /// state are dropped when this returns.
 #[allow(clippy::too_many_arguments)]
@@ -541,6 +586,21 @@ mod tests {
         ]);
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["Da. Da. Da.", "Imamo dva dizajnera. I tri developera."]);
+    }
+
+    #[test]
+    fn a_short_loop_split_over_many_segments_is_dropped_but_a_few_replies_stay() {
+        let mut segs = vec![seg(0.0, 2.0, Speaker::Me, "Imamo plan.")];
+        for k in 0..5 {
+            let t = 10.0 + k as f64 * 5.0;
+            segs.push(seg(t, t + 2.0, Speaker::Me, "Taka igrađa. Taka igrađa."));
+        }
+        segs.push(seg(100.0, 101.0, Speaker::Me, "Da."));
+        segs.push(seg(103.0, 104.0, Speaker::Me, "Da."));
+        segs.push(seg(106.0, 107.0, Speaker::Me, "Da."));
+        let out = drop_split_loops(segs);
+        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Imamo plan.", "Da.", "Da.", "Da."]);
     }
 
     #[test]
