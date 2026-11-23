@@ -8,7 +8,7 @@
 ## After the test
 - [x] Move to Trash for notes (Meetings header, confirm; note + .bak to macOS Trash, raw WAVs stay): built and tried by hand 2026-11-22
 - [x] 0-min auto note: its 1 s recording was digital silence on both tracks; the silence gate now gives "no speech" and no note
-- [ ] Why did auto-detect start and stop a 1 s recording at 14:19? (look at detect.rs)
+- [x] 14:19 1 s recording: it came from the ⌘⇧M shortcut (title "Sastanak"), not detection (only a click on Record can start from detect/prompt). Exact double-fire cause unknown; guarded 2026-11-23 with a 1.5 s debounce on the shortcut toggle
 - [x] Whisper fixes 2026-11-22: silent tracks (peak < -50 dBFS) are skipped, repeated sentences/segments dropped, ekavian prompt. Unit-tested; check on the next real call that the loop and ijekavian forms are gone
 - [x] Discard: not reproduced 2026-11-22 (Discard in the app deleted both WAVs, no note); the earlier note was most likely a missed click
 - [ ] Narrow /klin:verify (Opus) on what broke + notes write-back (fix1-3), capture/tap.rs unsafe, calendar.rs block2 unsafe; classify PROPOSE_FIX/CONTEST; fix via API jobs

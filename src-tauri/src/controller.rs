@@ -30,6 +30,19 @@ pub const SHORTCUT_TITLE: &str = "Sastanak";
 /// A voice comment stops itself after this long.
 pub const CLIP_SECONDS: u64 = 10;
 
+/// A second ⌘⇧M within this window of the last one is ignored. On 2026-11-22 a shortcut start
+/// was followed by a stop about one second later (a 1 s "Sastanak" note); the cause (double
+/// press, key repeat or a duplicate handler) is unknown, so the shortcut simply cannot start and
+/// stop a recording in the same breath.
+pub const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(1500);
+
+static LAST_TOGGLE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// True when a shortcut toggle at `now` should be ignored because the previous one was at `last`.
+pub fn toggle_too_soon(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|t| now.saturating_duration_since(t) < TOGGLE_DEBOUNCE)
+}
+
 #[derive(Debug, Serialize, Type)]
 pub struct StartInfo {
     pub mic_device: String,
@@ -386,6 +399,15 @@ pub async fn toggle(app: &AppHandle) {
         Some(SessionKind::InPerson) => return notify(app, "Stop the in-person recording first"),
         Some(SessionKind::Meeting) | None => {}
     }
+    {
+        let mut last = LAST_TOGGLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if toggle_too_soon(*last, now) {
+            eprintln!("shortcut: ignored a second toggle within {} ms", TOGGLE_DEBOUNCE.as_millis());
+            return;
+        }
+        *last = Some(now);
+    }
     let recording = running.is_some();
     let outcome = match decide(recording, state.busy.is_set()) {
         Toggle::Refuse => return,
@@ -575,6 +597,19 @@ fn emit_changed(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_second_shortcut_press_within_the_debounce_is_ignored() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        assert!(!super::toggle_too_soon(None, t0), "the first press always counts");
+        assert!(
+            super::toggle_too_soon(Some(t0), t0 + Duration::from_millis(900)),
+            "a 0.9 s double fire must not stop the recording"
+        );
+        assert!(!super::toggle_too_soon(Some(t0), t0 + super::TOGGLE_DEBOUNCE), "a deliberate stop after 1.5 s works");
+        assert!(!super::toggle_too_soon(Some(t0), t0 + Duration::from_secs(60)));
+    }
+
     #[test]
     fn a_scoped_stop_never_takes_another_session() {
         // E1: the consent watcher and the clip timer stop only their own session.
