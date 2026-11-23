@@ -243,11 +243,33 @@ const HALLUCINATIONS: &[&str] = &[
     "subscribe to the channel",
 ];
 
-/// True when the whole sentence is one or more known hallucination phrases and nothing else.
+/// Laughter or a stretched sound: "hehe", "hahaha", "hihi" (a h-syllable repeated) or one letter
+/// held 3+ times ("uuuu", "mmm"). Seen on 2026-11-23: "Hehehe." 7 times and "uuuu" 13 times on a
+/// quiet "Ja" track.
+fn is_filler_word(word: &str) -> bool {
+    let chars: Vec<char> = word.chars().collect();
+    if chars.len() >= 3 && chars.iter().all(|c| *c == chars[0]) && chars[0].is_alphabetic() {
+        return true;
+    }
+    chars.len() >= 4
+        && chars.len().is_multiple_of(2)
+        && chars.chunks(2).all(|p| p[0] == 'h' && matches!(p[1], 'a' | 'e' | 'i' | 'o'))
+}
+
+/// True when the whole sentence is one or more known hallucination phrases and nothing else,
+/// only numbers in 2+ groups (Whisper writes "19. 11. 25" on silence, every 30 s window), or
+/// only laughter and stretched sounds. A single number ("25.") stays: it can be a real answer.
 fn is_hallucination(sentence: &str) -> bool {
     let mut rest = normalize(sentence);
     if rest.is_empty() {
         return false;
+    }
+    let words: Vec<&str> = rest.split(' ').collect();
+    if words.len() >= 2 && words.iter().all(|w| w.chars().all(|c| c.is_ascii_digit())) {
+        return true;
+    }
+    if words.iter().all(|w| is_filler_word(w)) {
+        return true;
     }
     loop {
         let before = rest.len();
@@ -272,6 +294,10 @@ fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
     segments
         .into_iter()
         .filter_map(|mut seg| {
+            // Whole segment first: "19. 11. 25" splits into three one-number "sentences".
+            if is_hallucination(&seg.text) {
+                return None;
+            }
             let kept: Vec<&str> = sentences(&seg.text)
                 .into_iter()
                 .filter(|s| !is_hallucination(s))
@@ -489,6 +515,37 @@ mod tests {
             ],
             "only whole hallucinated sentences go; a real sentence that merely contains a phrase stays"
         );
+    }
+
+    #[test]
+    fn dates_laughter_and_stretched_sounds_alone_are_dropped() {
+        let out = drop_hallucinations(vec![
+            seg(0.0, 1.0, Speaker::Me, "19. 11. 25"),
+            seg(1.0, 2.0, Speaker::Me, "Hehehe. Hehehe."),
+            seg(2.0, 3.0, Speaker::Me, "uuuu uuuu"),
+            seg(3.0, 4.0, Speaker::Me, "Posebno. Hehehe. Videli smo Roblox."),
+            seg(4.0, 5.0, Speaker::Me, "25."),
+            seg(5.0, 6.0, Speaker::Me, "Rok je 26. 11. za pixel art."),
+            seg(6.0, 7.0, Speaker::Me, "Hm, dobro."),
+        ]);
+        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec!["Posebno. Videli smo Roblox.", "25.", "Rok je 26. 11. za pixel art.", "Hm, dobro."],
+            "a lone number and dates inside real sentences stay; date-only, laughter-only and sound-only go"
+        );
+    }
+
+    #[test]
+    fn filler_words_are_recognised_narrowly() {
+        assert!(is_filler_word("hehehe"));
+        assert!(is_filler_word("haha"));
+        assert!(is_filler_word("uuuu"));
+        assert!(is_filler_word("mmm"));
+        assert!(!is_filler_word("he"));
+        assert!(!is_filler_word("hehe1"));
+        assert!(!is_filler_word("hajde"));
+        assert!(!is_filler_word("ooo1"));
     }
 
     #[test]
