@@ -1,14 +1,14 @@
-# Handoff (2026-11-23, 18:40, between two real calls)
+# Handoff (2026-11-23, late evening, after the 19:57 call)
 
 ## Where we left off
-Muninn M0-M13 are on `build/m2-m7` (main is still the M1 baseline, nothing pushed). Today it recorded its first real calls with other people (18:04, 18:10 Game Jam, 18 min): notes ready about a minute after Stop, "Ja" healthy (quiet-mic bug not reproduced), summaries usable. Built today: Cmd+Shift+M 1.5 s guard, Notes & Enhance button, `summarize.rs` renamed to `huginn.rs` (Huginn = thinking layer, see CLAUDE.md), M13 Huginn suggests (API job) with auto-scroll, a Muninn & Huginn backstory in Settings, and a Whisper junk filter (known phrases, date-only segments, laughter). The signed release with all of it (fc4cc73) is installed in /Applications; 424 tests, check.sh OK.
+Muninn M0-M18 are on `build/m2-m7` (main is still the M1 baseline, nothing pushed); the signed release with everything (41d1602) is installed in /Applications, 467 tests, check.sh OK. Tonight added: M14 Huginn suggests for filled sections + hints, M15 voice split (sherpa-onnx, threshold 0.55, 5 voices on the 19:57 call), M16 rename, M17 English recording notice on the clipboard, M18 Reprocess + Export PDF (summary-first, no Odluke/Akcije). The 19:57 "Sastanak" whisper loop ("Taka igrađa" x374) was traced to speaker bleed on the mic passing VAD and fixed at the cause with a relative mic gate (verified on the real WAV). The 19:57 note was reprocessed, cleaned and renamed by the user ("Game Jam Sastanak").
 
 ## In flight
-- A 20:00 call will be recorded on the installed build (headphones advised).
+- Nothing running. Recording notice (M17) and the mic gate are untried on a live call.
 
 ## Blockers
-- Nothing blocking. Decisions still open: M10 voice matching, frontend test runner, Vir auto-enable.
+- None. Open decisions: cloud transcription option (compare services first), M10-style voice matching across calls, Vir auto-enable, frontend test runner.
 
 ## Next session: start here
-1. Check the 20:00 note: is the Whisper junk gone, does "Ja" still duplicate "Oni" (bleed), any ijekavian words; run Huginn suggests on it.
-2. Then tasks/todo.md: speaker-bleed fix, narrow Opus /klin:verify, merge to main, key rotation.
+1. After the next real call: check the note for loops/junk (gate), voice count, how long the note took after Stop, and that ⌘V pastes the English notice.
+2. Then tasks/todo.md: voice-model download button, Reprocess keeping hand-added lines, narrow Opus /klin:verify, merge build/m2-m7 into main, rotate the API key.

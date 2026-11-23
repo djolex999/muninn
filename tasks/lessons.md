@@ -56,3 +56,12 @@ Applies when: scripted renames on this Mac. Revisit if: GNU sed is installed and
 ## L14: Whisper invents text on silence; filter whole sentences, check whole segments (2026-11-23)
 On real calls large-v3-turbo wrote "Hvala što pratite kanal", "Reklame. Reklame.", a date ("19. 11. 25") once per 30 s window and "Hehehe"/"uuuu" on a quiet track. Filter only sentences made ENTIRELY of such junk (keep "reklame za kampanju", a lone "25."), and check the whole segment first: sentence splitting at dots turns "19. 11. 25" into three harmless-looking numbers (a test caught it).
 Applies when: transcribe.rs filters (drop_hallucinations). Revisit if: the model or VAD settings change.
+
+## L15: Whisper loops come from speech-like murmur, not silence: measure, then gate relative to the track (2026-11-23)
+The 19:57 "Taka igrađa" x374 loop was not a muted mic: the mic held -48..-74 dBFS of speaker bleed and room noise while others talked, Silero VAD passed it, and Whisper looped. Measure per-window dBFS of the raw WAV before guessing; fix with a gate relative to the track's own speech level (p95 minus 25 dB, keep neighbour windows, off when there is too little speech), and verify on the real WAV with an ignored env-driven test. Text filters are the second layer, not the fix.
+
+## L16: Tune ML thresholds on a real recording, in small steps (2026-11-23)
+sherpa-onnx clustering is steep: on one 41-min call 0.5 gave 9 voices, 0.55 gave 5 (correct), 0.6 gave 4, 0.7 gave 3. Keep an `#[ignore]` test that takes the WAV and a threshold list from env vars, try a 20-min excerpt first, then the full file, and write the measured table into the constant's doc comment.
+
+## L17: pbcopy from a Finder-launched app needs LANG (2026-11-23)
+An app started from Finder has no LANG, so `/usr/bin/pbcopy` reads stdin as MacRoman and "🔴 čćž" becomes "üî¥ ƒçƒá≈æ". Pass `.env("LANG", "en_US.UTF-8")` on the Command. A shell test passes by accident because the shell has LANG; test with `env -i`.

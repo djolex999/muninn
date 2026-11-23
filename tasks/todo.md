@@ -29,15 +29,23 @@
 - [x] Notes & Enhance button in the Meetings note view opens the notepad document (b81ddd9)
 - [x] M13 "Huginn suggests" (fd8a0ea) + auto-scroll and count link (01edce1); tried on the Meeting note: 2 grounded questions, Add wrote only that section with (predlog)
 - [x] Huginn visible in the app: Settings "Muninn & Huginn" backstory, "Summary by Huginn · Claude" (d4c2659)
-- [ ] Try Huginn suggests on a real call note (18:10 Game Jam)
+- [x] Huginn suggests on Game Jam (M14, 814fc48): 3 hints + 3 suggestions, all added with (predlog); 2 of 3 hints were wrong (items already in Odluke)
 - [x] Whisper junk filtered (bd7a79f, fc4cc73): "Hvala što pratite kanal", "Reklame", "Thank you for watching", date-only segments ("19. 11. 25" every 30 s), laughter/stretched sounds ("Hehehe", "uuuu"). Check the next note.
 - [ ] Speaker bleed: without headphones "Ja" repeats "Oni" lines (seen again at 18:10). Workaround: headphones. A real fix (drop Ja segments that duplicate overlapping Oni text) is open
-- [ ] Few ijekavian words still slip through ("vidjeli", "podjele")
+- [ ] Few ijekavian words still slip through ("vidjeli", "podjele", "uvijek" x4 at 19:57)
+- [x] Whisper loops fixed at the cause (41d1602): mic track gated 25 dB below its own speech level (speaker bleed at -48..-74 dBFS passed VAD, "Taka igrađa" x374); plus in-segment / split-over-segments loop filters and Romanian-letter drop (f31a31b, a00c08f), "Hvala što pratite" (b835c40)
+- [ ] Auto-scroll after Huginn suggests and the "N predlog(a) ispod" link did not move the view when the window was in the background; check once in front
 
-## Requests 2026-11-23 (evening)
-- [ ] Rename a meeting after it ends: today the title can only be typed in the popover BEFORE Record (else it stays "Sastanak"/"Meeting"). Editable title in the Meetings note view (and on the "notes ready" step) that updates the note's title/H1, the index and the Meetings list; decide whether the file is renamed too (Obsidian links)
+## Built 2026-11-23 evening (all installed, signed release)
+- [x] M15 voice split (sherpa-onnx =2.0.3, 06e8900): Osoba 1..N on the Oni track; threshold tuned to 0.55 (b835c40): 5 voices on the 19:57 call (was 9); 6 threads (3567783)
+- [x] M16 rename after the meeting (6af23d2): works in the app (title, file, list)
+- [x] M17 English recording notice on the clipboard at Record (1cea3c0, LANG fix f65e63d); not yet tried on a call
+- [x] M18 Reprocess a finished note + Export PDF (26addae); PDF fixes 839d6d3 (whole note, title as file name), d73ae82 (summary first, no Odluke/Akcije); 19:57 reprocessed: 5 people, Nevena + Strahinja named
 - [ ] Download button for the M15 voice models: the popover only offers a download when Whisper is missing, so existing installs never get them (copied by hand 2026-11-23)
-- [ ] M15 speed: 1 thread took 7.5 min on the 18-min Game Jam track (3 voices found); 6 threads shipped in 3567783, measure on the 20:00 call
+- [ ] Voice split speed: ~4 min on a 41-min call with 6 threads; Reprocess of 19:57 took ~11 min end to end
+- [ ] Reprocess writes a fresh summary: hand-added actions and good details can drop out (19:57 lost "Ja: public speaking", added back by hand). Consider keeping non-ticked hand-added lines too
+- [ ] Commitments: actions owned by "Osoba N" / "Ime (Osoba N)" index as owner "other" with the whole line as text
+- [ ] Cloud transcription option (opt-in): first compare 1-2 services on the 19:57 WAVs (Serbian quality, 5 voices, ijekavian) before building
 
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
