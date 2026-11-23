@@ -20,7 +20,9 @@
 ## Logo + dark mode (built 2026-11-22, not checked by eye)
 - [ ] Look at the popover, Settings, Meetings, notepad and prompt in Dark and Light; fix any token that reads badly (see L11)
 - [ ] Native title bars (Meetings, Settings) ignore the theme switch: add `core:window:allow-set-theme` and call `getCurrentWindow().setTheme()` from theme.ts
-- [ ] Optional: vector redraw of the 04 Memory ring mark for crisper 16-32 px icons; the charcoal header tile blends into the dark popover a little
+- [x] Logo switched to 02 Sound wave (edbd322): app icon, tray template, popover header
+- [ ] Check the 02 tray icon in the menu bar by eye (bars blur to grey at 22 pt)
+- [ ] Optional: vector redraw of the 02 Sound wave mark for crisper 16-32 px icons; the charcoal header tile blends into the dark popover a little
 
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval

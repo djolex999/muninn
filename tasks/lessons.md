@@ -44,3 +44,7 @@ Applies when: Kie.ai image generation from this Mac. Revisit if: Kie renames mod
 ## L11: Where Muninn's brand and colours live (2026-11-22)
 The logo is in two places: src-tauri/icons (app icon set + tray-idle.png, a 44x44 template loaded by `include_bytes!` in tray.rs) and the frontend (src/assets/muninn-icon.png in popover__logo and prompt__tile). Rebuild both from design/logo/04 with Pillow + `iconutil`, not `pnpm tauri icon` (it adds Windows/iOS files). Every colour is a token in src/shared/tokens.css (light + dark); new CSS must use tokens, and text on red stays literal #fff. The theme choice is in localStorage (`muninn.theme`), not Rust settings.
 Applies when: changing icons, colours or the theme. Revisit if: the theme moves into Rust settings or native title bars get setTheme.
+
+## L12: Whisper hallucinates on digital silence (2026-11-22)
+An all-zero track (Oni with nobody else on the call, or a 1 s auto-detect blip) gives "Thank you", "Sampai jumpa" and "Hvala što pratite kanal"; VAD alone did not stop it. Gate each track on its peak (< 0.003, about -50 dBFS → no segments) before Whisper, and drop repeated sentences afterwards.
+Applies when: transcribe.rs, whisper-rs with VAD. Revisit if: the Whisper model or VAD settings change.
