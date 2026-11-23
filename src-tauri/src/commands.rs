@@ -18,7 +18,7 @@ use crate::notepad::{NoteLine, Tag};
 use crate::pipeline::PipelineUpdate;
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::summarize::{self, RerunResult};
+use crate::huginn::{self, RerunResult};
 use crate::watch;
 
 #[derive(Debug, Serialize, Type)]
@@ -192,7 +192,7 @@ pub async fn rerun_summary(
     let settings = state.settings_snapshot();
     // The key is read only when the engine is Claude. That read may block this worker thread
     // on a Keychain prompt; the other runtime threads keep running.
-    summarize::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path)).await
+    huginn::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path)).await
 }
 
 async fn blocking<T: Send + 'static>(

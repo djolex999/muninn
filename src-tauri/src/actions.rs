@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 
 use crate::error::AppError;
 use crate::notes::{lock_note_writes, write_atomic};
-use crate::summarize::note_inside;
+use crate::huginn::note_inside;
 
 const SECTION: &str = "## Akcije";
 

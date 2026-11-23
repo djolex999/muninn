@@ -16,7 +16,7 @@ use tauri_specta::Event;
 use crate::error::AppError;
 use crate::notes::{self, Note, ParsedNoteLine};
 use crate::state::AppState;
-use crate::summarize::note_inside;
+use crate::huginn::note_inside;
 use crate::windows::{self, AppWindow};
 
 /// The list never returns more than this many notes.

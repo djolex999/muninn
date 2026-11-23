@@ -1,3 +1,6 @@
+//! Huginn: Muninn's thinking layer (Odin's raven of thought; Muninn is memory). Everything that
+//! sends text to Claude or Ollama lives here: meeting summaries, rerun, Enhance notes, idea shaping.
+//!
 //! Summary step: Claude (Messages API) or Ollama, picked by `Settings.summarizer`. Ports
 //! meet.py `summarize_claude` and `summarize_ollama`. Network failures, HTTP errors and empty
 //! replies are `AppError::Summarize`; the key is never logged or returned.

@@ -189,7 +189,7 @@ fn spawn_clip_timer(app: AppHandle, id: u32) {
 /// Starts the voice comment for a moment note: the mic for `CLIP_SECONDS`, then a Comment job.
 pub async fn start_voice_comment(app: &AppHandle, note_path: PathBuf) -> Result<StartInfo, AppError> {
     let settings = app.state::<AppState>().settings_snapshot();
-    let note = crate::summarize::note_inside(&settings.notes_dir()?, &note_path)?;
+    let note = crate::huginn::note_inside(&settings.notes_dir()?, &note_path)?;
     if !is_moment_note(&settings.notes_dir()?, &note) {
         return Err(AppError::Note {
             message: "a voice comment can only be added to a moment note".to_owned(),

@@ -21,7 +21,7 @@ mod queries;
 mod settings;
 mod shortcut;
 mod state;
-mod summarize;
+mod huginn;
 mod transcribe;
 mod tray;
 mod vir_hook;

@@ -27,7 +27,7 @@ use crate::notify::notify;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::keychain;
-use crate::summarize::{self, Shape, Summary};
+use crate::huginn::{self, Shape, Summary};
 use crate::transcribe::{self, Segment, Speaker};
 
 /// A `them` file this small holds no audio (a bare WAV header), as in meet.py.
@@ -179,7 +179,7 @@ fn run_in_person(
     emit(Stage::Summarizing);
     let (summary_md, engine) = match shape(Shape::InPerson, &job.title, &transcript) {
         Ok(s) => (s.markdown, s.engine),
-        Err(e) => (summarize::failure_text(&e.to_string()), settings.summarizer.as_str()),
+        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str()),
     };
 
     emit(Stage::WritingNote);
@@ -215,12 +215,12 @@ fn run_idea(
     emit(Stage::Summarizing);
     let (title, body, engine) = match shape(Shape::Idea, &job.title, &transcript) {
         Ok(s) => {
-            let (title, body) = summarize::split_idea_title(&s.markdown);
+            let (title, body) = huginn::split_idea_title(&s.markdown);
             (title, body, s.engine)
         }
         Err(e) => (
             notes::IDEA_TITLE.to_owned(),
-            summarize::failure_text(&e.to_string()),
+            huginn::failure_text(&e.to_string()),
             settings.summarizer.as_str(),
         ),
     };
@@ -299,7 +299,7 @@ fn run_comment(
     emit: &mut dyn FnMut(Stage),
 ) -> Result<PathBuf, AppError> {
     // Checked first: nothing is transcribed for a note we may not write.
-    let note = summarize::note_inside(&settings.notes_dir()?, note_path)?;
+    let note = huginn::note_inside(&settings.notes_dir()?, note_path)?;
     let segments = transcribe_tracks(vec![(Speaker::Me, job.me_path.as_path())], transcribe, emit)?;
     if segments.is_empty() {
         return Err(no_speech());
@@ -337,7 +337,7 @@ fn run_meeting(
     // A failed summary still produces a note; its `summary_engine` is the engine that was tried.
     let (summary_md, engine) = match summarize(&job.title, &transcript, &my_notes) {
         Ok(s) => (s.markdown, s.engine),
-        Err(e) => (summarize::failure_text(&e.to_string()), settings.summarizer.as_str()),
+        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str()),
     };
 
     emit(Stage::WritingNote);
@@ -613,7 +613,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     // The note's date in Belgrade, so "do petka" resolves against the meeting, not today.
     let date = job.started.with_timezone(&Belgrade).date_naive();
     let summarizer = |title: &str, transcript: &str, my_notes: &[ParsedNoteLine]| {
-        tauri::async_runtime::block_on(summarize::summarize(
+        tauri::async_runtime::block_on(huginn::summarize(
             &settings,
             &keychain::get_key,
             title,
@@ -624,7 +624,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         ))
     };
     let shaper = |what: Shape, title: &str, transcript: &str| {
-        tauri::async_runtime::block_on(summarize::shape(
+        tauri::async_runtime::block_on(huginn::shape(
             &settings,
             &keychain::get_key,
             what,
