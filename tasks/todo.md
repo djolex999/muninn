@@ -2,8 +2,8 @@
 
 ## Now: first real test (signed release app built 2026-11-21, /Applications/Muninn.app)
 - [x] 6-step test done 2026-11-22: all steps pass, solo recording only (see tasks/test-report-2026-11-22.md)
-- [ ] Real Meet call with another person (not done yet)
-- [ ] Quiet "Ja" bug (Tap4: 20-25 dB too quiet): record Mic2 (Meet open, built-in mic), read the `Mic:` per-channel peaks, then fix the 3-channel downmix (only a warning ships now)
+- [x] Real Meet calls 2026-11-23: 18:04 (2 min) and 18:10 (18 min, Game Jam). Notes ready ~1 min after Stop; decisions, 4 actions, open questions and mail all usable
+- [ ] Quiet "Ja" bug NOT reproduced on 2026-11-23 (Ja peak ~29,600 on both calls); keep watching. Original note: (Tap4: 20-25 dB too quiet): record Mic2 (Meet open, built-in mic), read the `Mic:` per-channel peaks, then fix the 3-channel downmix (only a warning ships now)
 
 ## After the test
 - [x] Move to Trash for notes (Meetings header, confirm; note + .bak to macOS Trash, raw WAVs stay): built and tried by hand 2026-11-22
@@ -27,8 +27,12 @@
 ## Huginn (thinking layer, renamed 2026-11-23)
 - [x] `summarize.rs` renamed to `huginn.rs` (cfe685f), CLAUDE.md naming line (5f127c3)
 - [x] Notes & Enhance button in the Meetings note view opens the notepad document (b81ddd9)
-- [ ] M13 "Huginn suggests" (spec tasks/jobs/m13.md): API job started 17:41 on 2026-11-23; when committed, rebuild + swap only if nothing is recording, then try it on a note with empty sections
-- [ ] Repetition: notes still say "Transkript je delimično ponovljen" after the 27066c6 fix; check the 18:00 and 20:00 call notes, then fix
+- [x] M13 "Huginn suggests" (fd8a0ea) + auto-scroll and count link (01edce1); tried on the Meeting note: 2 grounded questions, Add wrote only that section with (predlog)
+- [x] Huginn visible in the app: Settings "Muninn & Huginn" backstory, "Summary by Huginn · Claude" (d4c2659)
+- [ ] Try Huginn suggests on a real call note (18:10 Game Jam)
+- [x] Whisper junk filtered (bd7a79f, fc4cc73): "Hvala što pratite kanal", "Reklame", "Thank you for watching", date-only segments ("19. 11. 25" every 30 s), laughter/stretched sounds ("Hehehe", "uuuu"). Check the next note.
+- [ ] Speaker bleed: without headphones "Ja" repeats "Oni" lines (seen again at 18:10). Workaround: headphones. A real fix (drop Ja segments that duplicate overlapping Oni text) is open
+- [ ] Few ijekavian words still slip through ("vidjeli", "podjele")
 
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval

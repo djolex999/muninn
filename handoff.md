@@ -1,16 +1,14 @@
-# Handoff (2026-11-23, 17:45, before two real calls)
+# Handoff (2026-11-23, 18:40, between two real calls)
 
 ## Where we left off
-Muninn M0-M12 are built on `build/m2-m7` (main is still the M1 baseline, nothing pushed) and passed the solo hand test on 2026-11-22. Today: a 1.5 s guard on Cmd+Shift+M (28fb9b0; the 1 s "Sastanak" note came from a shortcut double-fire, not detection), a Notes & Enhance button in the note view (b81ddd9), and the Huginn naming: `summarize.rs` is now `huginn.rs` (cfe685f, CLAUDE.md line 5f127c3). The signed release with all of that is installed in /Applications (pid 70419 at 17:40). 406 tests, check.sh OK.
+Muninn M0-M13 are on `build/m2-m7` (main is still the M1 baseline, nothing pushed). Today it recorded its first real calls with other people (18:04, 18:10 Game Jam, 18 min): notes ready about a minute after Stop, "Ja" healthy (quiet-mic bug not reproduced), summaries usable. Built today: Cmd+Shift+M 1.5 s guard, Notes & Enhance button, `summarize.rs` renamed to `huginn.rs` (Huginn = thinking layer, see CLAUDE.md), M13 Huginn suggests (API job) with auto-scroll, a Muninn & Huginn backstory in Settings, and a Whisper junk filter (known phrases, date-only segments, laughter). The signed release with all of it (fc4cc73) is installed in /Applications; 424 tests, check.sh OK.
 
 ## In flight
-- M13 "Huginn suggests" is running as an API job (`tasks/jobs/m13.md`, tab "API: M13 Huginn suggests"); the chain commits it on green. Then rebuild + swap, only if nothing is recording.
-- Real calls at 18:00 and 20:00 on the current build: the first real test with another person.
+- A 20:00 call will be recorded on the installed build (headphones advised).
 
 ## Blockers
-- The call results (quiet "Ja" mic bug, repetition, ijekavian forms).
+- Nothing blocking. Decisions still open: M10 voice matching, frontend test runner, Vir auto-enable.
 
 ## Next session: start here
-1. Ask how the 18:00 and 20:00 notes look; check "Ja" level, repeats and language in the notes and WAVs.
-2. If M13 is committed and not installed yet: build signed release, swap (check no WAV changed in the last minute), try Huginn suggests on a note with empty sections.
-3. Open work: tasks/todo.md.
+1. Check the 20:00 note: is the Whisper junk gone, does "Ja" still duplicate "Oni" (bleed), any ijekavian words; run Huginn suggests on it.
+2. Then tasks/todo.md: speaker-bleed fix, narrow Opus /klin:verify, merge to main, key rotation.

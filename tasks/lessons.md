@@ -52,3 +52,7 @@ Applies when: transcribe.rs, whisper-rs with VAD. Revisit if: the Whisper model 
 ## L13: macOS sed has no \b; use perl for word-boundary renames (2026-11-23)
 `sed -i '' -E 's/\bsummarize::/huginn::/'` silently matched nothing on macOS (BSD sed has no `\b`), so a module rename half-applied and the build broke. Use `perl -pi -e 's/\bold::/new::/g' files`, then grep for leftovers before building.
 Applies when: scripted renames on this Mac. Revisit if: GNU sed is installed and used explicitly.
+
+## L14: Whisper invents text on silence; filter whole sentences, check whole segments (2026-11-23)
+On real calls large-v3-turbo wrote "Hvala što pratite kanal", "Reklame. Reklame.", a date ("19. 11. 25") once per 30 s window and "Hehehe"/"uuuu" on a quiet track. Filter only sentences made ENTIRELY of such junk (keep "reklame za kampanju", a lone "25."), and check the whole segment first: sentence splitting at dots turns "19. 11. 25" into three harmless-looking numbers (a test caught it).
+Applies when: transcribe.rs filters (drop_hallucinations). Revisit if: the model or VAD settings change.
