@@ -70,9 +70,10 @@ export const commands = {
 	clearClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_claude_key", undefined, options),
 	/**
 	 *  Summarizes the transcript stored in the note again and replaces the note's summary. On
-	 *  failure the note is untouched and the error is returned.
+	 *  failure the note is untouched and the error is returned. `template` (M25) is the one the user
+	 *  picked in the note view; without it the note's own template is used.
 	 */
-	rerunSummary: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<RerunResult>("rerun_summary", { notePath }, options),
+	rerunSummary: (notePath: string, template: Template | null, options?: InvokeOptions) => __TAURI_INVOKE<RerunResult>("rerun_summary", { notePath, template }, options),
 	/**  Huginn's suggestions for the empty sections of a note. Read-only: the note is not touched. */
 	suggestForNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Suggestions_Serialize>("suggest_for_note", { path }, options),
 	/**  Adds one accepted suggestion to its section of the note, marked `(predlog)`. */
@@ -602,6 +603,8 @@ export type NoteView_Deserialize = {
 	mode?: string | null,
 	/**  The `people` frontmatter entries (the speaker labels of the transcript). */
 	people: string[],
+	/**  The `template` frontmatter value (M25), `None` for the general template. */
+	template?: string | null,
 	summary_md: string,
 	/**  The lines from `## Moje beleške` (empty for notes without the section). */
 	my_notes: ParsedNoteLine_Deserialize[],
@@ -619,6 +622,8 @@ export type NoteView_Serialize = {
 	mode: string | null,
 	/**  The `people` frontmatter entries (the speaker labels of the transcript). */
 	people: string[],
+	/**  The `template` frontmatter value (M25), `None` for the general template. */
+	template: string | null,
 	summary_md: string,
 	/**  The lines from `## Moje beleške` (empty for notes without the section). */
 	my_notes: ParsedNoteLine_Serialize[],
@@ -1011,6 +1016,12 @@ export type Suggestions_Serialize = {
 export type Summarizer = "Claude" | "Ollama";
 
 export type Tag = "Action" | "Decision" | "Question";
+
+/**
+ *  What kind of meeting this is (M25). A template never adds or renames a section: it only tells
+ *  Huginn what to look for and what the topic list in Sažetak should cover.
+ */
+export type Template = "general" | "interview" | "one_on_one" | "sales";
 
 export type TranscriptLine = {
 	/**  `mm:ss` (or `h:mm:ss`), empty if the line had no timestamp. */

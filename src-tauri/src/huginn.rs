@@ -81,13 +81,17 @@ fn summary_err(message: impl std::fmt::Display) -> AppError {
 ///
 /// Every meeting message (with or without lines) says the action owner is `Ja:` or `Oni:`,
 /// never a name: the Commitments index only tells those two apart.
-pub fn build_user_message(
+///
+/// `template` (M25) adds one short paragraph before the length rule; `General` adds nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn build_user_message_for(
     title: &str,
     transcript: &str,
     vocabulary: &[String],
     today: NaiveDate,
     notepad: &[ParsedNoteLine],
     invited: &[String],
+    template: Template,
 ) -> String {
     let mut msg = base_message(title, transcript, vocabulary, today);
     msg.push_str(&owner_hint(transcript));
@@ -100,8 +104,113 @@ pub fn build_user_message(
         msg.push_str("\n\n");
         msg.push_str(NOTEPAD_RULES);
     }
+    if let Some(paragraph) = template.paragraph() {
+        msg.push_str("\n\n");
+        msg.push_str(paragraph);
+    }
     msg.push_str(&summary_length_rule(transcript));
     msg
+}
+
+/// `build_user_message_for` with the `General` template: the message as it was before M25.
+#[cfg(test)]
+pub fn build_user_message(
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    today: NaiveDate,
+    notepad: &[ParsedNoteLine],
+    invited: &[String],
+) -> String {
+    build_user_message_for(title, transcript, vocabulary, today, notepad, invited, Template::General)
+}
+
+/// What kind of meeting this is (M25). A template never adds or renames a section: it only tells
+/// Huginn what to look for and what the topic list in Sažetak should cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Template {
+    General,
+    Interview,
+    OneOnOne,
+    Sales,
+}
+
+const INTERVIEW_PARAGRAPH: &str = "Ovo je razgovor za posao (intervju). U sažetku i listi tema obuhvati: ko je šta pitao, kako je svaki odgovor prošao, šta je druga strana rekla o formatu, procesu, rokovima i kriterijumima, koje su sumnje ili crvene zastavice pomenute i šta treba pripremiti dalje. Samo ono što je rečeno.";
+const ONE_ON_ONE_PARAGRAPH: &str = "Ovo je sastanak jedan na jedan. U sažetku i listi tema obuhvati: status po temama, blokere, povratne informacije (date ili primljene) i dogovore. Lične i karijerne teme navedi samo ako su izgovorene.";
+const SALES_PARAGRAPH: &str = "Ovo je prodajni razgovor (demo, ponuda, pitch, klijent ili investitor). U sažetku i listi tema obuhvati: potrebe i probleme druge strane njihovim rečima, pomenute budžete, cene i brojeve, prigovore, imenovane konkurente, proces i rok odluke i dogovoreni sledeći korak.";
+
+impl Template {
+    /// The frontmatter value (`template: interview`). `General` is never written.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Interview => "interview",
+            Self::OneOnOne => "one_on_one",
+            Self::Sales => "sales",
+        }
+    }
+
+    /// The template a frontmatter value names; an unknown or missing value is `General`.
+    pub fn from_key(key: Option<&str>) -> Self {
+        match key.map(str::trim) {
+            Some("interview") => Self::Interview,
+            Some("one_on_one") => Self::OneOnOne,
+            Some("sales") => Self::Sales,
+            _ => Self::General,
+        }
+    }
+
+    /// The value for the note's frontmatter: `None` for `General` (the key is absent then).
+    pub fn frontmatter_value(self) -> Option<String> {
+        (self != Self::General).then(|| self.key().to_owned())
+    }
+
+    fn paragraph(self) -> Option<&'static str> {
+        match self {
+            Self::General => None,
+            Self::Interview => Some(INTERVIEW_PARAGRAPH),
+            Self::OneOnOne => Some(ONE_ON_ONE_PARAGRAPH),
+            Self::Sales => Some(SALES_PARAGRAPH),
+        }
+    }
+}
+
+/// Key phrases per template, as lowercase words. A phrase matches only as whole consecutive
+/// words, so "pitanje" is not "pitch". Interview wins over 1:1, 1:1 over sales.
+const TEMPLATE_PHRASES: [(Template, &[&[&str]]); 3] = [
+    (
+        Template::Interview,
+        &[&["intervju"], &["interview"], &["razgovor", "za", "posao"], &["screening"]],
+    ),
+    (
+        Template::OneOnOne,
+        &[&["1", "1"], &["1", "on", "1"], &["one", "on", "one"], &["jedan", "na", "jedan"], &["sync", "sa"]],
+    ),
+    (
+        Template::Sales,
+        &[
+            &["demo"],
+            &["sales"],
+            &["prodaja"],
+            &["pitch"],
+            &["ponuda"],
+            &["klijent"],
+            &["investitor"],
+            &["investor"],
+        ],
+    ),
+];
+
+/// The template a meeting title (or calendar title) asks for; `General` when none matches.
+/// Case-insensitive; words are runs of letters and digits, so "1:1" is the words `1` `1`.
+pub fn pick_template(title: &str) -> Template {
+    let lower = title.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    TEMPLATE_PHRASES
+        .iter()
+        .find(|(_, phrases)| phrases.iter().any(|phrase| words.windows(phrase.len()).any(|w| w == *phrase)))
+        .map_or(Template::General, |(template, _)| *template)
 }
 
 /// Minutes of the meeting, from the last `[mm:ss]` or `[h:mm:ss]` stamp of the transcript.
@@ -411,8 +520,10 @@ pub async fn summarize(
     date: NaiveDate,
     notepad: &[ParsedNoteLine],
     invited: &[String],
+    template: Template,
 ) -> Result<Summary, AppError> {
-    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited).await
+    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template)
+        .await
 }
 
 /// `summarize` with the Claude base URL as a parameter, for tests.
@@ -427,8 +538,9 @@ async fn summarize_at(
     date: NaiveDate,
     notepad: &[ParsedNoteLine],
     invited: &[String],
+    template: Template,
 ) -> Result<Summary, AppError> {
-    let user_message = build_user_message(title, transcript, vocabulary, date, notepad, invited);
+    let user_message = build_user_message_for(title, transcript, vocabulary, date, notepad, invited, template);
     summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await
 }
 
@@ -661,21 +773,38 @@ pub fn save_sidecar(huginn_dir: &Path, note_path: &Path, raw_summary: &str) {
 /// Summarizes the transcript stored in the note again and replaces the summary. On any failure
 /// the note is left untouched (a good summary is never overwritten with an error text). Ticks and
 /// the lines the user added carry over (`huginn_dir` holds the sidecars).
+///
+/// The template (M25) is the note's `template` value, or `chosen` when the user picked another in
+/// the note view; a chosen template is written to the note together with the new summary.
 pub async fn rerun(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     note_path: &Path,
     huginn_dir: &Path,
+    chosen: Option<Template>,
 ) -> Result<RerunResult, AppError> {
-    rerun_at(CLAUDE_BASE_URL, settings, key_lookup, note_path, Some(huginn_dir)).await
+    rerun_with(CLAUDE_BASE_URL, settings, key_lookup, note_path, Some(huginn_dir), chosen).await
 }
 
+/// `rerun_with` that keeps the note's own template.
+#[cfg(test)]
 async fn rerun_at(
     claude_base_url: &str,
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     note_path: &Path,
     huginn_dir: Option<&Path>,
+) -> Result<RerunResult, AppError> {
+    rerun_with(claude_base_url, settings, key_lookup, note_path, huginn_dir, None).await
+}
+
+async fn rerun_with(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    note_path: &Path,
+    huginn_dir: Option<&Path>,
+    chosen: Option<Template>,
 ) -> Result<RerunResult, AppError> {
     let path = note_inside(&settings.notes_dir()?, note_path)?;
     let note = notes::read_note(&path)?;
@@ -691,6 +820,9 @@ async fn rerun_at(
         .ok_or_else(|| AppError::Note {
             message: format!("note date `{}` does not start with YYYY-MM-DD", note.meta.date),
         })?;
+    // A note without the key is `General` (also when the title would have picked one: a note the
+    // user set to General stays General).
+    let template = chosen.unwrap_or_else(|| Template::from_key(note.meta.template.as_deref()));
     // An in-person note keeps its extra paragraph on a rerun: without it the model would be told
     // "Ja" and "Oni" are separated channels.
     let summary = if note.meta.mode.as_deref() == Some("in_person") {
@@ -708,10 +840,15 @@ async fn rerun_at(
             date,
             &note.my_notes,
             &note.meta.invited,
+            template,
         )
         .await?
     };
     notes::replace_summary(&path, &summary.markdown, summary.engine, huginn_dir)?;
+    // After the summary, so a failed summary leaves the note's template as it was.
+    if chosen.is_some() {
+        notes::set_template(&path, template.frontmatter_value().as_deref())?;
+    }
     if let Some(dir) = huginn_dir {
         save_sidecar(dir, &path, &summary.markdown);
     }
@@ -1748,17 +1885,17 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     fn claude_without_a_key_fails_before_any_request() {
         let settings = Settings::default();
         let none = || Ok(None);
-        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day(), &[], &[])).unwrap_err();
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &none, "T", "x", &[], day(), &[], &[], Template::General)).unwrap_err();
         assert!(err.to_string().contains("no Claude API key"), "{err}");
         let blank = || Ok(Some("  ".to_owned()));
-        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day(), &[], &[])).is_err());
+        assert!(block_on(summarize_at("http://127.0.0.1:1", &settings, &blank, "T", "x", &[], day(), &[], &[], Template::General)).is_err());
     }
 
     #[test]
     fn a_keychain_error_is_passed_on() {
         let settings = Settings::default();
         let denied = || Err(AppError::Keychain { message: "denied".to_owned() });
-        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day(), &[], &[])).unwrap_err();
+        let err = block_on(summarize_at("http://127.0.0.1:1", &settings, &denied, "T", "x", &[], day(), &[], &[], Template::General)).unwrap_err();
         assert!(matches!(err, AppError::Keychain { .. }));
     }
 
@@ -1768,7 +1905,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let settings = Settings::default();
         let key = || Ok(Some(" sk-k \n".to_owned()));
         let vocab = vec!["Muninn".to_owned()];
-        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[])).unwrap();
+        let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[], Template::General)).unwrap();
         assert_eq!(out, Summary { markdown: "## Sažetak\nOK".to_owned(), engine: "claude" });
         let req = rx.recv().unwrap();
         assert_eq!(req.header("x-api-key"), Some("sk-k"));
@@ -1787,7 +1924,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
             ..Settings::default()
         };
         let no_key = || -> Result<Option<String>, AppError> { panic!("the Ollama path must not read the key") };
-        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day(), &[], &[])).unwrap();
+        let out = block_on(summarize_at("http://127.0.0.1:1", &settings, &no_key, "T", "x", &[], day(), &[], &[], Template::General)).unwrap();
         assert_eq!(out.engine, "ollama");
     }
 
@@ -1875,6 +2012,159 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
             )
         );
         assert!(sent.contains("Nevena Petrović"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- templates (M25) ----------
+
+    #[test]
+    fn pick_template_finds_each_keyword_set_by_whole_words() {
+        let interview = ["Intervju sa Markom", "Final INTERVIEW", "Razgovor za posao, runda 2", "Screening call"];
+        let one = ["1:1 sa Markom", "Marko 1-on-1", "One on One", "Jedan na jedan", "Sync sa timom"];
+        let sales = ["Demo za Rivian", "Sales call", "Prodaja Q4", "Pitch za investitore", "Ponuda", "Klijent Acme", "Investitor", "Investor update"];
+        for t in interview {
+            assert_eq!(pick_template(t), Template::Interview, "{t}");
+        }
+        for t in one {
+            assert_eq!(pick_template(t), Template::OneOnOne, "{t}");
+        }
+        for t in sales {
+            assert_eq!(pick_template(t), Template::Sales, "{t}");
+        }
+    }
+
+    #[test]
+    fn pick_template_has_no_false_hits() {
+        // "pitanje" is not "pitch"; substrings of other words do not count.
+        for t in ["Pitanje za Marka", "Sastanak", "Game Jam Sastanak", "Demokratija", "Prodajanje", "Sinhronizacija sa timom", "Faza 11", "Razgovor o poslu", ""] {
+            assert_eq!(pick_template(t), Template::General, "{t:?}");
+        }
+        // The first template in the list wins when a title names two.
+        assert_eq!(pick_template("Sales interview"), Template::Interview);
+        assert_eq!(pick_template("1:1 demo"), Template::OneOnOne);
+    }
+
+    #[test]
+    fn pick_template_handles_serbian_letters_and_case() {
+        // `to_lowercase` and `is_alphanumeric` cover č, ć, š, ž, đ: a word next to one is still a word.
+        assert_eq!(pick_template("ČETVRTAK: PONUDA"), Template::Sales);
+        assert_eq!(pick_template("Šef – intervju"), Template::Interview);
+        assert_eq!(pick_template("Ponuđač"), Template::General);
+    }
+
+    #[test]
+    fn template_keys_round_trip_and_general_is_never_written() {
+        for t in [Template::Interview, Template::OneOnOne, Template::Sales] {
+            assert_eq!(Template::from_key(Some(t.key())), t);
+            assert_eq!(t.frontmatter_value().as_deref(), Some(t.key()));
+        }
+        assert_eq!(Template::General.frontmatter_value(), None);
+        assert_eq!(Template::from_key(None), Template::General);
+        assert_eq!(Template::from_key(Some("nonsense")), Template::General);
+    }
+
+    #[test]
+    fn the_general_template_is_todays_message_byte_for_byte() {
+        let transcript = "[12:00] Ja: Cao";
+        let vocab = vec!["Muninn".to_owned()];
+        let today = build_user_message("T", transcript, &vocab, day(), &[], &[]);
+        let general = build_user_message_for("T", transcript, &vocab, day(), &[], &[], Template::General);
+        assert_eq!(general, today);
+        let expected = format!(
+            "{}{OWNER_HINT}{}",
+            base_message("T", transcript, &vocab, day()),
+            summary_length_rule(transcript)
+        );
+        assert_eq!(general, expected);
+    }
+
+    #[test]
+    fn each_template_paragraph_lands_before_the_length_rule() {
+        let transcript = "[12:00] Ja: Cao";
+        let general = build_user_message_for("T", transcript, &[], day(), &[], &[], Template::General);
+        let rule = summary_length_rule(transcript);
+        for (template, paragraph) in [
+            (Template::Interview, INTERVIEW_PARAGRAPH),
+            (Template::OneOnOne, ONE_ON_ONE_PARAGRAPH),
+            (Template::Sales, SALES_PARAGRAPH),
+        ] {
+            let msg = build_user_message_for("T", transcript, &[], day(), &[], &[], template);
+            let before_rule = general.strip_suffix(&rule).unwrap();
+            assert_eq!(msg, format!("{before_rule}\n\n{paragraph}{rule}"), "{template:?}");
+            assert!(msg.find(paragraph).unwrap() < msg.find("Sastanak je trajao oko").unwrap());
+        }
+        // With notepad lines the paragraph still goes last before the rule, after the notepad block.
+        let pad = vec![ParsedNoteLine {
+            ts_s: 5,
+            kind: crate::notepad::LineKind::Text,
+            tag: None,
+            text: "Pitati za budžet".to_owned(),
+        }];
+        let msg = build_user_message_for("T", transcript, &[], day(), &pad, &[], Template::Sales);
+        assert!(msg.ends_with(&format!("{SALES_PARAGRAPH}{rule}")));
+        assert!(msg.find("L1: ").unwrap() < msg.find(SALES_PARAGRAPH).unwrap());
+        // The system prompt is not touched by templates.
+        assert!(!SYSTEM_PROMPT.contains("intervju") && !SYSTEM_PROMPT.contains("prodajni"));
+    }
+
+    fn rerun_message(dir: &Path, path: &Path, chosen: Option<Template>) -> String {
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        block_on(rerun_with(&url, &settings_in(dir), &key, path, None, chosen)).unwrap();
+        rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned()
+    }
+
+    fn rivian_message(template: Template) -> String {
+        build_user_message_for(
+            "Rivian prep",
+            "[00:00] Oni: Zdravo u petak\n[00:05] Ja: Cao",
+            &[],
+            NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
+            &[],
+            &[],
+            template,
+        )
+    }
+
+    #[test]
+    fn rerun_reads_the_notes_template_and_a_note_without_one_is_general() {
+        let dir = temp_dir("rerun-template");
+        let path = failed_note(&dir);
+        assert_eq!(rerun_message(&dir, &path, None), rivian_message(Template::General));
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replacen("url: null\n", "url: null\ntemplate: interview\n", 1)).unwrap();
+        let sent = rerun_message(&dir, &path, None);
+        assert_eq!(sent, rivian_message(Template::Interview));
+        assert!(sent.contains(INTERVIEW_PARAGRAPH));
+        // A rerun without a chosen template leaves the key as it was.
+        assert_eq!(notes::read_note(&path).unwrap().meta.template.as_deref(), Some("interview"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_chosen_template_is_used_and_written_to_the_note() {
+        let dir = temp_dir("rerun-chosen");
+        let path = failed_note(&dir);
+        assert_eq!(rerun_message(&dir, &path, Some(Template::Sales)), rivian_message(Template::Sales));
+        assert_eq!(notes::read_note(&path).unwrap().meta.template.as_deref(), Some("sales"));
+
+        // Choosing General removes the key, and the next plain rerun stays General.
+        assert_eq!(rerun_message(&dir, &path, Some(Template::General)), rivian_message(Template::General));
+        assert_eq!(notes::read_note(&path).unwrap().meta.template, None);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("template:"));
+        assert_eq!(rerun_message(&dir, &path, None), rivian_message(Template::General));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rerun_does_not_change_the_template() {
+        let dir = temp_dir("rerun-template-fail");
+        let path = failed_note(&dir);
+        let (url, _rx) = fake_server(500, r###"{"error":{"message":"boom"}}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        assert!(block_on(rerun_with(&url, &settings_in(&dir), &key, &path, None, Some(Template::Sales))).is_err());
+        assert_eq!(notes::read_note(&path).unwrap().meta.template, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -361,6 +361,7 @@ fn run_meeting(
         meta.people = people;
     }
     meta.invited.clone_from(&job.invited);
+    meta.template = huginn::pick_template(&job.title).frontmatter_value();
     notes::write_note_with_notes(&settings.notes_dir()?, job.started, &meta, &summary_md, &my_lines, &transcript)
 }
 
@@ -737,6 +738,8 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             date,
             my_notes,
             &job.invited,
+            // The same pick `run_meeting` writes to the note's frontmatter (M25).
+            huginn::pick_template(title),
         ))?;
         *raw_summary.borrow_mut() = Some(summary.markdown.clone());
         Ok(summary)
@@ -1111,6 +1114,26 @@ mod tests {
         assert_eq!(with.replacen(line, "", 1), plain);
         let back = notes::parse_note(&with).unwrap();
         assert_eq!(back.meta.invited, ["Nevena Petrović", "Marko \"M\""]);
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    /// M25: the template picked from the title is written as the last frontmatter line; a title that
+    /// picks nothing leaves the note as it was.
+    #[test]
+    fn the_title_picks_a_template_that_is_written_to_the_frontmatter() {
+        let (a, b) = (temp_dir("template-a"), temp_dir("template-b"));
+        let plain = std::fs::read_to_string(
+            run_job(&job(&a, true), &settings(&a), &mut fake, &|_, _, _| Ok(ok_summary()), &mut |_| {}).unwrap(),
+        )
+        .unwrap();
+        assert!(!plain.contains("template:"), "{plain}");
+
+        let sales_job = Job { title: "Demo za Rivian".to_owned(), ..job(&b, true) };
+        let path = run_job(&sales_job, &settings(&b), &mut fake, &|_, _, _| Ok(ok_summary()), &mut |_| {}).unwrap();
+        let with = std::fs::read_to_string(path).unwrap();
+        assert!(with.contains("url: null\ntemplate: sales\n---\n"), "{with}");
+        assert_eq!(notes::parse_note(&with).unwrap().meta.template.as_deref(), Some("sales"));
         std::fs::remove_dir_all(&a).unwrap();
         std::fs::remove_dir_all(&b).unwrap();
     }

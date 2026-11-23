@@ -272,19 +272,21 @@ pub async fn clear_claude_key() -> Result<(), AppError> {
 }
 
 /// Summarizes the transcript stored in the note again and replaces the note's summary. On
-/// failure the note is untouched and the error is returned.
+/// failure the note is untouched and the error is returned. `template` (M25) is the one the user
+/// picked in the note view; without it the note's own template is used.
 #[tauri::command]
 #[specta::specta]
 pub async fn rerun_summary(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     note_path: String,
+    template: Option<huginn::Template>,
 ) -> Result<RerunResult, AppError> {
     let settings = state.settings_snapshot();
     let huginn_dir = huginn::sidecar_dir(&app)?;
     // The key is read only when the engine is Claude. That read may block this worker thread
     // on a Keychain prompt; the other runtime threads keep running.
-    huginn::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path), &huginn_dir).await
+    huginn::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path), &huginn_dir, template).await
 }
 
 /// Huginn's suggestions for the empty sections of a note. Read-only: the note is not touched.

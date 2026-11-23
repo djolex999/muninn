@@ -53,6 +53,9 @@ pub struct NoteMeta {
     pub url: Option<String>,
     /// Names from the calendar invite (M24), for Huginn. Optional key: absent when empty.
     pub invited: Vec<String>,
+    /// Meeting template (M25): `interview`, `one_on_one` or `sales`. Optional key after `invited`:
+    /// absent means the general template.
+    pub template: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +318,7 @@ impl NoteMeta {
             audio_deleted,
             url: None,
             invited: Vec::new(),
+            template: None,
         }
     }
 }
@@ -349,6 +353,7 @@ impl NoteMeta {
             audio_deleted: false,
             url: None,
             invited: Vec::new(),
+            template: None,
         }
     }
 
@@ -457,6 +462,11 @@ fn render_note_with_section(
     } else {
         let list = meta.invited.iter().map(|p| yaml_str(p)).collect::<Vec<_>>().join(", ");
         format!("invited: [{list}]\n")
+    };
+    // Same for the template (M25), after `invited`: absent for the general template.
+    let invited = match meta.template.as_deref() {
+        Some(t) => format!("{invited}template: {t}\n"),
+        None => invited,
     };
     format!(
         "---\n\
@@ -730,6 +740,7 @@ fn meta_from(map: &HashMap<String, Value>, loose: bool) -> Result<NoteMeta, AppE
             Some(Value::List(l)) => l.clone(),
             _ => Vec::new(),
         },
+        template: opt("template"),
     })
 }
 
@@ -1153,6 +1164,39 @@ pub fn replace_summary(
     let updated = replace_summary_text(&text, new_summary_md, engine, sidecar.as_deref())?;
     let backup = backup_path(path)?;
     write_atomic(&backup, &text)?;
+    write_atomic(path, &updated)
+}
+
+/// `text` with the `template` frontmatter line set to `template` (the last key, as `render` writes
+/// it) or removed when `None`. Every other byte stays as it was.
+pub fn set_template_text(text: &str, template: Option<&str>) -> Result<String, AppError> {
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| note_err("note has no closed frontmatter"))?;
+    // End of the frontmatter's last line, newline included.
+    let front_end = 4 + close + 1;
+    let mut front: String = text[..front_end]
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("template:"))
+        .collect();
+    if let Some(t) = template {
+        front.push_str(&format!("template: {t}\n"));
+    }
+    Ok(format!("{front}{}", &text[front_end..]))
+}
+
+/// Sets or removes the `template` key of the note at `path` (see `set_template_text`). Atomic and
+/// under the note-write lock. No backup: it runs right after `replace_summary`, whose backup of the
+/// note as the user left it must stay, and it changes one frontmatter line only.
+pub fn set_template(path: &Path, template: Option<&str>) -> Result<(), AppError> {
+    let _guard = lock_note_writes();
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let updated = set_template_text(&text, template)?;
+    if updated == text {
+        return Ok(());
+    }
     write_atomic(path, &updated)
 }
 
@@ -2138,6 +2182,75 @@ Tekst.\n\
         assert!(parse_note(&without).unwrap().meta.invited.is_empty());
         let renamed = rename_speaker_text(&with, "Ja", "Djole").unwrap();
         assert_eq!(parse_note(&renamed).unwrap().meta.invited, meta.invited);
+    }
+
+    #[test]
+    fn template_is_an_optional_key_after_invited_that_round_trips() {
+        let plain = NoteMeta::meeting("Kafa", started(), 12, "sr", Some("claude"), false);
+        let without = render_note(&plain, "## Sažetak\n\nX", "[00:00] Ja: a");
+        assert!(!without.contains("template"), "a general note has no key");
+        assert_eq!(front_keys(&without), CONTRACT_KEYS);
+
+        let meta = NoteMeta {
+            invited: vec!["Nevena".to_owned()],
+            template: Some("one_on_one".to_owned()),
+            ..plain
+        };
+        let with = render_note(&meta, "## Sažetak\n\nX", "[00:00] Ja: a");
+        let keys = front_keys(&with);
+        assert_eq!(keys[16], "invited");
+        assert_eq!(keys[17], "template");
+        assert!(with.contains("invited: [\"Nevena\"]\ntemplate: one_on_one\n---\n"));
+        assert_eq!(parse_note(&with).unwrap().meta, meta);
+        assert_eq!(parse_note(&without).unwrap().meta.template, None);
+        // Another editor of the note keeps the line.
+        let renamed = rename_speaker_text(&with, "Ja", "Djole").unwrap();
+        assert_eq!(parse_note(&renamed).unwrap().meta.template.as_deref(), Some("one_on_one"));
+    }
+
+    #[test]
+    fn set_template_text_sets_replaces_and_removes_only_that_line() {
+        let plain = NoteMeta::meeting("Kafa", started(), 12, "sr", Some("claude"), false);
+        let without = render_note(&plain, "## Sažetak\n\nX", "[00:00] Ja: a");
+
+        let sales = set_template_text(&without, Some("sales")).unwrap();
+        assert_eq!(sales, without.replacen("url: null\n", "url: null\ntemplate: sales\n", 1));
+        assert_eq!(parse_note(&sales).unwrap().meta.template.as_deref(), Some("sales"));
+
+        // Replacing leaves one line, after `invited`; removing gives back the original bytes.
+        let with_invited = render_note(
+            &NoteMeta { invited: vec!["Nevena".to_owned()], ..plain.clone() },
+            "## Sažetak\n\nX",
+            "[00:00] Ja: a",
+        );
+        let interview = set_template_text(&set_template_text(&with_invited, Some("sales")).unwrap(), Some("interview")).unwrap();
+        assert_eq!(interview.matches("template:").count(), 1);
+        assert_eq!(front_keys(&interview)[17], "template");
+        assert_eq!(set_template_text(&interview, None).unwrap(), with_invited);
+        assert_eq!(set_template_text(&without, None).unwrap(), without);
+
+        assert!(set_template_text("# no frontmatter\n", Some("sales")).is_err());
+    }
+
+    #[test]
+    fn set_template_on_disk_is_atomic_and_keeps_the_backup_of_the_summary_rewrite() {
+        let dir = temp_dir("set-template");
+        let meta = NoteMeta::meeting("Kafa", started(), 12, "sr", Some("claude"), false);
+        let path = write_note(&dir, started(), &meta, "## Sažetak\n\nStaro", "[00:00] Ja: a").unwrap();
+        // The rerun order: summary first (writes the backup), then the template.
+        replace_summary(&path, NEW_SUMMARY, "claude", None).unwrap();
+        let backup = backup_path(&path).unwrap();
+        let backup_text = std::fs::read_to_string(&backup).unwrap();
+        set_template(&path, Some("interview")).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), backup_text);
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.meta.template.as_deref(), Some("interview"));
+        assert!(note.summary_md.contains("Novo."), "{}", note.summary_md);
+        set_template(&path, None).unwrap();
+        assert_eq!(read_note(&path).unwrap().meta.template, None);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(names.iter().all(|n| !n.to_string_lossy().contains(".tmp")), "{names:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

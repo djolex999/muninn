@@ -186,7 +186,7 @@ export function NoteDoc({ path }: { path: string }) {
   const [confirming, setConfirming] = useState(false);
 
   const rerun = useMutation({
-    mutationFn: () => commands.rerunSummary(path),
+    mutationFn: () => commands.rerunSummary(path, null),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });

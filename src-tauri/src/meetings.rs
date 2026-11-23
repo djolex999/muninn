@@ -70,6 +70,8 @@ pub struct NoteView {
     pub mode: Option<String>,
     /// The `people` frontmatter entries (the speaker labels of the transcript).
     pub people: Vec<String>,
+    /// The `template` frontmatter value (M25), `None` for the general template.
+    pub template: Option<String>,
     pub summary_md: String,
     /// The lines from `## Moje beleške` (empty for notes without the section).
     pub my_notes: Vec<ParsedNoteLine>,
@@ -240,6 +242,7 @@ pub fn get_note_in(dir: &Path, path: &Path) -> Result<NoteView, AppError> {
         summary_engine: note.meta.summary_engine,
         mode: note.meta.mode,
         people: note.meta.people,
+        template: note.meta.template,
         summary_md: note.summary_md,
         my_notes: note.my_notes,
         transcript: parse_transcript(&note.transcript),

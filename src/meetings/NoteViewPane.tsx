@@ -9,6 +9,7 @@ import {
   type Stage,
   type SuggestSection,
   type Suggestions_Serialize,
+  type Template,
 } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
@@ -17,6 +18,18 @@ import { NOTES_KEY } from "../shared/useNotes";
 import { isFollowUp, splitSections } from "./sections";
 
 const NOTE_KEY = "note";
+
+const TEMPLATES: { value: Template; label: string }[] = [
+  { value: "general", label: "General" },
+  { value: "interview", label: "Interview" },
+  { value: "one_on_one", label: "1:1" },
+  { value: "sales", label: "Sales" },
+];
+
+/** The note's template; a note without the key is General. */
+function templateOf(note: NoteView_Serialize): Template {
+  return TEMPLATES.find((t) => t.value === note.template)?.value ?? "general";
+}
 
 /** Huginn's suggestions for one note. Not part of the note until the user clicks Add. */
 interface SuggestState {
@@ -483,22 +496,28 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
     },
   });
   const draft = useMutation({ mutationFn: () => commands.draftSummaryMail(note.raw_path) });
+  // `null` reruns with the note's own template; a value is the one picked in the select, which Rust
+  // writes to the note together with the new summary.
   const rerun = useMutation({
-    mutationFn: () => commands.rerunSummary(note.raw_path),
+    mutationFn: (template: Template | null) => commands.rerunSummary(note.raw_path, template),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] });
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });
     },
   });
-  const [confirming, setConfirming] = useState(false);
-  const onRerun = () => {
-    if (hasTickedAction(note.summary_md)) setConfirming(true);
-    else rerun.mutate();
+  const [confirming, setConfirming] = useState<{ template: Template | null } | null>(null);
+  const startRerun = (template: Template | null) => {
+    if (hasTickedAction(note.summary_md)) setConfirming({ template });
+    else rerun.mutate(template);
   };
+  const onRerun = () => startRerun(null);
   const confirmRerun = () => {
-    setConfirming(false);
-    rerun.mutate();
+    const pending = confirming;
+    setConfirming(null);
+    if (pending !== null) rerun.mutate(pending.template);
   };
+  // While the rerun runs (or waits for its confirm) the select shows the template being applied.
+  const shownTemplate = confirming?.template ?? (rerun.isPending ? rerun.variables : null) ?? templateOf(note);
   const [confirmingTrash, setConfirmingTrash] = useState(false);
   const trash = useMutation({
     mutationFn: () => commands.trashNote(note.raw_path),
@@ -542,7 +561,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
         </div>
       </div>
       <div className="mt-note__actions">
-        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming}>
+        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming !== null}>
           {rerun.isPending ? (
             <>
               <span className="mt-spinner" aria-hidden="true" />
@@ -552,6 +571,24 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
             "Rerun summary"
           )}
         </button>
+        {note.mode !== "in_person" && (
+          <label className="mt-hint">
+            Template:{" "}
+            <select
+              className="mt-btn"
+              value={shownTemplate}
+              disabled={rerun.isPending || confirming !== null}
+              onChange={(e) => startRerun(e.target.value as Template)}
+              title="Tells Huginn what to look for in this kind of meeting, then reruns the summary."
+            >
+              {TEMPLATES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <button
           className="mt-btn"
           onClick={() => setConfirmingReprocess(true)}
@@ -662,7 +699,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           <button className="mt-btn mt-btn--primary" onClick={confirmRerun}>
             Rerun anyway
           </button>{" "}
-          <button className="mt-btn" onClick={() => setConfirming(false)}>
+          <button className="mt-btn" onClick={() => setConfirming(null)}>
             Cancel
           </button>
         </div>
