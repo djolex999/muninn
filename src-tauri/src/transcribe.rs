@@ -27,6 +27,13 @@ const SILENCE_PEAK: f32 = 0.003;
 const REPEAT_WINDOW: usize = 3;
 /// Shorter texts ("Da.", "Ok.") may honestly repeat, so they are never dropped as a loop.
 const REPEAT_MIN_CHARS: usize = 12;
+/// The same sentence this many times in a row inside one segment is a Whisper loop, however
+/// short it is ("Taka igrađa." x374 on a muted mic, 2026-11-23); the whole run is dropped.
+const LOOP_RUN: usize = 4;
+/// Letters Serbian Latin and English never use: Whisper drifting into Romanian ("Să vă mulțumesc
+/// pentru vizionare") on noise. A sentence with any of them is dropped (sentence level only, so
+/// the rest of the segment stays).
+const FOREIGN_LETTERS: &[char] = &['ă', 'â', 'î', 'ș', 'ş', 'ț', 'ţ'];
 /// How often the calling thread forwards progress and checks the cancel flag.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -315,7 +322,7 @@ fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
             }
             let kept: Vec<&str> = sentences(&seg.text)
                 .into_iter()
-                .filter(|s| !is_hallucination(s))
+                .filter(|s| !is_hallucination(s) && !s.to_lowercase().contains(FOREIGN_LETTERS))
                 .collect();
             let text = kept.join(" ").trim().to_owned();
             if text.is_empty() {
@@ -369,14 +376,23 @@ fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
     let mut recent: Vec<String> = Vec::new();
     for mut seg in segments {
         let mut text_parts: Vec<&str> = Vec::new();
-        let mut last_norm = String::new();
-        for sentence in sentences(&seg.text) {
-            let norm = normalize(sentence);
-            if norm.chars().count() >= REPEAT_MIN_CHARS && norm == last_norm {
-                continue;
+        let all = sentences(&seg.text);
+        let mut i = 0;
+        while i < all.len() {
+            let norm = normalize(all[i]);
+            let mut run = 1;
+            while i + run < all.len() && normalize(all[i + run]) == norm {
+                run += 1;
             }
-            last_norm = norm;
-            text_parts.push(sentence);
+            if norm.chars().count() >= REPEAT_MIN_CHARS {
+                // A long sentence repeated: the first may be real, the copies are the loop.
+                text_parts.push(all[i]);
+            } else if run >= LOOP_RUN {
+                // A short loop ("Taka igrađa." x20 in one 30 s window): none of it was said.
+            } else {
+                text_parts.extend(&all[i..i + run]);
+            }
+            i += run;
         }
         seg.text = text_parts.join(" ");
         let norm = normalize(&seg.text);
@@ -514,6 +530,29 @@ pub fn render_transcript(segments: &[Segment]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_sentence_looping_inside_one_segment_is_dropped() {
+        let loop_text = "Taka igrađa. ".repeat(20);
+        let out = drop_repeats(vec![
+            seg(0.0, 30.0, Speaker::Me, loop_text.trim()),
+            seg(30.0, 32.0, Speaker::Me, "Da. Da. Da."),
+            seg(32.0, 34.0, Speaker::Me, "Imamo dva dizajnera. Taka igrađa. Taka igrađa. Taka igrađa. Taka igrađa. I tri developera."),
+        ]);
+        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Da. Da. Da.", "Imamo dva dizajnera. I tri developera."]);
+    }
+
+    #[test]
+    fn romanian_drift_is_dropped_but_serbian_letters_stay() {
+        let out = drop_hallucinations(vec![
+            seg(0.0, 2.0, Speaker::Me, "Să vă mulțumesc pentru vizionare."),
+            seg(2.0, 4.0, Speaker::Me, "Tu je proceduralni svet. Da te dărbim, ti se creștiți. Čak sam ga implementirao."),
+            seg(4.0, 6.0, Speaker::Others, "Šta ćeš, đak je žurio."),
+        ]);
+        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Tu je proceduralni svet. Čak sam ga implementirao.", "Šta ćeš, đak je žurio."]);
+    }
 
     #[test]
     fn known_hallucinations_are_dropped_and_real_speech_stays() {
