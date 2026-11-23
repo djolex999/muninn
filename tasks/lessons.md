@@ -48,3 +48,7 @@ Applies when: changing icons, colours or the theme. Revisit if: the theme moves 
 ## L12: Whisper hallucinates on digital silence (2026-11-22)
 An all-zero track (Oni with nobody else on the call, or a 1 s auto-detect blip) gives "Thank you", "Sampai jumpa" and "Hvala što pratite kanal"; VAD alone did not stop it. Gate each track on its peak (< 0.003, about -50 dBFS → no segments) before Whisper, and drop repeated sentences afterwards.
 Applies when: transcribe.rs, whisper-rs with VAD. Revisit if: the Whisper model or VAD settings change.
+
+## L13: macOS sed has no \b; use perl for word-boundary renames (2026-11-23)
+`sed -i '' -E 's/\bsummarize::/huginn::/'` silently matched nothing on macOS (BSD sed has no `\b`), so a module rename half-applied and the build broke. Use `perl -pi -e 's/\bold::/new::/g' files`, then grep for leftovers before building.
+Applies when: scripted renames on this Mac. Revisit if: GNU sed is installed and used explicitly.

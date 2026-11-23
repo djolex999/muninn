@@ -1,16 +1,16 @@
-# Handoff (2026-11-22, evening)
+# Handoff (2026-11-23, 17:45, before two real calls)
 
 ## Where we left off
-Muninn M0-M12 are built on `build/m2-m7` (main is still the M1 baseline); nothing is pushed. The first hand test passed all 6 steps (solo; tasks/test-report-2026-11-22.md). After it: Move to Trash (b943618), an Obsidian vault check (ae12cf7; ~/Obsidian is now a registered vault), Whisper fixes (27066c6: skip silent tracks, drop repetition loops, ekavian prompt; 405 tests) and the logo switched to 02 Sound wave (edbd322). The signed release build with all of these is installed in /Applications/Muninn.app and running.
+Muninn M0-M12 are built on `build/m2-m7` (main is still the M1 baseline, nothing pushed) and passed the solo hand test on 2026-11-22. Today: a 1.5 s guard on Cmd+Shift+M (28fb9b0; the 1 s "Sastanak" note came from a shortcut double-fire, not detection), a Notes & Enhance button in the note view (b81ddd9), and the Huginn naming: `summarize.rs` is now `huginn.rs` (cfe685f, CLAUDE.md line 5f127c3). The signed release with all of that is installed in /Applications (pid 70419 at 17:40). 406 tests, check.sh OK.
 
 ## In flight
-- Nothing uncommitted.
+- M13 "Huginn suggests" is running as an API job (`tasks/jobs/m13.md`, tab "API: M13 Huginn suggests"); the chain commits it on green. Then rebuild + swap, only if nothing is recording.
+- Real calls at 18:00 and 20:00 on the current build: the first real test with another person.
 
 ## Blockers
-- A real Meet call with another person: needed to verify the Whisper fixes and the quiet "Ja" mic bug.
-- Decisions: M10 voice matching (optional), frontend test runner package (optional), Vir auto-enable.
+- The call results (quiet "Ja" mic bug, repetition, ijekavian forms).
 
 ## Next session: start here
-1. Do a real Meet call; check the note for repetition loops, ijekavian forms and silence hallucinations.
-2. Look at the 02 tray icon and dark mode by eye.
-3. Open work, including the 14:19 auto-detect 1 s recording (detect.rs): tasks/todo.md.
+1. Ask how the 18:00 and 20:00 notes look; check "Ja" level, repeats and language in the notes and WAVs.
+2. If M13 is committed and not installed yet: build signed release, swap (check no WAV changed in the last minute), try Huginn suggests on a note with empty sections.
+3. Open work: tasks/todo.md.

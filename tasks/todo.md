@@ -24,6 +24,12 @@
 - [ ] Check the 02 tray icon in the menu bar by eye (bars blur to grey at 22 pt)
 - [ ] Optional: vector redraw of the 02 Sound wave mark for crisper 16-32 px icons; the charcoal header tile blends into the dark popover a little
 
+## Huginn (thinking layer, renamed 2026-11-23)
+- [x] `summarize.rs` renamed to `huginn.rs` (cfe685f), CLAUDE.md naming line (5f127c3)
+- [x] Notes & Enhance button in the Meetings note view opens the notepad document (b81ddd9)
+- [ ] M13 "Huginn suggests" (spec tasks/jobs/m13.md): API job started 17:41 on 2026-11-23; when committed, rebuild + swap only if nothing is recording, then try it on a note with empty sections
+- [ ] Repetition: notes still say "Transkript je delimično ponovljen" after the 27066c6 fix; check the 18:00 and 20:00 call notes, then fix
+
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
 - [ ] Frontend test runner (needs a package approval)
