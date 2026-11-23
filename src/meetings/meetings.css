@@ -601,6 +601,21 @@
     color: #000;
   }
 
+  /* The PDF is a summary: no decisions or actions, the Sažetak first and larger. */
+  .mt-print-hide {
+    display: none !important;
+  }
+
+  .mt-sec--summary {
+    font-size: 15.5px;
+    line-height: 1.6;
+    margin-bottom: 18px;
+  }
+
+  .mt-sec--summary .mt-sec__title {
+    font-size: 13px;
+  }
+
   /* Not part of the note. */
   .mt-nav,
   .mt-side,

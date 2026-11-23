@@ -24,6 +24,18 @@ interface SuggestState {
   data: Suggestions_Serialize;
 }
 
+/** The PDF leads with the summary and leaves out decisions and actions (user's call, 2026-11-23). */
+const PRINT_HIDDEN = new Set(["Odluke", "Akcije", "Decisions", "Actions"]);
+const PRINT_SUMMARY = new Set(["Sažetak", "Summary"]);
+
+function sectionClass(heading: string | null, follow: boolean): string {
+  const classes = ["mt-sec"];
+  if (follow) classes.push("mt-sec--card");
+  if (heading !== null && PRINT_HIDDEN.has(heading)) classes.push("mt-print-hide");
+  if (heading !== null && PRINT_SUMMARY.has(heading)) classes.push("mt-sec--summary");
+  return classes.join(" ");
+}
+
 /** The suggestion section a summary heading belongs to, if any. */
 function sectionOf(heading: string | null): SuggestSection | null {
   if (heading === "Akcije") return "Akcije";
@@ -202,7 +214,7 @@ function Summary({
         const section = sectionOf(s.heading);
         const texts = suggest !== null && section !== null ? suggestionTexts(suggest.data, section) : [];
         return (
-          <section key={`${i}-${s.heading ?? ""}`} className={follow ? "mt-sec mt-sec--card" : "mt-sec"}>
+          <section key={`${i}-${s.heading ?? ""}`} className={sectionClass(s.heading, follow)}>
             {s.heading !== null && (
               <div className="mt-sec__head">
                 <h2 className="mt-sec__title">{s.heading}</h2>
