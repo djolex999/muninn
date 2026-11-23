@@ -17,8 +17,11 @@ use crate::error::AppError;
 use crate::notes::{self, ParsedNoteLine};
 use crate::settings::{Settings, Summarizer};
 
-/// Copied VERBATIM from meet.py. Do not reword: new instructions (vocabulary, notepad outline,
-/// the `(rok: YYYY-MM-DD)` hint) go in the user message, not here.
+/// Copied from meet.py. Do not reword: new instructions (vocabulary, notepad outline, the
+/// `(rok: YYYY-MM-DD)` hint) go in the user message, not here. One approved change (2026-11-23):
+/// the Sažetak line allows a topic list "if the message asks", so the user message's length rule
+/// (`summary_length_rule`) does not contradict it; research in reports/ showed a user-message
+/// override of a system-prompt length is unreliable.
 pub const SYSTEM_PROMPT: &str = r#"Ti praviš beleške sa sastanka za Djoleta.
 Transkript je automatski i ima greške. Ispravi očigledne greške u imenima i terminima samo kad si siguran.
 "Ja" je Djole. "Oni" su ostali učesnici (može biti više osoba na tom kanalu).
@@ -28,7 +31,7 @@ Ne izmišljaj ništa što nije rečeno. Ako sekcija nema sadržaj, napiši "Nema
 Vrati samo Markdown sa tačno ovim sekcijama:
 
 ## Sažetak
-(3 do 5 rečenica)
+(3 do 5 rečenica, pa teme kao lista ako poruka to traži)
 
 ## Odluke
 
@@ -94,7 +97,48 @@ pub fn build_user_message(
         msg.push_str("\n\n");
         msg.push_str(NOTEPAD_RULES);
     }
+    msg.push_str(&summary_length_rule(transcript));
     msg
+}
+
+/// Minutes of the meeting, from the last `[mm:ss]` or `[h:mm:ss]` stamp of the transcript.
+fn transcript_minutes(transcript: &str) -> u32 {
+    transcript
+        .lines()
+        .filter_map(|line| {
+            let stamp = line.strip_prefix('[')?.split_once(']')?.0;
+            let parts: Vec<u32> = stamp.split(':').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+            match parts.as_slice() {
+                [m, s] => Some(m * 60 + s),
+                [h, m, s] => Some(h * 3600 + m * 60 + s),
+                _ => None,
+            }
+        })
+        .max()
+        .map_or(0, |secs| secs / 60)
+}
+
+/// How big the Sažetak is, by meeting length (2026-11-23, see reports/Meeting summary length and
+/// structure.md): a short lead always, and for longer calls a topic list inside the Sažetak whose
+/// length follows the topics. Sentence and bullet counts, not words: models follow them far better.
+/// Placed last in the message, after the transcript.
+fn summary_length_rule(transcript: &str) -> String {
+    let minutes = transcript_minutes(transcript);
+    let size = if minutes < 10 {
+        "Sažetak: 2 do 4 rečenice, bez liste tema.".to_owned()
+    } else {
+        let (topics, each) = if minutes < 30 {
+            ("2 do 4 teme, samo ako je bilo više od jedne teme", "jedna rečenica")
+        } else {
+            ("3 do 7 tema", "jedna do dve rečenice: šta je rečeno ili odlučeno i zašto")
+        };
+        format!(
+            "Sažetak: 3 do 5 rečenica o čemu je bio sastanak i šta je ishod, pa lista tema ({topics}), svaka kao \"- **Tema:** {each}\". Lista tema ostaje u sekciji Sažetak."
+        )
+    };
+    format!(
+        "\n\nSastanak je trajao oko {minutes} min. {size} Svaka rečenica u sažetku nosi konkretnu činjenicu iz transkripta: ime, broj, datum, iznos, format, odluku ili razlog. Primer: umesto \"Razgovarali su o ocenjivanju.\" napiši \"Ocenjivanje je oko 80% ideja i pitch, a 15 do 20% kod.\""
+    )
 }
 
 /// Title, transcript, vocabulary and the date/deadline sentence: what every meeting-shaped
@@ -455,6 +499,7 @@ pub fn build_in_person_message(
     let mut msg = base_message(title, transcript, vocabulary, today);
     msg.push_str("\n\n");
     msg.push_str(IN_PERSON_PARAGRAPH);
+    msg.push_str(&summary_length_rule(transcript));
     msg
 }
 
@@ -1111,11 +1156,26 @@ mod tests {
     }
 
     #[test]
+    fn the_summary_length_follows_the_meeting_length() {
+        assert_eq!(transcript_minutes("[00:00] Ja: a\n[41:05] Oni: b"), 41);
+        assert_eq!(transcript_minutes("[1:02:05] Ja: a"), 62);
+        assert_eq!(transcript_minutes("bez vremena"), 0);
+        let short = summary_length_rule("[04:00] Ja: a");
+        assert!(short.contains("2 do 4 rečenice, bez liste tema"));
+        let mid = summary_length_rule("[18:00] Ja: a");
+        assert!(mid.contains("2 do 4 teme, samo ako je bilo više od jedne teme"));
+        let long = summary_length_rule("[41:00] Ja: a");
+        assert!(long.contains("3 do 7 tema") && long.contains("Sastanak je trajao oko 41 min."));
+        assert!(long.contains("Lista tema ostaje u sekciji Sažetak."), "no new ## section");
+        assert!(SYSTEM_PROMPT.contains("(3 do 5 rečenica, pa teme kao lista ako poruka to traži)"));
+    }
+
+    #[test]
     fn user_message_is_exact() {
         let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
         assert_eq!(
             msg,
-            "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga. Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."
+            "Naslov: Rivian\n\nTranskript:\n[00:00] Ja: Cao\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga. Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe.\n\nSastanak je trajao oko 0 min. Sažetak: 2 do 4 rečenice, bez liste tema. Svaka rečenica u sažetku nosi konkretnu činjenicu iz transkripta: ime, broj, datum, iznos, format, odluku ili razlog. Primer: umesto \"Razgovarali su o ocenjivanju.\" napiši \"Ocenjivanje je oko 80% ideja i pitch, a 15 do 20% kod.\""
         );
         assert!(msg.starts_with("Naslov: Rivian\n\nTranskript:\n"));
         assert!(!msg.contains("Ispravni nazivi"));
@@ -1126,10 +1186,11 @@ mod tests {
     fn ja_oni_transcripts_keep_todays_message_byte_for_byte() {
         let transcript = "[00:00] Ja: Cao\n[00:02] Oni: Zdravo, kako si? Osoba 2 nije tu.";
         let expected = format!(
-            "Naslov: T\n\nTranskript:\n{transcript}\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.{OWNER_HINT}"
+            "Naslov: T\n\nTranskript:\n{transcript}\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.{OWNER_HINT}{}",
+            summary_length_rule(transcript)
         );
         assert_eq!(build_user_message("T", transcript, &[], day(), &[]), expected);
-        assert!(expected.ends_with("Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."));
+        assert!(expected.contains("Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."));
         let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
         assert!(suggest.contains(OWNER_HINT), "suggest keeps the old hint too");
         assert!(!suggest.contains("Osoba N"));
@@ -1145,7 +1206,7 @@ mod tests {
         assert!(hint.contains("Nikad ne pogađaj ime"));
         assert!(!hint.contains("\"Oni:\""), "it replaces the Ja/Oni hint instead of contradicting it");
         let summary = build_user_message("T", transcript, &[], day(), &[]);
-        assert!(summary.ends_with(&hint));
+        assert!(summary.ends_with(&format!("{hint}{}", summary_length_rule(transcript))));
         let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
         assert!(suggest.contains(&hint) && !suggest.contains(OWNER_HINT));
     }
@@ -1177,10 +1238,13 @@ mod tests {
 
     #[test]
     fn user_message_with_notepad_lines_appends_the_outline_block_and_nothing_else_changes() {
-        let plain = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
-        let msg = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &pad());
+        let rule = summary_length_rule("[00:00] Ja: Cao");
+        let plain_full = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &[]);
+        let plain = plain_full.strip_suffix(&rule).unwrap();
+        let msg_full = build_user_message("Rivian", "[00:00] Ja: Cao", &[], day(), &pad());
+        let msg = msg_full.strip_suffix(&rule).expect("the length rule comes last");
         // The part before the block is the old message, byte for byte.
-        assert!(msg.starts_with(&plain));
+        assert!(msg.starts_with(plain));
         let block = &msg[plain.len()..];
         assert_eq!(
             block,
@@ -1224,13 +1288,13 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     /// not read (meet.py is reference-only and may go). A reworded prompt fails this test:
     /// decision 2 of `_rules.md` says it stays verbatim. If the change is on purpose, the user
     /// approves it and this value is updated in the same commit.
-    const SYSTEM_PROMPT_SHA256: &str = "d7bf167098b5e035f57e57bd8e9f6fa157a07fc824af5d21288101fdc69da09f";
+    const SYSTEM_PROMPT_SHA256: &str = "7526ccf7e4b0e0e9b8a4fadb91f5851c0323a1bf0061b6a9a028973ca7e229de";
 
     #[test]
     fn the_system_prompt_is_hash_pinned() {
         use sha2::{Digest, Sha256};
         let actual: String = Sha256::digest(SYSTEM_PROMPT.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(actual, SYSTEM_PROMPT_SHA256, "SYSTEM_PROMPT changed: it must stay verbatim from meet.py");
+        assert_eq!(actual, SYSTEM_PROMPT_SHA256, "SYSTEM_PROMPT changed: it stays as approved (meet.py + the 2026-11-23 Sažetak line)");
     }
 
     #[test]
@@ -1459,14 +1523,13 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let vocab = vec!["Muninn".to_owned()];
         let base = base_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
         assert_eq!(
-            format!("{base}{OWNER_HINT}"),
+            format!("{base}{OWNER_HINT}{}", summary_length_rule("[00:00] Govornik: Cao")),
             build_user_message("Kafa", "[00:00] Govornik: Cao", &vocab, day(), &[]),
             "the meeting message is the base plus the owner hint"
         );
         let msg = build_in_person_message("Kafa", "[00:00] Govornik: Cao", &vocab, day());
-        assert_eq!(msg, format!("{base}\n\n{IN_PERSON_PARAGRAPH}"));
+        assert_eq!(msg, format!("{base}\n\n{IN_PERSON_PARAGRAPH}{}", summary_length_rule("[00:00] Govornik: Cao")));
         assert!(msg.starts_with(&base));
-        assert!(msg.ends_with("ime osobe ako je izgovoreno."));
         assert!(msg.contains("oznaka Govornik znači bilo koga u prostoriji"));
         // The system prompt is not touched by this.
         assert!(!SYSTEM_PROMPT.contains("Govornik"));
