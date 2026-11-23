@@ -21,7 +21,10 @@ pub fn notice_to_copy(settings: &Settings, kind: SessionKind) -> Option<String> 
 }
 
 fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
-    let mut child = Command::new("/usr/bin/pbcopy").stdin(Stdio::piped()).spawn()?;
+    let mut child = Command::new("/usr/bin/pbcopy")
+        // A Finder-launched app has no LANG; without it pbcopy reads the bytes as MacRoman (🔴 garbles).
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::piped()).spawn()?;
     // Dropping the handle closes stdin, which is what lets pbcopy finish.
     child
         .stdin
