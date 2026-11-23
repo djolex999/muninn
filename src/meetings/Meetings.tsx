@@ -10,17 +10,19 @@ import {
 import { Commitments } from "../commitments/Commitments";
 import { Digest } from "../digest/Digest";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
+import { AskPane } from "./AskPane";
 import { NoteViewPane } from "./NoteViewPane";
 import "./meetings.css";
 
 const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
 
-type Section = "meetings" | "commitments" | "digest";
+type Section = "meetings" | "commitments" | "digest" | "ask";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "meetings", label: "Meetings" },
   { id: "commitments", label: "Commitments" },
   { id: "digest", label: "Digest" },
+  { id: "ask", label: "Ask" },
 ];
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -127,6 +129,7 @@ export function Meetings() {
       {section === "digest" && (
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
       )}
+      {section === "ask" && <AskPane onOpenNote={openNote} />}
       {section === "meetings" && (
       <>
       <aside className="mt-side">

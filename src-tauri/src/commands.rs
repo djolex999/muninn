@@ -298,6 +298,31 @@ pub async fn suggest_for_note(
     huginn::suggest_for_note(&settings, &keychain::get_key, &PathBuf::from(path)).await
 }
 
+/// "Ask Muninn": one question over all notes. The notes are found in the index (no model), then
+/// the engine in settings answers from them and cites the numbered notes. Nothing is written.
+#[tauri::command]
+#[specta::specta]
+pub async fn ask_muninn(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    question: String,
+) -> Result<huginn::Answer, AppError> {
+    let question = question.trim().to_owned();
+    if question.is_empty() {
+        return Err(AppError::Note {
+            message: "type a question first".to_owned(),
+        });
+    }
+    let settings = state.settings_snapshot();
+    let today = crate::queries::belgrade_today();
+    let q = question.clone();
+    let context = blocking(move || {
+        crate::queries::ask_context_in(&crate::queries::open_index(&app)?, &q, today)
+    })
+    .await?;
+    huginn::ask(&settings, &keychain::get_key, &question, &context, today).await
+}
+
 /// Adds one accepted suggestion to its section of the note, marked `(predlog)`.
 #[tauri::command]
 #[specta::specta]

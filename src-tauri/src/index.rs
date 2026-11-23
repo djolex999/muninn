@@ -354,7 +354,10 @@ pub mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("muninn-idx-{tag}-{}-{nanos}", std::process::id()));
+        // The clock alone is not unique: two parallel tests with one tag got the same folder.
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("muninn-idx-{tag}-{}-{nanos}-{seq}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

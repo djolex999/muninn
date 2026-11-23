@@ -334,9 +334,272 @@ pub fn weekly_digest_in(
     })
 }
 
+// ---------- Ask Muninn: retrieval (M22) ----------
+
+/// Notes taken from the full-text search for one question.
+pub const ASK_MAX_NOTES: u32 = 8;
+/// The whole context sent to the model, in characters (about 10k tokens). Blocks that do not fit
+/// are cut or left out, never the question.
+pub const ASK_CONTEXT_MAX_CHARS: usize = 40_000;
+/// Transcript lines that contain a search term, per note, in characters.
+pub const ASK_TRANSCRIPT_MAX_CHARS: usize = 1_500;
+/// The summary of one note, in characters; a longer one is cut.
+const ASK_SUMMARY_MAX_CHARS: usize = 6_000;
+/// Open actions that match the question.
+const ASK_MAX_COMMITMENTS: usize = 20;
+/// Terms with at least this many characters are matched by their first characters only (Serbian
+/// endings: "Neveni" finds "Nevena").
+const ASK_STEM_FROM: usize = 5;
+const ASK_STEM_MIN: usize = 4;
+
+/// Words that carry no search value, Serbian and English, lowercase with diacritics removed
+/// (see `fold`). Words of 1 to 2 letters are dropped separately.
+const STOP_WORDS: &[&str] = &[
+    // Serbian
+    "sta", "ko", "sam", "si", "je", "smo", "ste", "su", "sve", "svi", "sa", "za", "na", "od", "do", "iz",
+    "po", "pri", "kod", "kroz", "ali", "ili", "pa", "te", "da", "li", "ne", "se", "mi", "ti", "vi", "oni",
+    "ona", "ono", "moj", "moja", "moje", "nas", "nasa", "nase", "kako", "kad", "kada", "gde", "zasto",
+    "koji", "koja", "koje", "koga", "kome", "cemu", "cime", "koliko", "ima", "bio", "bila", "bilo",
+    "bili", "bile", "biti", "bih", "imam", "imao", "imala", "rekao", "rekla", "pomenuli", "pomenuo",
+    "pomenula", "pominjali", "pominjao", "obecao", "obecala", "obecali", "mozes", "moze", "mozemo",
+    "treba", "sto", "jos", "samo", "vec", "tamo", "ovde", "ovo", "to", "taj", "ta", "nista", "nesto",
+    "svaki", "ovaj", "onaj", "razgovarali", "pricali", "meni", "tebi", "njemu", "njoj", "njima", "nam",
+    "vam", "mene", "tebe", "njega", "nju", "nje",
+    // English
+    "the", "and", "for", "with", "from", "about", "what", "which", "who", "whom", "when", "where", "why",
+    "how", "are", "was", "were", "been", "does", "did", "have", "has", "had", "our", "you", "your", "she",
+    "they", "them", "their", "that", "this", "these", "those", "any", "all", "can", "could", "should",
+    "would", "will", "not", "than", "then", "there", "here", "said", "say", "told", "tell", "mentioned",
+    "talked", "discussed", "promised", "much", "many",
+];
+
+/// Lowercase, with the Serbian diacritics removed (č, ć → c, š → s, ž → z, đ → d), so a question
+/// typed without them still matches.
+fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'č' | 'ć' => 'c',
+            'š' => 's',
+            'ž' => 'z',
+            'đ' => 'd',
+            other => other,
+        })
+        .collect()
+}
+
+/// The search terms of a question: words and numbers (everything else splits), lowercase, no
+/// stop words, no 1 to 2 letter words (numbers stay), no repeats. Long words are cut to a stem.
+/// The terms keep their diacritics: the index folds them itself.
+pub fn ask_terms(question: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in question.split(|c: char| !c.is_alphanumeric()) {
+        let word: String = word.chars().flat_map(char::to_lowercase).collect();
+        let len = word.chars().count();
+        let numeric = word.chars().all(|c| c.is_ascii_digit());
+        if len == 0 || (len <= 2 && !numeric) || STOP_WORDS.contains(&fold(&word).as_str()) {
+            continue;
+        }
+        let kept = if len >= ASK_STEM_FROM { ASK_STEM_MIN.max(len - 2) } else { len };
+        let stem: String = word.chars().take(kept).collect();
+        if !out.contains(&stem) {
+            out.push(stem);
+        }
+    }
+    out
+}
+
+/// The terms as one FTS5 query: every term a quoted phrase with a prefix `*`, joined by `OR`.
+/// Terms are letters and digits only, and quotes are doubled anyway, so no input is a syntax
+/// error. `None` when no term is left.
+pub fn ask_match_query(terms: &[String]) -> Option<String> {
+    if terms.is_empty() {
+        return None;
+    }
+    Some(
+        terms
+            .iter()
+            .map(|t| format!("\"{}\"*", t.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" OR "),
+    )
+}
+
+/// One note that went into the context. `AskContext::sources[n - 1]` is the note numbered `[n]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskSource {
+    pub path: String,
+    pub title: String,
+    pub date_iso: String,
+}
+
+/// What the model gets to read: numbered notes and open actions as text, and the numbered notes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AskContext {
+    pub text: String,
+    pub sources: Vec<AskSource>,
+}
+
+/// The first `max` characters of `s` (never cuts inside a character).
+fn take_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// Transcript lines that contain a term (folded comparison), in order, up to `max` characters in
+/// total. A line that does not fit whole is cut and ends the excerpt.
+fn matching_lines(transcript: &str, terms: &[String], max: usize) -> String {
+    let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
+    let mut out = String::new();
+    let mut used = 0usize;
+    for line in transcript.lines() {
+        let f = fold(line);
+        if !folded.iter().any(|t| f.contains(t.as_str())) {
+            continue;
+        }
+        let line = line.trim();
+        let len = line.chars().count() + 1;
+        if used + len > max {
+            let room = max.saturating_sub(used);
+            if room > 20 {
+                out.push_str(&take_chars(line, room - 1));
+                out.push('…');
+            }
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+        used += len;
+    }
+    out.trim_end().to_owned()
+}
+
+struct AskNote {
+    source: AskSource,
+    kind: String,
+    summary: String,
+    transcript: String,
+}
+
+fn ask_header(n: usize, s: &AskSource, kind: &str) -> String {
+    let date = s.date_iso.get(..10).unwrap_or(&s.date_iso);
+    format!("[{n}] {} | {date} | {kind}\n", s.title)
+}
+
+/// Appends `text` to the context and counts it.
+fn ask_push(ctx: &mut AskContext, used: &mut usize, text: &str) {
+    *used += text.chars().count();
+    ctx.text.push_str(text);
+}
+
+/// Retrieval for "Ask Muninn", no model involved: the top `ASK_MAX_NOTES` notes by FTS5 rank for
+/// the question's terms (each with its summary and the transcript lines that contain a term), then
+/// the open actions that match. Numbering follows the order of the notes; an action whose note is
+/// not among them adds that note as an extra entry that carries only its actions. The text never
+/// passes `ASK_CONTEXT_MAX_CHARS`. No sources when nothing matches.
+pub fn ask_context_in(conn: &Connection, question: &str, today: NaiveDate) -> Result<AskContext, AppError> {
+    let terms = ask_terms(question);
+    let Some(q) = ask_match_query(&terms) else {
+        return Ok(AskContext::default());
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.path, n.title, n.date_iso, n.kind, fts.summary, fts.transcript \
+             FROM fts JOIN notes n ON n.rowid = fts.rowid \
+             WHERE fts MATCH ?1 ORDER BY rank LIMIT ?2",
+        )
+        .map_err(db_err)?;
+    let found = stmt
+        .query_map(params![q, ASK_MAX_NOTES], |r| {
+            Ok(AskNote {
+                source: AskSource { path: r.get(0)?, title: r.get(1)?, date_iso: r.get(2)? },
+                kind: r.get(3)?,
+                summary: r.get(4)?,
+                transcript: r.get(5)?,
+            })
+        })
+        .map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+
+    // Open actions (mine and theirs) that contain a term, newest note first.
+    let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
+    let mut rows: Vec<Row> = load_rows(conn, today)?
+        .into_iter()
+        .filter(|r| in_tab(r, CommitmentTab::IOwe) || in_tab(r, CommitmentTab::TheyOwe))
+        .filter(|r| {
+            let f = fold(&r.c.text);
+            folded.iter().any(|t| f.contains(t.as_str()))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.date_ts.cmp(&a.date_ts).then_with(|| a.c.line_no.cmp(&b.c.line_no)));
+    rows.truncate(ASK_MAX_COMMITMENTS);
+
+    let mut ctx = AskContext::default();
+    let mut used = 0usize;
+    for note in &found {
+        let head = ask_header(ctx.sources.len() + 1, &note.source, &note.kind);
+        let summary = take_chars(note.summary.trim(), ASK_SUMMARY_MAX_CHARS);
+        let mut block = format!("{head}{summary}\n");
+        let lines = matching_lines(&note.transcript, &terms, ASK_TRANSCRIPT_MAX_CHARS);
+        if !lines.is_empty() {
+            block.push_str("Transkript (linije sa traženim rečima):\n");
+            block.push_str(&lines);
+            block.push('\n');
+        }
+        block.push('\n');
+        let room = ASK_CONTEXT_MAX_CHARS.saturating_sub(used);
+        if block.chars().count() > room {
+            // Cut this block; a stub too small for its header and some text is not worth a number.
+            if room < head.chars().count() + 40 {
+                break;
+            }
+            block = format!("{}\n\n", take_chars(block.trim_end(), room - 2));
+        }
+        ask_push(&mut ctx, &mut used, &block);
+        ctx.sources.push(note.source.clone());
+    }
+
+    let mut actions_block = String::from("Otvorene akcije koje se tiču pitanja:\n");
+    let header_len = actions_block.chars().count();
+    for r in &rows {
+        let n = match ctx.sources.iter().position(|s| s.path == r.c.note_path) {
+            Some(i) => i + 1,
+            None => {
+                let s = AskSource {
+                    path: r.c.note_path.clone(),
+                    title: r.c.note_title.clone(),
+                    date_iso: r.c.note_date_iso.clone(),
+                };
+                let extra = format!("{}(samo akcije)\n\n", ask_header(ctx.sources.len() + 1, &s, "meeting"));
+                if used + actions_block.chars().count() + extra.chars().count() > ASK_CONTEXT_MAX_CHARS {
+                    continue;
+                }
+                ask_push(&mut ctx, &mut used, &extra);
+                ctx.sources.push(s);
+                ctx.sources.len()
+            }
+        };
+        let who = match r.owner {
+            Owner::Me => "Ja",
+            Owner::Oni => "Oni",
+            Owner::Other => "Drugi",
+        };
+        let due = r.c.due_iso.as_deref().map(|d| format!(" (rok: {d})")).unwrap_or_default();
+        let line = format!("- {who}: {}{due} [{n}]\n", r.c.text);
+        if used + actions_block.chars().count() + line.chars().count() > ASK_CONTEXT_MAX_CHARS {
+            break;
+        }
+        actions_block.push_str(&line);
+    }
+    if actions_block.chars().count() > header_len {
+        ask_push(&mut ctx, &mut used, &actions_block);
+    }
+    Ok(ctx)
+}
+
 // ---------- commands ----------
 
-fn open_index(app: &AppHandle) -> Result<rusqlite::Connection, AppError> {
+pub(crate) fn open_index(app: &AppHandle) -> Result<rusqlite::Connection, AppError> {
     index::open(&index::db_path(app)?)
 }
 
@@ -705,5 +968,172 @@ mod tests {
         assert!(!texts(&after).contains(&"sooner"));
         let done = list_commitments_in(&conn, CommitmentTab::Done, d(2026, 11, 19)).unwrap();
         assert!(texts(&done).contains(&"sooner"));
+    }
+
+    // ---- Ask Muninn retrieval (M22) ----
+
+    fn terms(q: &str) -> Vec<String> {
+        ask_terms(q)
+    }
+
+    #[test]
+    fn terms_drop_stop_words_in_both_languages_and_short_words() {
+        assert_eq!(terms("Šta sam obećao Neveni?"), vec!["neve"]);
+        assert_eq!(terms("What did we say about the pricing?"), vec!["prici"]);
+        assert_eq!(terms("koje cene smo pominjali u oktobru"), vec!["cene", "oktob"]);
+        assert!(terms("a i u o").is_empty());
+    }
+
+    #[test]
+    fn terms_keep_serbian_letters_numbers_and_stem_long_words() {
+        assert_eq!(terms("šđčćž"), vec!["šđčć"]);
+        assert_eq!(terms("ugovor 2026"), vec!["ugov", "2026"]);
+        // Short words are kept whole, repeats once.
+        assert_eq!(terms("API api Api"), vec!["api"]);
+    }
+
+    #[test]
+    fn match_query_is_or_of_quoted_prefixes_and_never_a_syntax_error() {
+        assert_eq!(ask_match_query(&terms("Nevena cena")), Some("\"neve\"* OR \"cena\"*".to_owned()));
+        assert_eq!(ask_match_query(&[]), None);
+        let (conn, _dir) = fixture();
+        for nasty in [
+            "\"quoted\" AND OR NOT NEAR(", "col:umn*", "-- ; DROP TABLE notes", "'single' \"\"\" ()", "{} [] ^ ~ *",
+            "NEAR/3 a b",
+        ] {
+            let ctx = ask_context_in(&conn, nasty, d(2026, 11, 19));
+            assert!(ctx.is_ok(), "`{nasty}` must not be an error: {ctx:?}");
+        }
+    }
+
+    fn ask_fixture() -> Connection {
+        let dir = temp_dir("ask");
+        write(
+            &dir,
+            "a.md",
+            &note_text(
+                "2026-10-10T10:00:00+02:00",
+                "Cenovnik sa Nevenom",
+                "meeting",
+                "## Sažetak\nDogovorena cena paketa je 400 evra.\n## Akcije\n- [ ] Ja: poslati ponudu Neveni (rok: 2026-11-30)\n- [ ] Oni: potvrditi budžet\n",
+                "[00:01] Ja: Cao Nevena\n[00:30] Oni: Cena je 400 evra mesečno\n[01:10] Ja: Važi",
+            ),
+        );
+        write(
+            &dir,
+            "b.md",
+            &note_text(
+                "2026-11-18T09:00:00+01:00",
+                "Sastanak o dizajnu",
+                "meeting",
+                "## Sažetak\nBoje i logo.\n## Akcije\n- [ ] Ja: poslati ponudu dizajneru\n",
+                "[00:01] Oni: logo je plav",
+            ),
+        );
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        conn
+    }
+
+    #[test]
+    fn context_numbers_notes_by_rank_with_summary_and_matching_transcript_lines() {
+        let conn = ask_fixture();
+        let ctx = ask_context_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24)).unwrap();
+        assert_eq!(ctx.sources.len(), 1);
+        assert_eq!(ctx.sources[0].title, "Cenovnik sa Nevenom");
+        assert!(ctx.text.starts_with("[1] Cenovnik sa Nevenom | 2026-10-10 | meeting\n"), "{}", ctx.text);
+        assert!(ctx.text.contains("Dogovorena cena paketa je 400 evra."));
+        assert!(ctx.text.contains("[00:30] Oni: Cena je 400 evra mesečno"));
+        assert!(!ctx.text.contains("Cao Nevena"), "lines without a term are left out");
+    }
+
+    #[test]
+    fn serbian_endings_and_missing_diacritics_still_match() {
+        let conn = ask_fixture();
+        // "Neveni" (dative) finds Nevenom/Nevena; the open action is added with its note's number.
+        let ctx = ask_context_in(&conn, "Šta sam obećao Neveni?", d(2026, 11, 24)).unwrap();
+        assert_eq!(ctx.sources.len(), 1);
+        assert!(ctx.text.contains("Otvorene akcije koje se tiču pitanja:\n- Ja: poslati ponudu Neveni (rok: 2026-11-30) [1]\n"));
+        // Typed without diacritics, the transcript line with "mesečno" is found through "mesecno".
+        let ctx = ask_context_in(&conn, "cena mesecno", d(2026, 11, 24)).unwrap();
+        assert!(ctx.text.contains("mesečno"));
+    }
+
+    #[test]
+    fn an_action_from_a_note_that_did_not_match_adds_that_note_as_the_next_number() {
+        let conn = ask_fixture();
+        let ctx = ask_context_in(&conn, "ponudu", d(2026, 11, 24)).unwrap();
+        // Neither note's summary or transcript has "ponud*"... the summaries do (in Akcije).
+        assert!(ctx.sources.len() >= 2);
+        let n_design = ctx.sources.iter().position(|s| s.title == "Sastanak o dizajnu").unwrap() + 1;
+        assert!(ctx.text.contains(&format!("- Ja: poslati ponudu dizajneru [{n_design}]")));
+    }
+
+    #[test]
+    fn open_actions_only_and_done_ones_are_not_offered() {
+        let dir = temp_dir("ask-done");
+        write(
+            &dir,
+            "c.md",
+            &note_text(
+                "2026-11-01T10:00:00+01:00",
+                "Zavrseno",
+                "meeting",
+                "## Akcije\n- [x] Ja: poslati racun\n",
+                "[00:01] Ja: x",
+            ),
+        );
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        let ctx = ask_context_in(&conn, "racun", d(2026, 11, 24)).unwrap();
+        assert!(!ctx.text.contains("Otvorene akcije"), "{}", ctx.text);
+    }
+
+    #[test]
+    fn nothing_found_gives_no_sources() {
+        let conn = ask_fixture();
+        let ctx = ask_context_in(&conn, "kvantna fizika", d(2026, 11, 24)).unwrap();
+        assert!(ctx.sources.is_empty() && ctx.text.is_empty());
+        let ctx = ask_context_in(&conn, "šta je to?", d(2026, 11, 24)).unwrap();
+        assert!(ctx.sources.is_empty(), "only stop words: no search at all");
+    }
+
+    #[test]
+    fn at_most_eight_notes_and_the_cap_holds_with_the_best_ranked_first() {
+        let dir = temp_dir("ask-cap");
+        for i in 0..12 {
+            let filler = "reč ".repeat(2_500); // 10k characters of summary, cut to 6k each
+            write(
+                &dir,
+                &format!("n{i:02}.md"),
+                &note_text(
+                    &format!("2026-11-{:02}T10:00:00+01:00", i + 1),
+                    &format!("Projekat {i}"),
+                    "meeting",
+                    &format!("## Sažetak\nprojekat {filler}"),
+                    &format!("[00:01] Ja: projekat broj {i}\n{}", "[00:02] Oni: projekat dalje\n".repeat(200)),
+                ),
+            );
+        }
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        let ctx = ask_context_in(&conn, "projekat", d(2026, 11, 24)).unwrap();
+        assert!(ctx.sources.len() <= ASK_MAX_NOTES as usize);
+        assert!(ctx.text.chars().count() <= ASK_CONTEXT_MAX_CHARS, "{}", ctx.text.chars().count());
+        // 8 notes x (6k summary + 1.5k transcript) would be 60k: the cap cut the tail, in order.
+        assert!(ctx.sources.len() >= 4 && ctx.sources.len() < 8, "{}", ctx.sources.len());
+        for (i, _) in ctx.sources.iter().enumerate() {
+            assert!(ctx.text.contains(&format!("[{}] Projekat", i + 1)), "note {} is in the text", i + 1);
+        }
+        assert!(!ctx.text.contains(&format!("[{}] Projekat", ctx.sources.len() + 1)));
+    }
+
+    #[test]
+    fn transcript_excerpt_stays_under_its_limit_and_keeps_order() {
+        let transcript = (0..100).map(|i| format!("[00:{i:02}] Ja: cena stavka {i}")).collect::<Vec<_>>().join("\n");
+        let out = matching_lines(&transcript, &["cena".to_owned()], ASK_TRANSCRIPT_MAX_CHARS);
+        assert!(out.chars().count() <= ASK_TRANSCRIPT_MAX_CHARS);
+        assert!(out.starts_with("[00:00] Ja: cena stavka 0\n[00:01]"));
+        assert!(out.lines().count() > 20);
     }
 }

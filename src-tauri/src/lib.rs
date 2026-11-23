@@ -71,6 +71,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::rerun_summary,
             commands::suggest_for_note,
             commands::accept_suggestion,
+            commands::ask_muninn,
             commands::get_settings,
             commands::vocabulary_status,
             commands::update_settings,

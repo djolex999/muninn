@@ -15,6 +15,7 @@ use specta::Type;
 
 use crate::error::AppError;
 use crate::notes::{self, ParsedNoteLine};
+use crate::queries::{AskContext, AskSource};
 use crate::settings::{Settings, Summarizer};
 
 /// Copied from meet.py. Do not reword: new instructions (vocabulary, notepad outline, the
@@ -1121,6 +1122,219 @@ pub fn accept_suggestion(
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     let updated = accept_suggestion_text(&text, section, suggestion)?;
     notes::write_atomic(&path, &updated)
+}
+
+// ---------- Ask Muninn (M22) ----------
+
+/// The prompt of "Ask Muninn": one question over the notes in the message. Its own prompt, the
+/// meeting `SYSTEM_PROMPT` is not involved.
+pub const ASK_SYSTEM_PROMPT: &str = r#"Ti odgovaraš na pitanja Djoleta o njegovim sastancima, idejama i snimljenim trenucima.
+U poruci su numerisane beleške, svaka počinje sa [n], i otvorene akcije. Beleške su automatske i mogu imati greške u imenima.
+"Ja" je Djole, "Oni" su ostali učesnici.
+Odgovaraj samo iz datih beleški. Ako beleške ne sadrže odgovor, reci to jasno jednom rečenicom i ne nagađaj.
+Svaku tvrdnju označi brojem beleške iz koje dolazi, na primer [2], odmah posle tvrdnje. Više izvora ovako: [1][3]. Koristi samo brojeve koji postoje u poruci.
+Odgovori na jeziku pitanja (srpski latinicom ili engleski).
+Budi kratak: najviše 8 rečenica ili kratka lista.
+Nikad ne izmišljaj imena, datume ni brojeve.
+Nikad ne koristi em dash (dugu crtu). Koristi zareze, tačke ili zagrade.
+Vrati samo Markdown odgovora, bez naslova.
+"#;
+
+/// The answer when retrieval found no note: the model is not called.
+pub const ASK_NOTHING_FOUND: &str = "Nema ničeg o tome u tvojim beleškama.";
+
+/// A note an answer cites. `date` is the note's ISO date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Citation {
+    pub path: String,
+    pub title: String,
+    pub date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct Answer {
+    /// Markdown; a `[k]` marker means `citations[k - 1]`, markers of unknown notes are removed.
+    pub text_md: String,
+    /// In order of first appearance in the text.
+    pub citations: Vec<Citation>,
+}
+
+/// The user message of an ask: the date (for "prošle nedelje"), the notes, then the question.
+pub fn build_ask_message(question: &str, context: &AskContext, today: NaiveDate) -> String {
+    format!(
+        "Danas je {today}.\n\nBeleške:\n\n{}\nPitanje: {}",
+        context.text,
+        question.trim()
+    )
+}
+
+/// Finds `[n]` and `[n, m]` markers in the reply. Markers that name a numbered note become
+/// citations; the rest are removed. The kept markers are renumbered in order of first appearance
+/// and written as `[1][2]`, so `[k]` in the text is `citations[k - 1]` (the context's numbers mean
+/// nothing to the reader). Anything else in brackets (a Markdown link, `[ ]`) is left alone.
+pub fn resolve_citations(reply: &str, sources: &[AskSource]) -> (String, Vec<Citation>) {
+    let mut text = String::with_capacity(reply.len());
+    let mut citations: Vec<Citation> = Vec::new();
+    let mut seen: Vec<usize> = Vec::new();
+    let mut rest = reply;
+    while let Some(open) = rest.find('[') {
+        text.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let marker = after.find(']').map(|close| (&after[..close], close)).filter(|(inner, _)| {
+            inner.chars().any(|c| c.is_ascii_digit())
+                && inner.chars().all(|c| c.is_ascii_digit() || c == ',' || c == ' ')
+        });
+        let Some((inner, close)) = marker else {
+            text.push('[');
+            rest = after;
+            continue;
+        };
+        for n in inner.split(',').filter_map(|p| p.trim().parse::<usize>().ok()) {
+            let Some(source) = n.checked_sub(1).and_then(|i| sources.get(i)) else {
+                continue;
+            };
+            let shown = match seen.iter().position(|&s| s == n) {
+                Some(i) => i + 1,
+                None => {
+                    seen.push(n);
+                    citations.push(Citation {
+                        path: source.path.clone(),
+                        title: source.title.clone(),
+                        date: source.date_iso.clone(),
+                    });
+                    seen.len()
+                }
+            };
+            text.push_str(&format!("[{shown}]"));
+        }
+        rest = &after[close + 1..];
+    }
+    text.push_str(rest);
+    (text.trim().to_owned(), citations)
+}
+
+/// Answers `question` from `context` with the engine in `settings`. With no note in the context
+/// the model is not called.
+pub async fn ask(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    question: &str,
+    context: &AskContext,
+    today: NaiveDate,
+) -> Result<Answer, AppError> {
+    ask_at(CLAUDE_BASE_URL, settings, key_lookup, question, context, today).await
+}
+
+async fn ask_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    question: &str,
+    context: &AskContext,
+    today: NaiveDate,
+) -> Result<Answer, AppError> {
+    if context.sources.is_empty() {
+        return Ok(Answer { text_md: ASK_NOTHING_FOUND.to_owned(), citations: Vec::new() });
+    }
+    let message = build_ask_message(question, context, today);
+    let reply = summarize_with_at(claude_base_url, settings, key_lookup, ASK_SYSTEM_PROMPT, &message).await?;
+    let (text_md, citations) = resolve_citations(&reply.markdown, &context.sources);
+    Ok(Answer { text_md, citations })
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    fn sources(n: usize) -> Vec<AskSource> {
+        (1..=n)
+            .map(|i| AskSource {
+                path: format!("/n/{i}.md"),
+                title: format!("Beleška {i}"),
+                date_iso: format!("2026-11-0{i}T10:00:00+01:00"),
+            })
+            .collect()
+    }
+
+    fn paths(c: &[Citation]) -> Vec<&str> {
+        c.iter().map(|c| c.path.as_str()).collect()
+    }
+
+    #[test]
+    fn single_and_adjacent_markers_become_citations_in_order_of_appearance() {
+        let (text, c) = resolve_citations("Obećao si cenu [2]. Rok je petak [1][3].", &sources(3));
+        // The note the context called [2] was cited first, so it is [1] for the reader.
+        assert_eq!(text, "Obećao si cenu [1]. Rok je petak [2][3].");
+        assert_eq!(paths(&c), ["/n/2.md", "/n/1.md", "/n/3.md"]);
+        assert_eq!(c[0].title, "Beleška 2");
+        assert_eq!(c[0].date, "2026-11-02T10:00:00+01:00");
+    }
+
+    #[test]
+    fn a_repeated_marker_is_cited_once() {
+        let (text, c) = resolve_citations("A [2]. B [2]. C [1][2].", &sources(2));
+        assert_eq!(text, "A [1]. B [1]. C [2][1].");
+        assert_eq!(paths(&c), ["/n/2.md", "/n/1.md"]);
+    }
+
+    #[test]
+    fn out_of_range_markers_are_dropped_from_text_and_citations() {
+        let (text, c) = resolve_citations("A [0]. B [4]. C [2]. D [1, 9].", &sources(2));
+        assert_eq!(text, "A . B . C [1]. D [2].");
+        assert_eq!(paths(&c), ["/n/2.md", "/n/1.md"]);
+    }
+
+    #[test]
+    fn comma_lists_are_rewritten_as_separate_markers() {
+        let (text, c) = resolve_citations("Dogovor [1, 2].", &sources(2));
+        assert_eq!(text, "Dogovor [1][2].");
+        assert_eq!(c.len(), 2);
+    }
+
+    #[test]
+    fn other_brackets_and_unclosed_ones_are_left_alone() {
+        let (text, c) = resolve_citations("- [ ] stavka, [link](http://x) i [a]. Kraj [1", &sources(1));
+        assert_eq!(text, "- [ ] stavka, [link](http://x) i [a]. Kraj [1");
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn the_ask_prompt_keeps_its_hard_rules() {
+        assert!(ASK_SYSTEM_PROMPT.contains("samo iz datih beleški"));
+        assert!(ASK_SYSTEM_PROMPT.contains("Nikad ne izmišljaj imena, datume ni brojeve"));
+        assert!(ASK_SYSTEM_PROMPT.contains("najviše 8 rečenica"));
+        assert!(ASK_SYSTEM_PROMPT.contains("jeziku pitanja"));
+        assert!(!SYSTEM_PROMPT.contains("[n]"), "the meeting prompt stays untouched");
+    }
+
+    #[test]
+    fn the_message_carries_the_date_the_notes_and_the_question() {
+        let ctx = AskContext { text: "[1] A | 2026-11-01 | meeting\nTekst\n\n".to_owned(), sources: sources(1) };
+        let day = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+        assert_eq!(
+            build_ask_message("  Šta sam obećao?  ", &ctx, day),
+            "Danas je 2026-11-24.\n\nBeleške:\n\n[1] A | 2026-11-01 | meeting\nTekst\n\n\nPitanje: Šta sam obećao?"
+        );
+    }
+
+    #[test]
+    fn no_notes_means_no_model_call() {
+        // A key lookup that fails the test if it is asked for, and an address nothing listens on.
+        let key = || -> Result<Option<String>, AppError> { panic!("the model must not be called") };
+        let settings = Settings::default();
+        let day = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+        let a = tauri::async_runtime::block_on(ask_at(
+            "http://127.0.0.1:1",
+            &settings,
+            &key,
+            "šta je bilo?",
+            &AskContext::default(),
+            day,
+        ))
+        .unwrap();
+        assert_eq!(a.text_md, ASK_NOTHING_FOUND);
+        assert!(a.citations.is_empty());
+    }
 }
 
 #[cfg(test)]

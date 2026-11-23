@@ -77,6 +77,11 @@ export const commands = {
 	suggestForNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Suggestions_Serialize>("suggest_for_note", { path }, options),
 	/**  Adds one accepted suggestion to its section of the note, marked `(predlog)`. */
 	acceptSuggestion: (path: string, section: SuggestSection, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_suggestion", { path, section, text }, options),
+	/**
+	 *  "Ask Muninn": one question over all notes. The notes are found in the index (no model), then
+	 *  the engine in settings answers from them and cites the numbered notes. Nothing is written.
+	 */
+	askMuninn: (question: string, options?: InvokeOptions) => __TAURI_INVOKE<Answer>("ask_muninn", { question }, options),
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	/**  The Whisper prompt only fits the first terms; the Settings chips mark the rest. */
 	vocabularyStatus: (words: string[], options?: InvokeOptions) => __TAURI_INVOKE<VocabularyStatus>("vocabulary_status", { words }, options),
@@ -192,6 +197,13 @@ export const events = {
 };
 
 /* Types */
+export type Answer = {
+	/**  Markdown; a `[k]` marker means `citations[k - 1]`, markers of unknown notes are removed. */
+	text_md: string,
+	/**  In order of first appearance in the text. */
+	citations: Citation[],
+};
+
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
 export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
@@ -200,6 +212,13 @@ export type AppWindow = "meetings" | "settings" | "notepad";
 export type CalAuth = "NotDetermined" | "Authorized" | 
 /**  Denied, restricted, or write-only (which cannot read events). */
 "Denied";
+
+/**  A note an answer cites. `date` is the note's ISO date. */
+export type Citation = {
+	path: string,
+	title: string,
+	date: string,
+};
 
 export type Commitment = Commitment_Serialize | Commitment_Deserialize;
 
