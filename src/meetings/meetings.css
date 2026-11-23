@@ -423,3 +423,61 @@
   font-size: 12px;
   color: var(--ink-2);
 }
+
+/* Huginn suggests (M13): a separate layer under an empty section, never part of the note until Add */
+.mt-suggest {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.mt-suggest__title {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.mt-suggest__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mt-suggest__text {
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.mt-suggest__input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.mt-suggest__buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.mt-suggest__none {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  flex-basis: 100%;
+}

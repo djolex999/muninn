@@ -18,7 +18,7 @@ use crate::notepad::{NoteLine, Tag};
 use crate::pipeline::PipelineUpdate;
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::huginn::{self, RerunResult};
+use crate::huginn::{self, RerunResult, SuggestSection, Suggestions};
 use crate::watch;
 
 #[derive(Debug, Serialize, Type)]
@@ -193,6 +193,30 @@ pub async fn rerun_summary(
     // The key is read only when the engine is Claude. That read may block this worker thread
     // on a Keychain prompt; the other runtime threads keep running.
     huginn::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path)).await
+}
+
+/// Huginn's suggestions for the empty sections of a note. Read-only: the note is not touched.
+#[tauri::command]
+#[specta::specta]
+pub async fn suggest_for_note(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Suggestions, AppError> {
+    let settings = state.settings_snapshot();
+    huginn::suggest_for_note(&settings, &keychain::get_key, &PathBuf::from(path)).await
+}
+
+/// Adds one accepted suggestion to its section of the note, marked `(predlog)`.
+#[tauri::command]
+#[specta::specta]
+pub async fn accept_suggestion(
+    state: State<'_, AppState>,
+    path: String,
+    section: SuggestSection,
+    text: String,
+) -> Result<(), AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || huginn::accept_suggestion(&dir, &PathBuf::from(path), section, &text)).await
 }
 
 async fn blocking<T: Send + 'static>(

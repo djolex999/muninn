@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { commands, type NoteView_Serialize } from "../bindings";
+import { commands, type NoteView_Serialize, type SuggestSection, type Suggestions_Serialize } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
 import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
@@ -11,7 +11,144 @@ import { isFollowUp, splitSections } from "./sections";
 
 const NOTE_KEY = "note";
 
-function Summary({ markdown }: { markdown: string }) {
+/** Huginn's suggestions for one note. Not part of the note until the user clicks Add. */
+interface SuggestState {
+  path: string;
+  data: Suggestions_Serialize;
+}
+
+/** The suggestion section a summary heading belongs to, if any. */
+function sectionOf(heading: string | null): SuggestSection | null {
+  if (heading === "Akcije") return "Akcije";
+  if (heading === "Otvorena pitanja") return "OtvorenaPitanja";
+  return isFollowUp(heading) ? "FollowUp" : null;
+}
+
+function withoutSuggestion(s: Suggestions_Serialize, section: SuggestSection, text: string): Suggestions_Serialize {
+  switch (section) {
+    case "Akcije":
+      return { ...s, actions: s.actions.filter((t) => t !== text) };
+    case "OtvorenaPitanja":
+      return { ...s, questions: s.questions.filter((t) => t !== text) };
+    case "FollowUp":
+      return { ...s, followup: null };
+  }
+}
+
+function suggestionTexts(s: Suggestions_Serialize, section: SuggestSection): string[] {
+  switch (section) {
+    case "Akcije":
+      return s.actions;
+    case "OtvorenaPitanja":
+      return s.questions;
+    case "FollowUp":
+      return s.followup === null ? [] : [s.followup];
+  }
+}
+
+function hasSuggestions(s: Suggestions_Serialize): boolean {
+  return s.actions.length > 0 || s.questions.length > 0 || s.followup !== null;
+}
+
+function SuggestionRow({
+  path,
+  section,
+  text,
+  onDone,
+}: {
+  path: string;
+  section: SuggestSection;
+  text: string;
+  onDone: () => void;
+}) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(text);
+  const add = useMutation({
+    mutationFn: () => commands.acceptSuggestion(path, section, value),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
+      await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+      onDone();
+    },
+  });
+  return (
+    <li className="mt-suggest__row">
+      {editing ? (
+        section === "FollowUp" ? (
+          <textarea
+            className="mt-suggest__input"
+            rows={6}
+            value={value}
+            aria-label="Edit suggestion"
+            onChange={(e) => setValue(e.target.value)}
+          />
+        ) : (
+          <input
+            className="mt-suggest__input"
+            type="text"
+            value={value}
+            aria-label="Edit suggestion"
+            onChange={(e) => setValue(e.target.value)}
+          />
+        )
+      ) : (
+        <p className="mt-suggest__text">{text}</p>
+      )}
+      <div className="mt-suggest__buttons">
+        <button
+          className="mt-btn mt-btn--small mt-btn--primary"
+          onClick={() => add.mutate()}
+          disabled={add.isPending || value.trim() === ""}
+        >
+          Add
+        </button>
+        {!editing && (
+          <button className="mt-btn mt-btn--small" onClick={() => setEditing(true)} disabled={add.isPending}>
+            Edit
+          </button>
+        )}
+        <button className="mt-btn mt-btn--small" onClick={onDone} disabled={add.isPending}>
+          Skip
+        </button>
+      </div>
+      {add.error && <p className="mt-error">{describeError(add.error)}</p>}
+    </li>
+  );
+}
+
+function SuggestionPanel({
+  path,
+  section,
+  texts,
+  onDone,
+}: {
+  path: string;
+  section: SuggestSection;
+  texts: string[];
+  onDone: (section: SuggestSection, text: string) => void;
+}) {
+  return (
+    <div className="mt-suggest">
+      <h3 className="mt-suggest__title">Predlozi (nisu izgovoreni na sastanku)</h3>
+      <ul className="mt-suggest__list">
+        {texts.map((t) => (
+          <SuggestionRow key={t} path={path} section={section} text={t} onDone={() => onDone(section, t)} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Summary({
+  markdown,
+  suggest,
+  onSuggestionDone,
+}: {
+  markdown: string;
+  suggest: SuggestState | null;
+  onSuggestionDone: (section: SuggestSection, text: string) => void;
+}) {
   const [copied, setCopied] = useState(false);
   const copy = async (text: string) => {
     await navigator.clipboard.writeText(text);
@@ -22,6 +159,8 @@ function Summary({ markdown }: { markdown: string }) {
     <>
       {splitSections(markdown).map((s, i) => {
         const follow = isFollowUp(s.heading);
+        const section = sectionOf(s.heading);
+        const texts = suggest !== null && section !== null ? suggestionTexts(suggest.data, section) : [];
         return (
           <section key={`${i}-${s.heading ?? ""}`} className={follow ? "mt-sec mt-sec--card" : "mt-sec"}>
             {s.heading !== null && (
@@ -37,6 +176,9 @@ function Summary({ markdown }: { markdown: string }) {
             <div className="mt-md">
               <Markdown remarkPlugins={[remarkGfm]} components={SAFE_MARKDOWN_COMPONENTS}>{s.body}</Markdown>
             </div>
+            {suggest !== null && section !== null && texts.length > 0 && (
+              <SuggestionPanel path={suggest.path} section={section} texts={texts} onDone={onSuggestionDone} />
+            )}
           </section>
         );
       })}
@@ -100,8 +242,12 @@ function People({ note }: { note: NoteView_Serialize }) {
   );
 }
 
-function Header({ note }: { note: NoteView_Serialize }) {
+function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: SuggestState) => void }) {
   const client = useQueryClient();
+  const suggestions = useMutation({
+    mutationFn: () => commands.suggestForNote(note.raw_path),
+    onSuccess: (data) => onSuggest({ path: note.raw_path, data }),
+  });
   const draft = useMutation({ mutationFn: () => commands.draftSummaryMail(note.raw_path) });
   const rerun = useMutation({
     mutationFn: () => commands.rerunSummary(note.raw_path),
@@ -138,7 +284,7 @@ function Header({ note }: { note: NoteView_Serialize }) {
     languageName(note.language),
     engine,
   ].filter((p): p is string => p !== null && p !== "");
-  const error = rerun.error ?? reveal.error ?? obsidian.error ?? draft.error ?? trash.error;
+  const error = rerun.error ?? suggestions.error ?? reveal.error ?? obsidian.error ?? draft.error ?? trash.error;
 
   return (
     <header className="mt-note__head">
@@ -162,6 +308,21 @@ function Header({ note }: { note: NoteView_Serialize }) {
             </>
           ) : (
             "Rerun summary"
+          )}
+        </button>
+        <button
+          className="mt-btn"
+          onClick={() => suggestions.mutate()}
+          disabled={suggestions.isPending}
+          title="Huginn proposes actions, open questions and a follow-up for the empty sections. Nothing is written until you click Add."
+        >
+          {suggestions.isPending ? (
+            <>
+              <span className="mt-spinner" aria-hidden="true" />
+              Thinking…
+            </>
+          ) : (
+            "Huginn suggests"
           )}
         </button>
         <button
@@ -216,6 +377,9 @@ function Header({ note }: { note: NoteView_Serialize }) {
           </button>
         </div>
       )}
+      {suggestions.isSuccess && !hasSuggestions(suggestions.data) && (
+        <p className="mt-suggest__none">Nothing to suggest: no empty section, or nothing in the transcript to base it on.</p>
+      )}
       {error && <p className="mt-error">{describeError(error)}</p>}
     </header>
   );
@@ -227,15 +391,21 @@ export function NoteViewPane({ path }: { path: string }) {
     queryFn: () => commands.getNote(path),
   });
 
+  const [suggested, setSuggested] = useState<SuggestState | null>(null);
+
   if (note.isPending) return <p className="mt-empty">Loading…</p>;
   if (note.isError) return <p className="mt-error mt-empty">{describeError(note.error)}</p>;
   const n = note.data;
+  // Suggestions belong to the note they were made for; another note shows none.
+  const suggest = suggested !== null && suggested.path === n.raw_path ? suggested : null;
+  const onSuggestionDone = (section: SuggestSection, text: string) =>
+    setSuggested((s) => (s === null ? s : { ...s, data: withoutSuggestion(s.data, section, text) }));
 
   return (
     <main className="mt-note">
-      <Header note={n} />
+      <Header note={n} onSuggest={setSuggested} />
       <div className="mt-note__body" lang={n.language === "en" ? "en" : "sr"}>
-        <Summary markdown={n.summary_md} />
+        <Summary markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
         <People note={n} />
         <details className="mt-transcript">
           <summary>Transkript · {n.duration_min} min</summary>

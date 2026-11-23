@@ -27,7 +27,7 @@ use crate::transcribe::fmt_ts;
 /// Contract version written as `muninn: 1`.
 pub const CONTRACT_VERSION: u32 = 1;
 const DEFAULT_TITLE: &str = "Sastanak";
-const CALLOUT: &str = "> [!note]- Transkript";
+pub const CALLOUT: &str = "> [!note]- Transkript";
 const FILE_TITLE_MAX_CHARS: usize = 80;
 const SLUG_MAX_CHARS: usize = 40;
 
@@ -769,7 +769,7 @@ pub fn read_note(path: &Path) -> Result<Note, AppError> {
 
 // ---------- replacing the summary ----------
 
-const NOTES_HEADING: &str = "## Moje beleške";
+pub const NOTES_HEADING: &str = "## Moje beleške";
 
 /// `text` with only the summary region and the `summary_engine` frontmatter line replaced. The
 /// region runs from the line after `# Title` and its blank line up to, not including, the first

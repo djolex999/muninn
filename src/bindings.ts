@@ -60,6 +60,10 @@ export const commands = {
 	 *  failure the note is untouched and the error is returned.
 	 */
 	rerunSummary: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<RerunResult>("rerun_summary", { notePath }, options),
+	/**  Huginn's suggestions for the empty sections of a note. Read-only: the note is not touched. */
+	suggestForNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<Suggestions_Serialize>("suggest_for_note", { path }, options),
+	/**  Adds one accepted suggestion to its section of the note, marked `(predlog)`. */
+	acceptSuggestion: (path: string, section: SuggestSection, text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_suggestion", { path, section, text }, options),
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	/**  The Whisper prompt only fits the first terms; the Settings chips mark the rest. */
 	vocabularyStatus: (words: string[], options?: InvokeOptions) => __TAURI_INVOKE<VocabularyStatus>("vocabulary_status", { words }, options),
@@ -822,6 +826,26 @@ export type StartInfo_Serialize = {
 	mic_device: string,
 	/**  One line when the chosen microphone was missing and the default was used. */
 	warning: string | null,
+};
+
+/**  The three summary sections a suggestion can go into. */
+export type SuggestSection = "Akcije" | "OtvorenaPitanja" | "FollowUp";
+
+/**  What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest". */
+export type Suggestions = Suggestions_Serialize | Suggestions_Deserialize;
+
+/**  What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest". */
+export type Suggestions_Deserialize = {
+	actions: string[],
+	questions: string[],
+	followup?: string | null,
+};
+
+/**  What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest". */
+export type Suggestions_Serialize = {
+	actions: string[],
+	questions: string[],
+	followup: string | null,
 };
 
 export type Summarizer = "Claude" | "Ollama";

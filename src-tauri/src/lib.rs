@@ -63,6 +63,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::has_claude_key,
             commands::clear_claude_key,
             commands::rerun_summary,
+            commands::suggest_for_note,
+            commands::accept_suggestion,
             commands::get_settings,
             commands::vocabulary_status,
             commands::update_settings,

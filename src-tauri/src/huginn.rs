@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::NaiveDate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use specta::Type;
 
@@ -567,6 +567,325 @@ async fn rerun_at(
 /// the error and the transcript (meet.py did the same).
 pub fn failure_text(error: &str) -> String {
     format!("## Sažetak\n\nSažetak nije uspeo: {error}\nPokreni ponovo: Rerun summary u aplikaciji.\n")
+}
+
+// ---------- suggestions for empty sections (M13) ----------
+//
+// A layer next to the summary, never part of it: `SYSTEM_PROMPT` and the summary are untouched,
+// suggestions are shown in the UI, and a note changes only when the user accepts one.
+
+/// Own system prompt: JSON out, grounded in the transcript only.
+pub const SUGGEST_SYSTEM_PROMPT: &str = r#"Ti predlažeš dopune za beleške sa sastanka za Djoleta.
+Transkript je automatski i ima greške. Ispravi očigledne greške u imenima i terminima samo kad si siguran.
+"Ja" je Djole. "Oni" su ostali učesnici.
+Piši na jeziku sastanka (srpski latinicom, ekavski, ili engleski).
+Nikad ne koristi em dash (dugu crtu). Koristi zareze, tačke ili zagrade.
+Predlaži samo ono što proizlazi iz transkripta. Ne izmišljaj ništa što nije rečeno. Ako nema ničeg razumnog, vrati praznu listu, a za followup null.
+Vrati samo JSON, bez Markdown ograde i bez objašnjenja, tačno ovog oblika:
+{"actions": [string], "questions": [string], "followup": string ili null}
+actions: najviše 3 akcije. Svaka počinje sa "Ja: " ili "Oni: " (nikad imenom osobe), pa šta treba uraditi, a na kraju (rok: YYYY-MM-DD) samo ako je rok pomenut.
+questions: najviše 3 pitanja koja su ostala otvorena, bez odgovora u transkriptu.
+followup: jedan kratak mejl, draft spreman za slanje, na jeziku sastanka, ili null.
+Predlozi se traže samo za sekcije navedene u poruci; za ostale vrati praznu listu, odnosno null."#;
+
+const SUGGEST_MAX_EACH: usize = 3;
+const SUGGEST_MAX_CHARS: usize = 4000;
+/// Added to an accepted suggestion so it is never mistaken for something said in the meeting.
+pub const SUGGESTION_MARK: &str = "(predlog)";
+
+/// The three summary sections a suggestion can go into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+pub enum SuggestSection {
+    Akcije,
+    OtvorenaPitanja,
+    FollowUp,
+}
+
+impl SuggestSection {
+    const ALL: [SuggestSection; 3] = [Self::Akcije, Self::OtvorenaPitanja, Self::FollowUp];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Akcije => "Akcije",
+            Self::OtvorenaPitanja => "Otvorena pitanja",
+            Self::FollowUp => "Follow-up mejl",
+        }
+    }
+
+    fn matches_heading(self, line: &str) -> bool {
+        match self {
+            Self::Akcije => line == "## Akcije",
+            Self::OtvorenaPitanja => line == "## Otvorena pitanja",
+            Self::FollowUp => line.to_lowercase().starts_with("## follow-up"),
+        }
+    }
+
+    fn asks_for(self) -> &'static str {
+        match self {
+            Self::Akcije => "akcije",
+            Self::OtvorenaPitanja => "otvorena pitanja",
+            Self::FollowUp => "follow-up mejl",
+        }
+    }
+}
+
+/// What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+pub struct Suggestions {
+    pub actions: Vec<String>,
+    pub questions: Vec<String>,
+    pub followup: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawSuggestions {
+    #[serde(default)]
+    actions: Vec<String>,
+    #[serde(default)]
+    questions: Vec<String>,
+    #[serde(default)]
+    followup: Option<String>,
+}
+
+fn is_action_text(text: &str) -> bool {
+    ["Ja: ", "Oni: "]
+        .iter()
+        .any(|p| text.strip_prefix(p).is_some_and(|rest| !rest.trim().is_empty()))
+}
+
+/// Parses the model's reply. Reasoning blocks and Markdown fences are dropped, only the outermost
+/// `{...}` is read. Not JSON, or the wrong shape, is an error (nothing is ever written from it).
+/// Items are trimmed and capped at three; an action that does not start with `Ja: ` or `Oni: ` is
+/// dropped, because the commitments index only knows those two owners.
+pub fn parse_suggestions(reply: &str) -> Result<Suggestions, AppError> {
+    let cleaned = strip_think(reply);
+    let json = match (cleaned.find('{'), cleaned.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &cleaned[start..=end],
+        _ => return Err(summary_err("the suggestions reply is not JSON")),
+    };
+    let raw: RawSuggestions = serde_json::from_str(json)
+        .map_err(|e| summary_err(format!("the suggestions reply is not valid JSON: {e}")))?;
+    let clean = |items: Vec<String>| -> Vec<String> {
+        items
+            .into_iter()
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    Ok(Suggestions {
+        actions: clean(raw.actions)
+            .into_iter()
+            .filter(|a| is_action_text(a))
+            .take(SUGGEST_MAX_EACH)
+            .collect(),
+        questions: clean(raw.questions).into_iter().take(SUGGEST_MAX_EACH).collect(),
+        followup: raw
+            .followup
+            .map(|f| f.replace("\r\n", "\n").trim().to_owned())
+            .filter(|f| !f.is_empty()),
+    })
+}
+
+/// Where the body of `section` sits in the note text: from the line after its `## ` heading to
+/// the next `## ` heading, or the end of the summary region (`## Moje beleške` or the transcript
+/// callout). `None`: the note has no such section in its summary.
+fn section_body(text: &str, section: SuggestSection) -> Result<Option<(usize, usize)>, AppError> {
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| summary_err("note has no closed frontmatter"))?;
+    let body_start = 4 + close + 1 + "---\n".len();
+    let mut offset = body_start;
+    let mut start = None;
+    for line in text[body_start..].split_inclusive('\n') {
+        let trimmed = line.trim_end();
+        let region_ends = trimmed == notes::NOTES_HEADING || trimmed.starts_with(notes::CALLOUT);
+        if region_ends || line.starts_with("## ") {
+            if let Some(s) = start {
+                return Ok(Some((s, offset)));
+            }
+            if region_ends {
+                return Ok(None);
+            }
+            if section.matches_heading(trimmed) {
+                start = Some(offset + line.len());
+            }
+        }
+        offset += line.len();
+    }
+    Ok(start.map(|s| (s, text.len())))
+}
+
+/// The sections whose body is just `Nema.`: the only ones that get suggestions.
+fn empty_sections(text: &str) -> Result<Vec<SuggestSection>, AppError> {
+    let mut out = Vec::new();
+    for section in SuggestSection::ALL {
+        if let Some((s, e)) = section_body(text, section)? {
+            if text[s..e].trim() == "Nema." {
+                out.push(section);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The user message: the meeting's own base message, who "Ja" and "Oni" are, and the sections to
+/// suggest for.
+pub fn build_suggest_message(
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    today: NaiveDate,
+    in_person: bool,
+    wanted: &[SuggestSection],
+) -> String {
+    let mut msg = base_message(title, transcript, vocabulary, today);
+    if in_person {
+        msg.push_str("\n\n");
+        msg.push_str(IN_PERSON_PARAGRAPH);
+    } else {
+        msg.push_str(OWNER_HINT);
+    }
+    let names: Vec<&str> = wanted.iter().map(|s| s.asks_for()).collect();
+    msg.push_str(&format!("\n\nPredlozi se traže samo za: {}.", names.join(", ")));
+    msg
+}
+
+/// Suggestions for the empty sections of the note at `note_path`, from its own transcript. A
+/// note with no empty section costs no request. The note is never written here.
+pub async fn suggest_for_note(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    note_path: &Path,
+) -> Result<Suggestions, AppError> {
+    suggest_for_note_at(CLAUDE_BASE_URL, settings, key_lookup, note_path).await
+}
+
+async fn suggest_for_note_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    note_path: &Path,
+) -> Result<Suggestions, AppError> {
+    let path = note_inside(&settings.notes_dir()?, note_path)?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let wanted = empty_sections(&text)?;
+    if wanted.is_empty() {
+        return Ok(Suggestions::default());
+    }
+    let note = notes::parse_note_loose(&text)?;
+    if note.transcript.trim().is_empty() {
+        return Err(summary_err("the note has no transcript to suggest from"));
+    }
+    let date = note
+        .meta
+        .date
+        .get(..10)
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .ok_or_else(|| AppError::Note {
+            message: format!("note date `{}` does not start with YYYY-MM-DD", note.meta.date),
+        })?;
+    let message = build_suggest_message(
+        &note.meta.title,
+        &note.transcript,
+        &settings.vocabulary,
+        date,
+        note.meta.mode.as_deref() == Some("in_person"),
+        &wanted,
+    );
+    let reply =
+        summarize_with_at(claude_base_url, settings, key_lookup, SUGGEST_SYSTEM_PROMPT, &message).await?;
+    let mut s = parse_suggestions(&reply.markdown)?;
+    // The model may ignore "only for": a section that already has content gets nothing.
+    if !wanted.contains(&SuggestSection::Akcije) {
+        s.actions.clear();
+    }
+    if !wanted.contains(&SuggestSection::OtvorenaPitanja) {
+        s.questions.clear();
+    }
+    if !wanted.contains(&SuggestSection::FollowUp) {
+        s.followup = None;
+    }
+    Ok(s)
+}
+
+/// The note text with `suggestion` added to `section` only, marked `(predlog)`. A body that is
+/// just `Nema.` is replaced; otherwise the entry goes after the section's last line. Every other
+/// byte stays as it was. An action must start with `Ja: ` or `Oni: `.
+pub fn accept_suggestion_text(
+    text: &str,
+    section: SuggestSection,
+    suggestion: &str,
+) -> Result<String, AppError> {
+    let suggestion = suggestion.replace("\r\n", "\n");
+    let suggestion = suggestion.trim();
+    if suggestion.is_empty() {
+        return Err(AppError::Note {
+            message: "the suggestion is empty".to_owned(),
+        });
+    }
+    if suggestion.chars().count() > SUGGEST_MAX_CHARS {
+        return Err(AppError::Note {
+            message: format!("the suggestion is longer than {SUGGEST_MAX_CHARS} characters"),
+        });
+    }
+    let (entry, separator) = match section {
+        SuggestSection::Akcije | SuggestSection::OtvorenaPitanja => {
+            let one_line = suggestion.split_whitespace().collect::<Vec<_>>().join(" ");
+            if section == SuggestSection::Akcije {
+                if !is_action_text(&one_line) {
+                    return Err(AppError::Note {
+                        message: "an action must start with `Ja: ` or `Oni: `".to_owned(),
+                    });
+                }
+                (format!("- [ ] {one_line} {SUGGESTION_MARK}"), "\n")
+            } else {
+                (format!("- {one_line} {SUGGESTION_MARK}"), "\n")
+            }
+        }
+        SuggestSection::FollowUp => {
+            // A line starting with `#` or the callout would turn into a heading or end the summary.
+            if suggestion
+                .lines()
+                .any(|l| l.starts_with('#') || l.starts_with(notes::CALLOUT))
+            {
+                return Err(AppError::Note {
+                    message: "the draft has a line that would break the note's structure".to_owned(),
+                });
+            }
+            (format!("{suggestion}\n{SUGGESTION_MARK}"), "\n\n")
+        }
+    };
+    let (start, end) = section_body(text, section)?.ok_or_else(|| AppError::Note {
+        message: format!("the note has no `{}` section", section.label()),
+    })?;
+    let inner = &text[start..end];
+    let (at, cut, insert) = if inner.trim() == "Nema." {
+        let lead = inner.len() - inner.trim_start().len();
+        (start + lead, "Nema.".len(), entry)
+    } else if inner.trim().is_empty() {
+        (start, 0, format!("{entry}\n"))
+    } else {
+        (start + inner.trim_end().len(), 0, format!("{separator}{entry}"))
+    };
+    Ok(format!("{}{insert}{}", &text[..at], &text[at + cut..]))
+}
+
+/// Adds one suggestion to the note at `note_path` (see `accept_suggestion_text`). The read, the
+/// edit and the atomic write run under the note-write lock.
+pub fn accept_suggestion(
+    notes_dir: &Path,
+    note_path: &Path,
+    section: SuggestSection,
+    suggestion: &str,
+) -> Result<(), AppError> {
+    let path = note_inside(notes_dir, note_path)?;
+    let _guard = notes::lock_note_writes();
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let updated = accept_suggestion_text(&text, section, suggestion)?;
+    notes::write_atomic(&path, &updated)
 }
 
 #[cfg(test)]
@@ -1254,6 +1573,276 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let png = dir.join("Moments").join("a.png");
         std::fs::write(&png, "x").unwrap();
         assert!(note_inside(&dir, &png).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- suggestions (M13) ----------
+
+    const TRANSCRIPT: &str = "[00:00] Oni: Poslaću ponudu u petak\n[00:05] Ja: Dogovoreno, čujemo se";
+
+    fn note_text(summary: &str) -> String {
+        use chrono::TimeZone;
+        let started = chrono_tz::Europe::Belgrade
+            .with_ymd_and_hms(2026, 11, 17, 14, 5, 0)
+            .unwrap()
+            .fixed_offset();
+        let meta = notes::NoteMeta::meeting("Rivian prep", started, 38, "sr", Some("claude"), false);
+        notes::render_note(&meta, summary, TRANSCRIPT)
+    }
+
+    const EMPTY_ALL: &str = "## Sažetak\n\nKratko ćaskanje.\n\n## Odluke\n\nNema.\n\n## Akcije\n\nNema.\n\n## Otvorena pitanja\n\nNema.\n\n## Follow-up mejl\n\nNema.";
+
+    const SOME_FILLED: &str = "## Sažetak\n\nŠta je bilo.\n\n## Odluke\n\nNema.\n\n## Akcije\n- [ ] Ja: Pošalji ponudu (rok: 2026-11-20)\n\n## Otvorena pitanja\n\nNema.\n\n## Follow-up mejl\n\nZdravo, hvala na razgovoru.";
+
+    #[test]
+    fn suggest_prompt_is_separate_and_the_summary_prompt_is_untouched() {
+        assert_ne!(SUGGEST_SYSTEM_PROMPT, SYSTEM_PROMPT);
+        assert!(!SUGGEST_SYSTEM_PROMPT.contains('\u{2014}'));
+        assert!(SUGGEST_SYSTEM_PROMPT.contains("\"followup\""));
+        assert!(SYSTEM_PROMPT.contains("## Follow-up mejl"));
+    }
+
+    #[test]
+    fn parse_reads_plain_fenced_and_thinking_replies() {
+        let json = r#"{"actions": ["Ja: Pošalji ponudu (rok: 2026-11-20)", "Oni: Uplati avans"], "questions": ["Ko plaća?"], "followup": "Zdravo,\nhvala."}"#;
+        let want = Suggestions {
+            actions: vec!["Ja: Pošalji ponudu (rok: 2026-11-20)".into(), "Oni: Uplati avans".into()],
+            questions: vec!["Ko plaća?".into()],
+            followup: Some("Zdravo,\nhvala.".into()),
+        };
+        assert_eq!(parse_suggestions(json).unwrap(), want);
+        assert_eq!(parse_suggestions(&format!("```json\n{json}\n```")).unwrap(), want);
+        assert_eq!(
+            parse_suggestions(&format!("<think>hmm {{\"x\": 1}}</think>\n{json}\n(Sažetak je skraćen.)")).unwrap(),
+            want
+        );
+    }
+
+    #[test]
+    fn parse_caps_trims_and_drops_what_cannot_be_an_action() {
+        let json = r#"{"actions": ["Ja: a", " Oni:  b ", "Ana: c", "Ja:", "Ja: d", "Ja: e"], "questions": ["", "q1", "q2", "q3", "q4"], "followup": "  "}"#;
+        let s = parse_suggestions(json).unwrap();
+        assert_eq!(s.actions, vec!["Ja: a", "Oni: b", "Ja: d"]);
+        assert_eq!(s.questions, vec!["q1", "q2", "q3"]);
+        assert_eq!(s.followup, None);
+        assert_eq!(parse_suggestions("{}").unwrap(), Suggestions::default());
+        assert_eq!(
+            parse_suggestions(r#"{"actions": [], "questions": [], "followup": null}"#).unwrap(),
+            Suggestions::default()
+        );
+    }
+
+    #[test]
+    fn parse_bad_json_is_an_error() {
+        for bad in [
+            "",
+            "Nema predloga.",
+            "{",
+            "} {",
+            "{\"actions\": [1]}",
+            "{\"actions\": \"Ja: x\"}",
+            "<think>{\"actions\": []}",
+            "{\"actions\": [\"Ja: x\"], ",
+        ] {
+            assert!(
+                matches!(parse_suggestions(bad), Err(AppError::Summarize { .. })),
+                "{bad:?} should be an error"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_lone_nema_counts_as_empty() {
+        assert_eq!(
+            empty_sections(&note_text(EMPTY_ALL)).unwrap(),
+            vec![SuggestSection::Akcije, SuggestSection::OtvorenaPitanja, SuggestSection::FollowUp]
+        );
+        assert_eq!(
+            empty_sections(&note_text(SOME_FILLED)).unwrap(),
+            vec![SuggestSection::OtvorenaPitanja]
+        );
+        // A heading that is only in the transcript callout is not a section.
+        assert_eq!(empty_sections(&note_text("## Sažetak\n\nX.")).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn accept_replaces_a_lone_nema_and_touches_only_that_section() {
+        let before = note_text(EMPTY_ALL);
+        let after = accept_suggestion_text(
+            &before,
+            SuggestSection::Akcije,
+            "Ja: Pošalji ponudu (rok: 2026-11-20)",
+        )
+        .unwrap();
+        // Golden: the only difference is the Nema. under Akcije.
+        let expected = before.replacen(
+            "## Akcije\n\nNema.\n",
+            "## Akcije\n\n- [ ] Ja: Pošalji ponudu (rok: 2026-11-20) (predlog)\n",
+            1,
+        );
+        assert_eq!(after, expected);
+        assert_eq!(after.matches("Nema.").count(), before.matches("Nema.").count() - 1);
+        // The note still parses, the transcript and the action are intact.
+        let note = notes::parse_note(&after).unwrap();
+        assert_eq!(note.transcript, TRANSCRIPT);
+        let actions = crate::actions::parse_actions(&note.summary_md);
+        assert_eq!(actions.len(), 1);
+        // The deadline is still read although the marker follows it.
+        assert_eq!(actions[0].text, "Pošalji ponudu (predlog)");
+        assert_eq!(actions[0].due, NaiveDate::from_ymd_opt(2026, 11, 20));
+    }
+
+    #[test]
+    fn accept_adds_the_marker_per_section_in_utf8_serbian() {
+        let before = note_text(EMPTY_ALL);
+        let q = accept_suggestion_text(&before, SuggestSection::OtvorenaPitanja, "Ko plaća ćevape?").unwrap();
+        assert_eq!(
+            q,
+            before.replacen(
+                "## Otvorena pitanja\n\nNema.\n",
+                "## Otvorena pitanja\n\n- Ko plaća ćevape? (predlog)\n",
+                1
+            )
+        );
+        let f = accept_suggestion_text(&before, SuggestSection::FollowUp, "Zdravo Ana,\n\nšaljem ponudu u petak.\n").unwrap();
+        assert_eq!(
+            f,
+            before.replacen(
+                "## Follow-up mejl\n\nNema.\n",
+                "## Follow-up mejl\n\nZdravo Ana,\n\nšaljem ponudu u petak.\n(predlog)\n",
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn accept_appends_after_the_last_line_of_a_filled_section() {
+        let before = note_text(SOME_FILLED);
+        let after = accept_suggestion_text(&before, SuggestSection::Akcije, "Oni: Uplati avans").unwrap();
+        assert_eq!(
+            after,
+            before.replacen(
+                "- [ ] Ja: Pošalji ponudu (rok: 2026-11-20)\n",
+                "- [ ] Ja: Pošalji ponudu (rok: 2026-11-20)\n- [ ] Oni: Uplati avans (predlog)\n",
+                1
+            )
+        );
+        // A second question goes under the first one.
+        let one = accept_suggestion_text(&before, SuggestSection::OtvorenaPitanja, "Prvo?").unwrap();
+        let two = accept_suggestion_text(&one, SuggestSection::OtvorenaPitanja, "Drugo?").unwrap();
+        assert!(two.contains("## Otvorena pitanja\n\n- Prvo? (predlog)\n- Drugo? (predlog)\n\n## Follow-up"));
+    }
+
+    #[test]
+    fn accept_handles_the_last_section_without_a_trailing_blank_line() {
+        let before = note_text("## Sažetak\n\nX.\n\n## Akcije\n- [ ] Ja: a");
+        let after = accept_suggestion_text(&before, SuggestSection::Akcije, "Ja: b").unwrap();
+        assert_eq!(after, before.replacen("- [ ] Ja: a\n", "- [ ] Ja: a\n- [ ] Ja: b (predlog)\n", 1));
+    }
+
+    #[test]
+    fn accept_refuses_bad_input_and_missing_sections() {
+        let before = note_text(EMPTY_ALL);
+        for (section, text) in [
+            (SuggestSection::Akcije, "Ana: nešto"),
+            (SuggestSection::Akcije, "Ja:"),
+            (SuggestSection::Akcije, "  "),
+            (SuggestSection::FollowUp, "ok\n## Nova sekcija"),
+            (SuggestSection::FollowUp, "ok\n> [!note]- Transkript"),
+        ] {
+            assert!(
+                matches!(accept_suggestion_text(&before, section, text), Err(AppError::Note { .. })),
+                "{text:?} should be refused"
+            );
+        }
+        let no_section = note_text("## Sažetak\n\nX.");
+        assert!(accept_suggestion_text(&no_section, SuggestSection::Akcije, "Ja: a").is_err());
+    }
+
+    #[test]
+    fn accept_writes_through_the_note_and_refuses_other_paths() {
+        let dir = temp_dir("accept");
+        let path = dir.join("2026-11-17 1405 Rivian prep.md");
+        std::fs::write(&path, note_text(EMPTY_ALL)).unwrap();
+        accept_suggestion(&dir, &path, SuggestSection::Akcije, "Ja: Zovi Anu").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("## Akcije\n\n- [ ] Ja: Zovi Anu (predlog)\n"));
+        // No temp file is left behind.
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1);
+        let outside = std::env::temp_dir().join(format!("muninn-out-{}.md", std::process::id()));
+        std::fs::write(&outside, note_text(EMPTY_ALL)).unwrap();
+        assert!(accept_suggestion(&dir, &outside, SuggestSection::Akcije, "Ja: x").is_err());
+        std::fs::remove_file(&outside).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn suggest_for_note_asks_only_for_empty_sections_and_never_writes() {
+        let dir = temp_dir("suggest");
+        let path = dir.join("2026-11-17 1405 Rivian prep.md");
+        let text = note_text(SOME_FILLED);
+        std::fs::write(&path, &text).unwrap();
+        // The model ignores "only for" and answers for everything.
+        let reply = r#"{\"actions\": [\"Ja: Pošalji ponudu\"], \"questions\": [\"Ko plaća?\"], \"followup\": \"Zdravo\"}"#;
+        let body = format!(r#"{{"content":[{{"type":"text","text":"{reply}"}}]}}"#);
+        let (url, rx) = fake_server(200, &body);
+        let key = || Ok(Some("sk-k".to_owned()));
+        let out = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        assert_eq!(
+            out,
+            Suggestions {
+                actions: vec![],
+                questions: vec!["Ko plaća?".into()],
+                followup: None
+            }
+        );
+        let sent = rx.recv().unwrap().json();
+        assert_eq!(sent["system"], SUGGEST_SYSTEM_PROMPT);
+        let msg = sent["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert_eq!(
+            msg,
+            build_suggest_message(
+                "Rivian prep",
+                TRANSCRIPT,
+                &[],
+                NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
+                false,
+                &[SuggestSection::OtvorenaPitanja]
+            )
+        );
+        assert!(msg.ends_with("Predlozi se traže samo za: otvorena pitanja."));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn suggest_for_note_with_nothing_empty_makes_no_request() {
+        let dir = temp_dir("suggest-none");
+        let path = dir.join("2026-11-17 1405 Rivian prep.md");
+        std::fs::write(
+            &path,
+            note_text("## Sažetak\n\nX.\n\n## Akcije\n- [ ] Ja: a\n\n## Otvorena pitanja\n- Šta?\n\n## Follow-up mejl\n\nZdravo."),
+        )
+        .unwrap();
+        // Nothing listens here: a request would fail.
+        let key = || Ok(None);
+        let out = block_on(suggest_for_note_at("http://127.0.0.1:9", &settings_in(&dir), &key, &path)).unwrap();
+        assert_eq!(out, Suggestions::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn suggest_for_note_bad_json_is_an_error_and_the_note_is_untouched() {
+        let dir = temp_dir("suggest-bad");
+        let path = dir.join("2026-11-17 1405 Rivian prep.md");
+        let text = note_text(EMPTY_ALL);
+        std::fs::write(&path, &text).unwrap();
+        let (url, _rx) = fake_server(200, r#"{"content":[{"type":"text","text":"Evo predloga: nema"}]}"#);
+        let key = || Ok(Some("sk-k".to_owned()));
+        let err = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path)).unwrap_err();
+        assert!(matches!(err, AppError::Summarize { .. }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
