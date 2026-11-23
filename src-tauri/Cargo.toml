@@ -3,6 +3,7 @@ name = "muninn"
 version = "0.1.0"
 description = "Meeting notes menu bar app"
 edition = "2021"
+default-run = "muninn"
 
 [lib]
 name = "muninn_lib"
