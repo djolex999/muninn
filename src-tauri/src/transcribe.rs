@@ -244,6 +244,8 @@ pub fn transcribe_track(
 const HALLUCINATIONS: &[&str] = &[
     "hvala što pratite kanal",
     "hvala što ste pratili kanal",
+    // Seen alone on the 2026-11-23 19:57 call. After the longer phrases, so they match first.
+    "hvala što pratite",
     "hvala na gledanju",
     "hvala što ste gledali",
     "pretplatite se na kanal",
@@ -522,6 +524,7 @@ mod tests {
             seg(6.0, 8.0, Speaker::Others, "Thank you for watching!"),
             seg(8.0, 10.0, Speaker::Me, "Treba da napravimo reklame za kampanju."),
             seg(10.0, 12.0, Speaker::Me, "Hvala na gledanju, a sad idemo na posao."),
+            seg(12.0, 14.0, Speaker::Others, "Hvala što pratite."),
         ]);
         let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(

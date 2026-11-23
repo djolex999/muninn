@@ -17,8 +17,10 @@ use crate::transcribe::{Segment, Speaker};
 /// Clustering threshold passed to sherpa-onnx with `num_clusters = -1` (number of voices
 /// unknown). Lower splits voices more eagerly (more people, a risk of one person split in two);
 /// higher merges more (a risk of two people becoming one). 0.5 is sherpa-onnx's own default.
-/// This is the one number to tune after a real call (a 5-person call is the benchmark).
-pub const CLUSTER_THRESHOLD: f32 = 0.5;
+/// Tuned 2026-11-23 on the 41-min 19:57 call (5 other people): 0.5 gave 9 voices in the note,
+/// 0.55 gave 5, 0.6 and 0.65 gave 4, 0.7 gave 3 (on its first 20 min). The real-WAV test below
+/// takes `MUNINN_DIARIZE_THRESHOLDS=0.5,0.55` to retune.
+pub const CLUSTER_THRESHOLD: f32 = 0.55;
 
 /// Threads for segmentation and embedding. The sherpa-onnx default (1) took 7.5 min on an 18-min
 /// call on 2026-11-23; Whisper is done by then, so the cores are free.
@@ -36,6 +38,10 @@ pub struct VoiceSpan {
 /// Diarizes a 16 kHz mono WAV. `None` on any error, a missing model, a wrong sample rate, or
 /// fewer than two voices. Blocking and CPU-heavy: call it from the worker thread, like Whisper.
 pub fn diarize(wav_16k_mono: &Path, models_dir: &Path) -> Option<Vec<VoiceSpan>> {
+    diarize_with(wav_16k_mono, models_dir, CLUSTER_THRESHOLD)
+}
+
+fn diarize_with(wav_16k_mono: &Path, models_dir: &Path, threshold: f32) -> Option<Vec<VoiceSpan>> {
     if !models::is_present(models_dir, &SEGMENTATION) || !models::is_present(models_dir, &EMBEDDING) {
         return None;
     }
@@ -56,7 +62,7 @@ pub fn diarize(wav_16k_mono: &Path, models_dir: &Path) -> Option<Vec<VoiceSpan>>
         },
         clustering: sherpa_onnx::FastClusteringConfig {
             num_clusters: -1,
-            threshold: CLUSTER_THRESHOLD,
+            threshold,
             ..Default::default()
         },
         ..Default::default()
@@ -184,8 +190,11 @@ mod tests {
     fn real_wav_diarization_prints_voices() {
         let wav = std::env::var("MUNINN_DIARIZE_WAV").expect("set MUNINN_DIARIZE_WAV");
         let models = dirs_models();
+        let thresholds = std::env::var("MUNINN_DIARIZE_THRESHOLDS").unwrap_or_else(|_| CLUSTER_THRESHOLD.to_string());
+        for th in thresholds.split(',').map(|t| t.trim().parse::<f32>().expect("threshold")) {
         let t = std::time::Instant::now();
-        let spans = super::diarize(std::path::Path::new(&wav), &models);
+        let spans = super::diarize_with(std::path::Path::new(&wav), &models, th);
+        print!("threshold {th}: ");
         let secs = t.elapsed().as_secs_f32();
         match spans {
             None => println!("no result (None) in {secs:.1}s"),
@@ -194,6 +203,7 @@ mod tests {
                 for v in &s { *per.entry(v.voice).or_default() += v.end_s - v.start_s; }
                 println!("{} spans, {} voices in {secs:.1}s; seconds per voice: {per:?}", s.len(), per.len());
             }
+        }
         }
     }
 
