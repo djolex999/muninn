@@ -459,9 +459,8 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
   const [confirmingReprocess, setConfirmingReprocess] = useState(false);
   const exportPdf = useMutation({
     mutationFn: () => {
-      // The print dialog suggests the page title as the PDF name.
-      document.title = note.title;
-      return commands.printNote();
+      // The print dialog suggests the window title as the PDF name; the command sets it.
+      return commands.printNote(note.title);
     },
   });
   const suggestions = useMutation({

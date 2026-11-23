@@ -235,7 +235,13 @@ pub async fn reprocess_note(state: State<'_, AppState>, path: String) -> Result<
 /// CSS limits the output to the note. `window.print()` does nothing in this webview.
 #[tauri::command]
 #[specta::specta]
-pub fn print_note(window: tauri::WebviewWindow) -> Result<(), AppError> {
+pub fn print_note(window: tauri::WebviewWindow, title: String) -> Result<(), AppError> {
+    // The macOS print dialog suggests the WINDOW title as the PDF name, not document.title.
+    // The title stays in the title bar until the next print or the window is reopened.
+    let title = crate::notes::clean_title(&title);
+    if let Err(e) = window.set_title(&title) {
+        eprintln!("could not set the window title for printing: {e}");
+    }
     window.print().map_err(|e| AppError::io(format!("could not open the print dialog: {e}")))
 }
 

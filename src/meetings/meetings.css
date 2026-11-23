@@ -589,10 +589,14 @@
   body,
   #root,
   .meetings,
-  .mt-note {
-    display: block;
-    height: auto;
-    overflow: visible;
+  .mt-note,
+  .mt-note__body {
+    /* !important: tokens.css pins html/body/#root to height: 100% and may load later, which
+       clipped the PDF to one window-high page (seen 2026-11-23). */
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
     background: #fff;
     color: #000;
   }

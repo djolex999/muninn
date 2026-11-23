@@ -62,7 +62,7 @@ export const commands = {
 	 *  Opens the macOS print dialog for the calling window ("Save as PDF" is in it). The page's print
 	 *  CSS limits the output to the note. `window.print()` does nothing in this webview.
 	 */
-	printNote: (options?: InvokeOptions) => __TAURI_INVOKE<null>("print_note", undefined, options),
+	printNote: (title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("print_note", { title }, options),
 	/**  Stores the Claude API key in the Keychain. The key is never returned by any command. */
 	setClaudeKey: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_claude_key", { key }, options),
 	/**  Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread. */
