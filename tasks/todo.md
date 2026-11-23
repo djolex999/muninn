@@ -34,6 +34,11 @@
 - [ ] Speaker bleed: without headphones "Ja" repeats "Oni" lines (seen again at 18:10). Workaround: headphones. A real fix (drop Ja segments that duplicate overlapping Oni text) is open
 - [ ] Few ijekavian words still slip through ("vidjeli", "podjele")
 
+## Requests 2026-11-23 (evening)
+- [ ] Rename a meeting after it ends: today the title can only be typed in the popover BEFORE Record (else it stays "Sastanak"/"Meeting"). Editable title in the Meetings note view (and on the "notes ready" step) that updates the note's title/H1, the index and the Meetings list; decide whether the file is renamed too (Obsidian links)
+- [ ] Download button for the M15 voice models: the popover only offers a download when Whisper is missing, so existing installs never get them (copied by hand 2026-11-23)
+- [ ] M15 speed: 1 thread took 7.5 min on the 18-min Game Jam track (3 voices found); 6 threads shipped in 3567783, measure on the 20:00 call
+
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
 - [ ] Frontend test runner (needs a package approval)
