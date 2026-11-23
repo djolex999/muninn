@@ -20,6 +20,10 @@ use crate::transcribe::{Segment, Speaker};
 /// This is the one number to tune after a real call (a 5-person call is the benchmark).
 pub const CLUSTER_THRESHOLD: f32 = 0.5;
 
+/// Threads for segmentation and embedding. The sherpa-onnx default (1) took 7.5 min on an 18-min
+/// call on 2026-11-23; Whisper is done by then, so the cores are free.
+const DIARIZE_THREADS: i32 = 6;
+
 /// One stretch of one voice, in seconds of the Oni track. `voice` is numbered from 1 in order of
 /// first appearance.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,10 +46,12 @@ pub fn diarize(wav_16k_mono: &Path, models_dir: &Path) -> Option<Vec<VoiceSpan>>
                 model: Some(models_dir.join(SEGMENTATION.name).to_string_lossy().into_owned()),
                 ..Default::default()
             },
+            num_threads: DIARIZE_THREADS,
             ..Default::default()
         },
         embedding: SpeakerEmbeddingExtractorConfig {
             model: Some(models_dir.join(EMBEDDING.name).to_string_lossy().into_owned()),
+            num_threads: DIARIZE_THREADS,
             ..Default::default()
         },
         clustering: sherpa_onnx::FastClusteringConfig {
@@ -172,6 +178,30 @@ pub fn people(segments: &[Segment]) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    /// Real run on a recorded Oni WAV: `MUNINN_DIARIZE_WAV=<path> cargo test --release real_wav -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_wav_diarization_prints_voices() {
+        let wav = std::env::var("MUNINN_DIARIZE_WAV").expect("set MUNINN_DIARIZE_WAV");
+        let models = dirs_models();
+        let t = std::time::Instant::now();
+        let spans = super::diarize(std::path::Path::new(&wav), &models);
+        let secs = t.elapsed().as_secs_f32();
+        match spans {
+            None => println!("no result (None) in {secs:.1}s"),
+            Some(s) => {
+                let mut per: std::collections::BTreeMap<u8, f64> = Default::default();
+                for v in &s { *per.entry(v.voice).or_default() += v.end_s - v.start_s; }
+                println!("{} spans, {} voices in {secs:.1}s; seconds per voice: {per:?}", s.len(), per.len());
+            }
+        }
+    }
+
+    fn dirs_models() -> std::path::PathBuf {
+        let home = std::env::var("HOME").unwrap();
+        std::path::PathBuf::from(home).join("Library/Application Support/com.growthqlab.muninn/models")
+    }
+
     use super::*;
 
     fn span(start_s: f64, end_s: f64, voice: u8) -> VoiceSpan {
