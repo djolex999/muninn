@@ -132,7 +132,7 @@ fn expand_home(folder: &str) -> Result<PathBuf, AppError> {
 
 /// `expand_home`, and the result must be absolute: a bundled app runs with `/` as its working
 /// directory, so a relative folder would put the notes somewhere nobody looks.
-fn absolute_folder(folder: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn absolute_folder(folder: &str) -> Result<PathBuf, AppError> {
     let path = expand_home(folder)?;
     if path.is_absolute() {
         Ok(path)

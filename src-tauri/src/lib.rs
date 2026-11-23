@@ -9,6 +9,7 @@ mod error;
 mod index;
 mod keychain;
 mod mail;
+pub mod mcp;
 mod meetings;
 mod models;
 mod moment;
