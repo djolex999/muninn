@@ -481,3 +481,16 @@
   color: var(--ink-2);
   flex-basis: 100%;
 }
+
+.mt-suggest__jump {
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}

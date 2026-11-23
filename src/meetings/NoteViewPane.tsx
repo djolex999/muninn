@@ -50,6 +50,20 @@ function hasSuggestions(s: Suggestions_Serialize): boolean {
   return s.actions.length > 0 || s.questions.length > 0 || s.followup !== null;
 }
 
+function suggestionCount(s: Suggestions_Serialize): number {
+  return s.actions.length + s.questions.length + (s.followup !== null ? 1 : 0);
+}
+
+/** Suggestion panels sit under their section, often below the fold: bring the first into view. */
+function scrollToSuggestions(): void {
+  // Two frames: the panels render after the state update that follows onSuccess.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() =>
+      document.querySelector(".mt-suggest")?.scrollIntoView({ behavior: "smooth", block: "center" }),
+    ),
+  );
+}
+
 function SuggestionRow({
   path,
   section,
@@ -246,7 +260,10 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
   const client = useQueryClient();
   const suggestions = useMutation({
     mutationFn: () => commands.suggestForNote(note.raw_path),
-    onSuccess: (data) => onSuggest({ path: note.raw_path, data }),
+    onSuccess: (data) => {
+      onSuggest({ path: note.raw_path, data });
+      if (hasSuggestions(data)) scrollToSuggestions();
+    },
   });
   const draft = useMutation({ mutationFn: () => commands.draftSummaryMail(note.raw_path) });
   const rerun = useMutation({
@@ -376,6 +393,11 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
             Cancel
           </button>
         </div>
+      )}
+      {suggestions.isSuccess && hasSuggestions(suggestions.data) && (
+        <button type="button" className="mt-suggest__jump" onClick={scrollToSuggestions}>
+          {suggestionCount(suggestions.data)} predlog(a) ispod ↓
+        </button>
       )}
       {suggestions.isSuccess && !hasSuggestions(suggestions.data) && (
         <p className="mt-suggest__none">Nothing to suggest: no empty section, or nothing in the transcript to base it on.</p>
