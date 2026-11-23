@@ -172,6 +172,13 @@ function Header({ note }: { note: NoteView_Serialize }) {
         >
           Draft mail
         </button>
+        <button
+          className="mt-btn"
+          onClick={() => void commands.openNotepad(note.raw_path)}
+          title="Opens the note as a document: your own lines, Enhance notes and Show my notes only."
+        >
+          Notes &amp; Enhance
+        </button>
         <button className="mt-btn" onClick={() => reveal.mutate()}>
           Reveal in Finder
         </button>
