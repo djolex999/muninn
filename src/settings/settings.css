@@ -356,3 +356,26 @@ body:has(.settings) {
 .st-advanced > summary {
   cursor: pointer;
 }
+
+.st-about {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 16px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.st-about p {
+  margin: 0;
+}
+
+.st-about strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.st-about__quiet {
+  font-style: italic;
+}

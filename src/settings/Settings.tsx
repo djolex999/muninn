@@ -835,6 +835,27 @@ export function Settings() {
       <Section title="Integrations">
         <VirIntegration settings={s} errors={errors} commit={commit} />
       </Section>
+
+      <Section title="Muninn & Huginn">
+        <div className="st-about">
+          <p>
+            In Norse myth, Odin keeps two ravens. Every morning they fly out over the whole world, and
+            every evening they come back, sit on his shoulders and tell him what they saw.
+          </p>
+          <p>
+            <strong>Huginn</strong> is thought. <strong>Muninn</strong> is memory. In the old poem Odin
+            says he worries that Huginn might not come back, but he worries more about Muninn.
+          </p>
+          <p>
+            This app works the same way. <strong>Muninn</strong> remembers: it records the call,
+            transcribes it on this Mac and keeps the notes, the transcript and your commitments.
+            <strong> Huginn</strong> thinks: it writes the summary, rebuilds it around your own lines
+            with Enhance notes, shapes ideas, and suggests what might be missing. Huginn uses Claude, or
+            Ollama when nothing may leave this Mac.
+          </p>
+          <p className="st-about__quiet">Thought can be asked again. Memory is what you keep.</p>
+        </div>
+      </Section>
     </div>
   );
 }

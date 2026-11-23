@@ -68,8 +68,8 @@ export function languageName(code: string): string {
 
 /** The chip next to the date; null when no engine produced the summary. */
 export function engineLabel(engine: string | null | undefined): string | null {
-  if (engine === "claude") return "Summary by Claude";
-  if (engine === "ollama") return "Local summary";
+  if (engine === "claude") return "Summary by Huginn · Claude";
+  if (engine === "ollama") return "Summary by Huginn · local";
   return null;
 }
 
