@@ -95,6 +95,11 @@ export const commands = {
 	revealInFinder: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_in_finder", { path }, options),
 	/**  Moves a note to the Trash and refreshes the index (search, commitments). */
 	trashNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("trash_note", { path }, options),
+	/**
+	 *  Renames a note (see `rename_note_in`), refreshes the index for the old and new path right
+	 *  away, and returns the new path.
+	 */
+	renameNote: (path: string, newTitle: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_note", { path, newTitle }, options),
 	/**  Opens (or focuses) the Meetings window, on `path` when given. */
 	openMeetings: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_meetings", { path }, options),
 	/**  The note the popover asked for before the Meetings window existed (cleared on read). */

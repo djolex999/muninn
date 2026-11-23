@@ -191,3 +191,6 @@
 2026-11-23 M15: with Osoba labels in the transcript the Huginn owner hint REPLACES the 'Ja: or Oni:, never a name' hint (keeping both would contradict); Ja/Oni transcripts get the old hint byte for byte.
 2026-11-23 M15: voices::apply drops all voices when fewer than 2 land on lines (one lone Osoba 1 next to Oni would confuse). people list = Ja + the voices actually on lines.
 2026-11-23 M15: CLUSTER_THRESHOLD = 0.5 in voices.rs (sherpa default). Never run on real audio: tune after a real call. Diarization has no progress and no cancel; the Oni track sits at 100% while it runs.
+2026-11-23 M16: rename_note returns the input path's parent + new file name (not the canonical path): the Meetings list matches its selection by the path spelling list_notes gives, and a canonical path would not match under a symlinked notes folder.
+2026-11-23 M16: there is no file watcher on the notes folder (watch.rs is the audio ring); the index is updated directly by index::move_file, with reindex_in_background as the fallback if that fails.
+2026-11-23 M16: the UI selects the renamed note through commands.openMeetings(newPath) (the NoteRequested route), so Meetings.tsx stayed untouched.

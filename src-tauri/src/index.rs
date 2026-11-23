@@ -308,6 +308,16 @@ pub fn reindex_file(conn: &Connection, path: &Path) -> Result<(), AppError> {
     tx.commit().map_err(db_err)
 }
 
+/// A note moved from `old` to `new` (a rename): the rows of `old` go, `new` is read in, in one
+/// transaction. Done states of actions come from the note text, so they carry over.
+pub fn move_file(conn: &Connection, old: &Path, new: &Path) -> Result<(), AppError> {
+    let meta = std::fs::metadata(new).map_err(|e| AppError::io(format!("{}: {e}", new.display())))?;
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    delete_file(&tx, &old.to_string_lossy())?;
+    index_file(&tx, new, mtime_nanos(&meta), i64::try_from(meta.len()).unwrap_or(i64::MAX))?;
+    tx.commit().map_err(db_err)
+}
+
 /// Where the index lives: `index.sqlite` in the app data directory.
 pub fn db_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     use tauri::Manager;

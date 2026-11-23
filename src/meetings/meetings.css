@@ -158,6 +158,33 @@
   letter-spacing: -0.5px;
 }
 
+.mt-note__title-btn {
+  all: unset;
+  cursor: text;
+  border-radius: 4px;
+}
+
+.mt-note__title-btn:hover,
+.mt-note__title-btn:focus-visible {
+  background: var(--hover, rgba(128, 128, 128, 0.15));
+  outline: none;
+}
+
+.mt-note__title-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 4px;
+  font: inherit;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.5));
+  border-radius: 4px;
+}
+
 .mt-note__meta {
   font-size: 12px;
   color: var(--ink-2);

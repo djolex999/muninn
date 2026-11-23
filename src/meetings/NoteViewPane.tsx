@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { commands, type NoteView_Serialize, type SuggestSection, type Suggestions_Serialize } from "../bindings";
@@ -275,6 +275,75 @@ function People({ note }: { note: NoteView_Serialize }) {
   );
 }
 
+/** The title; click it to rename the note (Enter or leaving the field saves, Escape cancels). */
+function NoteTitle({ note }: { note: NoteView_Serialize }) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(note.title);
+  // Escape unmounts a focused input; the blur that follows must not save.
+  const cancelled = useRef(false);
+  const rename = useMutation({
+    mutationFn: (title: string) => commands.renameNote(note.raw_path, title),
+    onSuccess: async (newPath) => {
+      setEditing(false);
+      await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+      if (newPath === note.raw_path) {
+        await client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] });
+      } else {
+        client.removeQueries({ queryKey: [NOTE_KEY, note.raw_path] });
+        // Makes the Meetings window select the note under its new path.
+        await commands.openMeetings(newPath);
+      }
+    },
+  });
+  const start = () => {
+    cancelled.current = false;
+    rename.reset();
+    setValue(note.title);
+    setEditing(true);
+  };
+  const save = () => {
+    if (cancelled.current || rename.isPending) return;
+    const title = value.trim();
+    if (title === "" || title === note.title) {
+      setEditing(false);
+      return;
+    }
+    rename.mutate(title);
+  };
+  return (
+    <>
+      {editing ? (
+        <input
+          className="mt-note__title-input"
+          type="text"
+          value={value}
+          autoFocus
+          aria-label="Meeting title"
+          disabled={rename.isPending}
+          onChange={(e) => setValue(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") save();
+            if (e.key === "Escape") {
+              cancelled.current = true;
+              rename.reset();
+              setEditing(false);
+            }
+          }}
+        />
+      ) : (
+        <h1 className="mt-note__title">
+          <button type="button" className="mt-note__title-btn" onClick={start} title="Rename">
+            {note.title}
+          </button>
+        </h1>
+      )}
+      {rename.error && <p className="mt-error">{describeError(rename.error)}</p>}
+    </>
+  );
+}
+
 function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: SuggestState) => void }) {
   const client = useQueryClient();
   const suggestions = useMutation({
@@ -325,7 +394,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
   return (
     <header className="mt-note__head">
       <div className="mt-note__titles">
-        <h1 className="mt-note__title">{note.title}</h1>
+        <NoteTitle note={note} />
         <div className="mt-note__meta">
           {parts.map((p, i) => (
             <span key={p}>

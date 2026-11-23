@@ -393,6 +393,108 @@ pub async fn trash_note(app: AppHandle, state: State<'_, AppState>, path: String
     Ok(())
 }
 
+/// What `rename_note_in` did: the canonical path before and after (equal when nothing moved).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    pub old: PathBuf,
+    pub new: PathBuf,
+    /// False when nothing was written (the title is unchanged).
+    pub written: bool,
+}
+
+/// Gives the note a new title: the frontmatter `title:`, the `# ` heading and the file name
+/// change, nothing else (the `id` stays). The new name is `note_file_name(title, the note's own
+/// date)` in the same folder; an existing file is never overwritten. The hidden `.bak` follows the
+/// note when its new name is free. All under the note-write lock.
+///
+/// A note still being produced does not exist yet, so there is nothing to rename. A rerun that is
+/// summarizing this note while it is renamed fails when it tries to write (the old path is gone)
+/// and leaves everything as it is.
+pub fn rename_note_in(dir: &Path, path: &Path, new_title: &str) -> Result<Renamed, AppError> {
+    if new_title.trim().is_empty() {
+        return Err(AppError::Note { message: "the title is empty".to_owned() });
+    }
+    let title = notes::clean_title(new_title);
+    let checked = note_inside(dir, path)?;
+    let _guard = notes::lock_note_writes();
+    let text = std::fs::read_to_string(&checked)
+        .map_err(|e| AppError::io(format!("{}: {e}", checked.display())))?;
+    let note = notes::parse_note_loose(&text)?;
+    let unchanged = Renamed { old: checked.clone(), new: checked.clone(), written: false };
+    if title == title_of(&note, &checked) {
+        return Ok(unchanged);
+    }
+    let updated = notes::retitle_text(&text, &title)?;
+    let name = notes::note_file_name(&title, date_of(&note, &checked));
+    let current = checked.file_name().map(|n| n.to_string_lossy().into_owned());
+    let target = checked.with_file_name(&name);
+    // On a case-insensitive disk the "other" name can be this very file (Kafa to kafa): write in
+    // place then, the file keeps its name.
+    let same_file = current.as_deref() == Some(name.as_str())
+        || target.canonicalize().is_ok_and(|t| t == checked);
+    if same_file {
+        notes::write_atomic(&checked, &updated)?;
+        return Ok(Renamed { written: true, ..unchanged });
+    }
+    if !notes::write_new(&target, &updated)? {
+        return Err(AppError::Note { message: "A note with that name already exists".to_owned() });
+    }
+    if let Err(e) = std::fs::remove_file(&checked) {
+        // Two files with one id must not stay behind.
+        let _ = std::fs::remove_file(&target);
+        return Err(AppError::io(format!("{}: {e}", checked.display())));
+    }
+    // The hidden copy from the last rerun follows (best effort: it only matters for Put Back).
+    if let (Ok(old_bak), Ok(new_bak)) = (notes::backup_path(&checked), notes::backup_path(&target)) {
+        if old_bak.exists() && !new_bak.exists() {
+            let _ = std::fs::rename(old_bak, new_bak);
+        }
+    }
+    Ok(Renamed { old: checked, new: target, written: true })
+}
+
+/// Renames a note (see `rename_note_in`), refreshes the index for the old and new path right
+/// away, and returns the new path.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_note(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    new_title: String,
+) -> Result<String, AppError> {
+    let dir = notes_dir(&state)?;
+    let db = crate::index::db_path(&app)?;
+    let given = PathBuf::from(&path);
+    let renamed = blocking(move || {
+        let renamed = rename_note_in(&dir, Path::new(&path), &new_title)?;
+        if renamed.written {
+            let moved = crate::index::open(&db).and_then(|conn| {
+                if renamed.old == renamed.new {
+                    crate::index::reindex_file(&conn, &renamed.new)
+                } else {
+                    crate::index::move_file(&conn, &renamed.old, &renamed.new)
+                }
+            });
+            // The note is already renamed: a failed index update is repaired by a full reindex.
+            if let Err(e) = moved {
+                eprintln!("index: rename not indexed, reindexing: {e}");
+                return Ok((renamed, false));
+            }
+        }
+        Ok((renamed, true))
+    })
+    .await?;
+    if !renamed.1 {
+        crate::index::reindex_in_background(&app);
+    }
+    // Spelled like the path the list uses (not the canonical one), so the list finds it again.
+    let new_name = renamed.0.new.file_name().ok_or_else(|| AppError::Internal {
+        message: "the renamed note has no file name".to_owned(),
+    })?;
+    Ok(given.with_file_name(new_name).to_string_lossy().into_owned())
+}
+
 /// Renames a speaker in an in-person note (`Govornik` to a name): the transcript lines and the
 /// `people` entry. Action owners (`Ja:` / `Oni:`) are not touched.
 #[tauri::command]
@@ -486,6 +588,131 @@ mod tests {
     }
 
     const SUMMARY: &str = "## Sažetak\n\nTekst.\n\n## Akcije\n\n- [ ] Ja: pošaljem CV\n- [x] Oni: pošalju zadatak\n- obična stavka\n\n## Otvorena pitanja\n\n- [ ] ne računa se";
+
+    const RIVIAN: &str = "2026-11-17 1405 Rivian prep.md";
+
+    fn rivian_in(dir: &Path) -> (PathBuf, String) {
+        let text = contract_note("Rivian prep", "2026-11-17T14:05:00+01:00", SUMMARY, "[00:12] Oni: Hajde");
+        let path = dir.join(RIVIAN);
+        std::fs::write(&path, &text).unwrap();
+        (path, text)
+    }
+
+    #[test]
+    fn rename_changes_only_the_title_line_the_heading_and_the_file_name() {
+        let dir = temp_dir("rename");
+        let (path, text) = rivian_in(&dir);
+        let bak = notes::backup_path(&path).unwrap();
+        std::fs::write(&bak, "older").unwrap();
+
+        let out = rename_note_in(&dir, &path, "  Rivian   dogovor ").unwrap();
+        assert!(out.written);
+        let new = dir.join("2026-11-17 1405 Rivian dogovor.md");
+        assert_eq!(out.new, new.canonicalize().unwrap());
+        assert!(!path.exists(), "the old file is gone");
+
+        let expected = text
+            .replace("title: \"Rivian prep\"", "title: \"Rivian dogovor\"")
+            .replace("\n# Rivian prep\n", "\n# Rivian dogovor\n");
+        assert_ne!(expected, text);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), expected, "every other byte stays");
+        assert!(expected.contains("id: 2026-11-17-1405-rivian-prep\n"), "the id stays the same");
+
+        assert!(!bak.exists());
+        assert_eq!(std::fs::read_to_string(notes::backup_path(&new).unwrap()).unwrap(), "older");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_onto_an_existing_note_is_an_error_and_changes_nothing() {
+        let dir = temp_dir("rename-exists");
+        let (path, text) = rivian_in(&dir);
+        let other = dir.join("2026-11-17 1405 Drugi.md");
+        std::fs::write(&other, "other note").unwrap();
+
+        let err = rename_note_in(&dir, &path, "Drugi").unwrap_err();
+        assert!(err.to_string().contains("A note with that name already exists"), "got {err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other note");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_to_the_same_title_writes_nothing_and_an_empty_title_is_an_error() {
+        let dir = temp_dir("rename-noop");
+        let (path, text) = rivian_in(&dir);
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        let out = rename_note_in(&dir, &path, " Rivian  prep ").unwrap();
+        assert!(!out.written);
+        assert_eq!(out.old, out.new);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+
+        assert!(rename_note_in(&dir, &path, "   ").is_err());
+        assert!(rename_note_in(&dir, &path, "").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_title_that_only_differs_in_dropped_characters_is_rewritten_in_place() {
+        let dir = temp_dir("rename-inplace");
+        let (path, _) = rivian_in(&dir);
+        // `?` is not kept in file names, so the name stays and the file is written in place.
+        let out = rename_note_in(&dir, &path, "Rivian prep?").unwrap();
+        assert!(out.written);
+        assert_eq!(out.old, out.new);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("title: \"Rivian prep?\"\n") && text.contains("\n# Rivian prep?\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_title_with_slashes_quotes_and_serbian_letters_round_trips_and_gives_a_safe_name() {
+        let dir = temp_dir("rename-special");
+        let (path, _) = rivian_in(&dir);
+        let title = "Šef/Đorđe: \"čaj\" ćevapi \\ ž";
+        let out = rename_note_in(&dir, &path, title).unwrap();
+
+        let name = out.new.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("2026-11-17 1405 ") && name.ends_with(".md"), "got {name}");
+        assert!(!name.contains(['/', ':', '"', '\\']), "got {name}");
+        assert!(name.contains("Šef") && name.contains("čaj") && name.contains("ćevapi"), "got {name}");
+        assert_eq!(out.new.parent().unwrap(), dir.canonicalize().unwrap());
+
+        let back = notes::parse_note(&std::fs::read_to_string(&out.new).unwrap()).unwrap();
+        assert_eq!(back.meta.title, notes::clean_title(title));
+        assert_eq!(back.meta.id, "2026-11-17-1405-rivian-prep");
+        assert_eq!(list_notes_in(&dir, None).items[0].title, notes::clean_title(title));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_moves_the_index_rows_and_actions_keep_their_done_state() {
+        let dir = temp_dir("rename-index");
+        let (path, _) = rivian_in(&dir);
+        let conn = crate::index::open(&dir.join("index.sqlite")).unwrap();
+        crate::index::reindex(&conn, &dir).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT COUNT(*) FROM notes"), 1);
+        let old_path = path.canonicalize().unwrap().to_string_lossy().into_owned();
+
+        let out = rename_note_in(&dir, &path, "Rivian dogovor").unwrap();
+        crate::index::move_file(&conn, &out.old, &out.new).unwrap();
+        // A later full reindex (what the app does after other writes) must not duplicate anything.
+        crate::index::reindex(&conn, &dir).unwrap();
+
+        let new_path = out.new.to_string_lossy().into_owned();
+        assert_eq!(count("SELECT COUNT(*) FROM notes"), 1);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM notes WHERE path = '{old_path}'")), 0);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM notes WHERE path = '{new_path}' AND title = 'Rivian dogovor'")), 1);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM actions WHERE note_path = '{old_path}'")), 0);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM actions WHERE note_path = '{new_path}'")), 2);
+        assert_eq!(count(&format!("SELECT COUNT(*) FROM actions WHERE note_path = '{new_path}' AND done = 1")), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM fts WHERE fts MATCH 'dogovor'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM fts"), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_old_meet_py_note_and_a_contract_note_both_list_newest_first() {

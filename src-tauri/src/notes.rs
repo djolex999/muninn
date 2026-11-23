@@ -571,7 +571,7 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), AppError> {
 /// Publishes a new file without ever overwriting one: the text is written and synced to a temp
 /// file, then hard-linked to `path` (fails when `path` exists), then the temp is removed. A failed
 /// write therefore never leaves a partial note under the final name. `Ok(false)`: `path` exists.
-fn write_new(path: &Path, text: &str) -> Result<bool, AppError> {
+pub fn write_new(path: &Path, text: &str) -> Result<bool, AppError> {
     let tmp = temp_path(path)?;
     let linked = write_temp(&tmp, text).and_then(|()| std::fs::hard_link(&tmp, path));
     let _ = std::fs::remove_file(&tmp);
@@ -1037,6 +1037,58 @@ pub fn rename_speaker(path: &Path, from: &str, to: &str) -> Result<(), AppError>
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     write_atomic(path, &rename_speaker_text(&text, from, to)?)
+}
+
+/// `text` with the frontmatter `title:` value and the first `# ` heading after the frontmatter set
+/// to `title` (already cleaned by the caller). Every other byte stays as it was, the `id` included.
+/// Errors when the note has no closed frontmatter or no `title:` line there.
+pub fn retitle_text(text: &str, title: &str) -> Result<String, AppError> {
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| note_err("note has no closed frontmatter"))?;
+    let front_end = 4 + close + 1;
+    let body_start = front_end + "---\n".len();
+
+    // Byte range of the `title:` line, end of line included.
+    let mut title_line = None;
+    let mut at = 0;
+    for line in text[..front_end].split_inclusive('\n') {
+        if line.starts_with("title:") {
+            title_line = Some((at, at + line.len()));
+            break;
+        }
+        at += line.len();
+    }
+    let (t_start, t_end) = title_line.ok_or_else(|| note_err("note has no `title:` line"))?;
+
+    // Byte range of the first `# ` heading in the body (a note without one keeps none).
+    let mut heading = None;
+    let mut at = body_start;
+    for line in text[body_start..].split_inclusive('\n') {
+        if line.starts_with("# ") {
+            heading = Some((at, at + line.len()));
+            break;
+        }
+        at += line.len();
+    }
+
+    let eol = |range: (usize, usize)| {
+        let line = &text[range.0..range.1];
+        &line[line.trim_end_matches(['\n', '\r']).len()..]
+    };
+    let mut out = String::with_capacity(text.len() + title.len());
+    out.push_str(&text[..t_start]);
+    out.push_str(&format!("title: {}{}", yaml_str(title), eol((t_start, t_end))));
+    match heading {
+        Some((h_start, h_end)) => {
+            out.push_str(&text[t_end..h_start]);
+            out.push_str(&format!("# {title}{}", eol((h_start, h_end))));
+            out.push_str(&text[h_end..]);
+        }
+        None => out.push_str(&text[t_end..]),
+    }
+    Ok(out)
 }
 
 /// Every note file under `folder`: `*.md` directly in it, plus `*.md` one level down in `Ideas/`
