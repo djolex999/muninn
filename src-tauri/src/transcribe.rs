@@ -222,7 +222,68 @@ pub fn transcribe_track(
     let segments = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
-    Ok(drop_repeats(segments))
+    Ok(drop_repeats(drop_hallucinations(segments)))
+}
+
+/// Phrases Whisper is known to invent on silence or noise (YouTube subtitle residue), already in
+/// `normalize` form. A sentence made ONLY of these (one or several, repeated) is dropped. Seen in
+/// a real note on 2026-11-23: "Hvala što pratite kanal." and "Reklame. Reklame." that nobody said.
+const HALLUCINATIONS: &[&str] = &[
+    "hvala što pratite kanal",
+    "hvala što ste pratili kanal",
+    "hvala na gledanju",
+    "hvala što ste gledali",
+    "pretplatite se na kanal",
+    "pretplatite se",
+    "reklame",
+    "reklami",
+    "thank you for watching",
+    "thanks for watching",
+    "please subscribe",
+    "subscribe to the channel",
+];
+
+/// True when the whole sentence is one or more known hallucination phrases and nothing else.
+fn is_hallucination(sentence: &str) -> bool {
+    let mut rest = normalize(sentence);
+    if rest.is_empty() {
+        return false;
+    }
+    loop {
+        let before = rest.len();
+        for phrase in HALLUCINATIONS {
+            if let Some(after) = rest.strip_prefix(phrase) {
+                if after.is_empty() || after.starts_with(' ') {
+                    rest = after.trim_start().to_owned();
+                }
+            }
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        if rest.len() == before {
+            return false;
+        }
+    }
+}
+
+/// Removes hallucinated sentences from every segment; a segment left with no text is dropped.
+fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
+    segments
+        .into_iter()
+        .filter_map(|mut seg| {
+            let kept: Vec<&str> = sentences(&seg.text)
+                .into_iter()
+                .filter(|s| !is_hallucination(s))
+                .collect();
+            let text = kept.join(" ").trim().to_owned();
+            if text.is_empty() {
+                return None;
+            }
+            seg.text = text;
+            Some(seg)
+        })
+        .collect()
 }
 
 /// True for an empty track or one whose loudest sample is below `SILENCE_PEAK`.
@@ -407,6 +468,35 @@ pub fn render_transcript(segments: &[Segment]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn known_hallucinations_are_dropped_and_real_speech_stays() {
+        let out = drop_hallucinations(vec![
+            seg(0.0, 2.0, Speaker::Others, "Ne znam kad se priča s njom. Hvala što pratite kanal."),
+            seg(2.0, 4.0, Speaker::Me, "Reklame. Reklame."),
+            seg(4.0, 6.0, Speaker::Me, "Reklame, reklami."),
+            seg(6.0, 8.0, Speaker::Others, "Thank you for watching!"),
+            seg(8.0, 10.0, Speaker::Me, "Treba da napravimo reklame za kampanju."),
+            seg(10.0, 12.0, Speaker::Me, "Hvala na gledanju, a sad idemo na posao."),
+        ]);
+        let texts: Vec<&str> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Ne znam kad se priča s njom.",
+                "Treba da napravimo reklame za kampanju.",
+                "Hvala na gledanju, a sad idemo na posao.",
+            ],
+            "only whole hallucinated sentences go; a real sentence that merely contains a phrase stays"
+        );
+    }
+
+    #[test]
+    fn a_phrase_prefix_inside_a_longer_word_is_not_a_hallucination() {
+        assert!(!is_hallucination("Reklamacija je stigla."));
+        assert!(is_hallucination("Hvala što pratite kanal!"));
+        assert!(!is_hallucination(""));
+    }
 
     fn seg(start_s: f64, end_s: f64, speaker: Speaker, text: &str) -> Segment {
         Segment {
