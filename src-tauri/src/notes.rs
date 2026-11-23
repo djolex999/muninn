@@ -413,6 +413,9 @@ impl NoteMeta {
 }
 
 fn yaml_str(s: &str) -> String {
+    // Control characters (a newline in an untrusted value would start a new frontmatter key)
+    // become spaces; the parser has no escapes for them.
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
