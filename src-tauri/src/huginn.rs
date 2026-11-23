@@ -582,13 +582,18 @@ Piši na jeziku sastanka (srpski latinicom, ekavski, ili engleski).
 Nikad ne koristi em dash (dugu crtu). Koristi zareze, tačke ili zagrade.
 Predlaži samo ono što proizlazi iz transkripta. Ne izmišljaj ništa što nije rečeno. Ako nema ničeg razumnog, vrati praznu listu, a za followup null.
 Vrati samo JSON, bez Markdown ograde i bez objašnjenja, tačno ovog oblika:
-{"actions": [string], "questions": [string], "followup": string ili null}
-actions: najviše 3 akcije. Svaka počinje sa "Ja: " ili "Oni: " (nikad imenom osobe), pa šta treba uraditi, a na kraju (rok: YYYY-MM-DD) samo ako je rok pomenut.
-questions: najviše 3 pitanja koja su ostala otvorena, bez odgovora u transkriptu.
-followup: jedan kratak mejl, draft spreman za slanje, na jeziku sastanka, ili null.
+{"actions": [string], "questions": [string], "followup": string ili null, "hints": [string]}
+actions: najviše 3 akcije za praznu sekciju, najviše 2 za sekciju koja već ima stavke. Svaka počinje sa "Ja: " ili "Oni: " (nikad imenom osobe), pa šta treba uraditi, a na kraju (rok: YYYY-MM-DD) samo ako je rok pomenut.
+questions: najviše 3 pitanja za praznu sekciju, najviše 2 za sekciju koja već ima stavke; pitanja koja su ostala otvorena, bez odgovora u transkriptu.
+Ako sekcija već ima stavke (poruka ih navodi), predloži samo NOVE stavke koje su utemeljene u transkriptu i nisu već u sekciji. Ne ponavljaj postojeće, ni drugim rečima.
+followup: jedan kratak mejl, draft spreman za slanje, na jeziku sastanka, ili null. Traži se samo ako je sekcija prazna.
+hints: najviše 3 kratke primedbe koje se NE upisuju u belešku, na primer akcija bez roka iako je rok pomenut, ista akcija navedena i za Ja i za Oni, odluka iz transkripta koje nema u Odlukama. Jedna rečenica svaka, ili prazna lista.
 Predlozi se traže samo za sekcije navedene u poruci; za ostale vrati praznu listu, odnosno null."#;
 
 const SUGGEST_MAX_EACH: usize = 3;
+/// Most new items for a section that already has content.
+const SUGGEST_MAX_FILLED: usize = 2;
+const SUGGEST_MAX_HINTS: usize = 3;
 const SUGGEST_MAX_CHARS: usize = 4000;
 /// Added to an accepted suggestion so it is never mistaken for something said in the meeting.
 pub const SUGGESTION_MARK: &str = "(predlog)";
@@ -629,12 +634,14 @@ impl SuggestSection {
     }
 }
 
-/// What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest".
+/// What the UI shows under the sections. Empty lists and `None` mean "nothing to suggest".
+/// `hints` are observations shown read-only: they are never written into the note.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
 pub struct Suggestions {
     pub actions: Vec<String>,
     pub questions: Vec<String>,
     pub followup: Option<String>,
+    pub hints: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -645,6 +652,8 @@ struct RawSuggestions {
     questions: Vec<String>,
     #[serde(default)]
     followup: Option<String>,
+    #[serde(default)]
+    hints: Vec<String>,
 }
 
 fn is_action_text(text: &str) -> bool {
@@ -683,6 +692,7 @@ pub fn parse_suggestions(reply: &str) -> Result<Suggestions, AppError> {
             .followup
             .map(|f| f.replace("\r\n", "\n").trim().to_owned())
             .filter(|f| !f.is_empty()),
+        hints: clean(raw.hints).into_iter().take(SUGGEST_MAX_HINTS).collect(),
     })
 }
 
@@ -716,28 +726,105 @@ fn section_body(text: &str, section: SuggestSection) -> Result<Option<(usize, us
     Ok(start.map(|s| (s, text.len())))
 }
 
-/// The sections whose body is just `Nema.`: the only ones that get suggestions.
-fn empty_sections(text: &str) -> Result<Vec<SuggestSection>, AppError> {
+/// A section Huginn is asked about. `existing` is `None` for an empty section (body `Nema.`) and
+/// the current body for a filled one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub section: SuggestSection,
+    pub existing: Option<String>,
+}
+
+/// The sections to ask about: every one the note has, except a filled Follow-up mejl (no second
+/// draft).
+fn asked_sections(text: &str) -> Result<Vec<Ask>, AppError> {
     let mut out = Vec::new();
     for section in SuggestSection::ALL {
-        if let Some((s, e)) = section_body(text, section)? {
-            if text[s..e].trim() == "Nema." {
-                out.push(section);
-            }
+        let Some((s, e)) = section_body(text, section)? else {
+            continue;
+        };
+        let body = text[s..e].trim();
+        if body == "Nema." || body.is_empty() {
+            out.push(Ask { section, existing: None });
+        } else if section != SuggestSection::FollowUp {
+            out.push(Ask {
+                section,
+                existing: Some(body.to_owned()),
+            });
         }
     }
     Ok(out)
 }
 
-/// The user message: the meeting's own base message, who "Ja" and "Oni" are, and the sections to
-/// suggest for.
+/// Lowercase letters and digits only, with a leading `Ja:` / `Oni:` owner dropped, so the same
+/// item compares equal whoever owns it and however it is punctuated.
+fn normalize_item(item: &str) -> String {
+    let item = item.trim();
+    let item = item
+        .strip_prefix("Ja:")
+        .or_else(|| item.strip_prefix("Oni:"))
+        .unwrap_or(item);
+    item.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The items of a section body, one per line, without list markers.
+fn existing_items(body: &str) -> Vec<String> {
+    body.lines()
+        .map(|l| {
+            let l = l.trim();
+            let l = l
+                .strip_prefix("- [ ]")
+                .or_else(|| l.strip_prefix("- [x]"))
+                .or_else(|| l.strip_prefix("- [X]"))
+                .or_else(|| l.strip_prefix('-'))
+                .or_else(|| l.strip_prefix('*'))
+                .unwrap_or(l);
+            normalize_item(l)
+        })
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Shorter than this, a containment match is too likely to be a coincidence.
+const NEAR_DUPLICATE_MIN: usize = 10;
+
+fn is_near_duplicate(candidate: &str, known: &[String]) -> bool {
+    let c = normalize_item(candidate);
+    c.is_empty()
+        || known.iter().any(|k| {
+            *k == c
+                || (c.chars().count() >= NEAR_DUPLICATE_MIN && k.contains(&c))
+                || (k.chars().count() >= NEAR_DUPLICATE_MIN && c.contains(k.as_str()))
+        })
+}
+
+/// Drops items already in the section (or repeated within the list), then caps the list.
+fn dedupe_against(items: Vec<String>, existing_body: &str, max: usize) -> Vec<String> {
+    let mut known = existing_items(existing_body);
+    let mut out = Vec::new();
+    for item in items {
+        if out.len() == max {
+            break;
+        }
+        if !is_near_duplicate(&item, &known) {
+            known.push(normalize_item(&item));
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// The user message: the meeting's own base message, who "Ja" and "Oni" are, the current content
+/// of the filled sections, and the sections to suggest for.
 pub fn build_suggest_message(
     title: &str,
     transcript: &str,
     vocabulary: &[String],
     today: NaiveDate,
     in_person: bool,
-    wanted: &[SuggestSection],
+    wanted: &[Ask],
 ) -> String {
     let mut msg = base_message(title, transcript, vocabulary, today);
     if in_person {
@@ -746,13 +833,22 @@ pub fn build_suggest_message(
     } else {
         msg.push_str(OWNER_HINT);
     }
-    let names: Vec<&str> = wanted.iter().map(|s| s.asks_for()).collect();
+    for ask in wanted {
+        if let Some(body) = &ask.existing {
+            msg.push_str(&format!(
+                "\n\nSekcija \"{}\" već ima ove stavke. Ne ponavljaj ih, predloži najviše {SUGGEST_MAX_FILLED} NOVE koje su u transkriptu a nisu među njima:\n{body}",
+                ask.section.label()
+            ));
+        }
+    }
+    let names: Vec<&str> = wanted.iter().map(|a| a.section.asks_for()).collect();
     msg.push_str(&format!("\n\nPredlozi se traže samo za: {}.", names.join(", ")));
     msg
 }
 
-/// Suggestions for the empty sections of the note at `note_path`, from its own transcript. A
-/// note with no empty section costs no request. The note is never written here.
+/// Suggestions for the sections of the note at `note_path` (empty or filled), plus hints, from its
+/// own transcript. A note with none of the three sections costs no request. The note is never
+/// written here.
 pub async fn suggest_for_note(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
@@ -770,7 +866,7 @@ async fn suggest_for_note_at(
     let path = note_inside(&settings.notes_dir()?, note_path)?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
-    let wanted = empty_sections(&text)?;
+    let wanted = asked_sections(&text)?;
     if wanted.is_empty() {
         return Ok(Suggestions::default());
     }
@@ -797,14 +893,19 @@ async fn suggest_for_note_at(
     let reply =
         summarize_with_at(claude_base_url, settings, key_lookup, SUGGEST_SYSTEM_PROMPT, &message).await?;
     let mut s = parse_suggestions(&reply.markdown)?;
-    // The model may ignore "only for": a section that already has content gets nothing.
-    if !wanted.contains(&SuggestSection::Akcije) {
-        s.actions.clear();
-    }
-    if !wanted.contains(&SuggestSection::OtvorenaPitanja) {
-        s.questions.clear();
-    }
-    if !wanted.contains(&SuggestSection::FollowUp) {
+    // The model may ignore "only for" and "do not repeat": enforce both here.
+    let ask_for = |section: SuggestSection| wanted.iter().find(|a| a.section == section);
+    s.actions = match ask_for(SuggestSection::Akcije) {
+        None => Vec::new(),
+        Some(Ask { existing: None, .. }) => s.actions,
+        Some(Ask { existing: Some(body), .. }) => dedupe_against(s.actions, body, SUGGEST_MAX_FILLED),
+    };
+    s.questions = match ask_for(SuggestSection::OtvorenaPitanja) {
+        None => Vec::new(),
+        Some(Ask { existing: None, .. }) => s.questions,
+        Some(Ask { existing: Some(body), .. }) => dedupe_against(s.questions, body, SUGGEST_MAX_FILLED),
+    };
+    if !matches!(ask_for(SuggestSection::FollowUp), Some(Ask { existing: None, .. })) {
         s.followup = None;
     }
     Ok(s)
@@ -1599,16 +1700,18 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         assert_ne!(SUGGEST_SYSTEM_PROMPT, SYSTEM_PROMPT);
         assert!(!SUGGEST_SYSTEM_PROMPT.contains('\u{2014}'));
         assert!(SUGGEST_SYSTEM_PROMPT.contains("\"followup\""));
+        assert!(SUGGEST_SYSTEM_PROMPT.contains("\"hints\""));
         assert!(SYSTEM_PROMPT.contains("## Follow-up mejl"));
     }
 
     #[test]
     fn parse_reads_plain_fenced_and_thinking_replies() {
-        let json = r#"{"actions": ["Ja: Pošalji ponudu (rok: 2026-11-20)", "Oni: Uplati avans"], "questions": ["Ko plaća?"], "followup": "Zdravo,\nhvala."}"#;
+        let json = r#"{"actions": ["Ja: Pošalji ponudu (rok: 2026-11-20)", "Oni: Uplati avans"], "questions": ["Ko plaća?"], "followup": "Zdravo,\nhvala.", "hints": ["Akcija bez roka."]}"#;
         let want = Suggestions {
             actions: vec!["Ja: Pošalji ponudu (rok: 2026-11-20)".into(), "Oni: Uplati avans".into()],
             questions: vec!["Ko plaća?".into()],
             followup: Some("Zdravo,\nhvala.".into()),
+            hints: vec!["Akcija bez roka.".into()],
         };
         assert_eq!(parse_suggestions(json).unwrap(), want);
         assert_eq!(parse_suggestions(&format!("```json\n{json}\n```")).unwrap(), want);
@@ -1620,11 +1723,12 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
     #[test]
     fn parse_caps_trims_and_drops_what_cannot_be_an_action() {
-        let json = r#"{"actions": ["Ja: a", " Oni:  b ", "Ana: c", "Ja:", "Ja: d", "Ja: e"], "questions": ["", "q1", "q2", "q3", "q4"], "followup": "  "}"#;
+        let json = r#"{"actions": ["Ja: a", " Oni:  b ", "Ana: c", "Ja:", "Ja: d", "Ja: e"], "questions": ["", "q1", "q2", "q3", "q4"], "followup": "  ", "hints": [" h1 ", "", "h2", "h3", "h4"]}"#;
         let s = parse_suggestions(json).unwrap();
         assert_eq!(s.actions, vec!["Ja: a", "Oni: b", "Ja: d"]);
         assert_eq!(s.questions, vec!["q1", "q2", "q3"]);
         assert_eq!(s.followup, None);
+        assert_eq!(s.hints, vec!["h1", "h2", "h3"]);
         assert_eq!(parse_suggestions("{}").unwrap(), Suggestions::default());
         assert_eq!(
             parse_suggestions(r#"{"actions": [], "questions": [], "followup": null}"#).unwrap(),
@@ -1652,17 +1756,50 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     }
 
     #[test]
-    fn only_a_lone_nema_counts_as_empty() {
+    fn only_a_lone_nema_counts_as_empty_and_a_filled_followup_is_not_asked() {
+        let empty = |section| Ask { section, existing: None };
         assert_eq!(
-            empty_sections(&note_text(EMPTY_ALL)).unwrap(),
-            vec![SuggestSection::Akcije, SuggestSection::OtvorenaPitanja, SuggestSection::FollowUp]
+            asked_sections(&note_text(EMPTY_ALL)).unwrap(),
+            vec![
+                empty(SuggestSection::Akcije),
+                empty(SuggestSection::OtvorenaPitanja),
+                empty(SuggestSection::FollowUp)
+            ]
         );
         assert_eq!(
-            empty_sections(&note_text(SOME_FILLED)).unwrap(),
-            vec![SuggestSection::OtvorenaPitanja]
+            asked_sections(&note_text(SOME_FILLED)).unwrap(),
+            vec![
+                Ask {
+                    section: SuggestSection::Akcije,
+                    existing: Some("- [ ] Ja: Pošalji ponudu (rok: 2026-11-20)".into())
+                },
+                empty(SuggestSection::OtvorenaPitanja),
+            ]
         );
         // A heading that is only in the transcript callout is not a section.
-        assert_eq!(empty_sections(&note_text("## Sažetak\n\nX.")).unwrap(), vec![]);
+        assert_eq!(asked_sections(&note_text("## Sažetak\n\nX.")).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn dedupe_drops_items_already_in_the_section() {
+        let body = "- [ ] Ja: Pošalji ponudu Ani (rok: 2026-11-20)\n- [x] Oni: Uplati avans";
+        let out = dedupe_against(
+            vec![
+                "Ja: Pošalji ponudu Ani".into(),         // same, no deadline
+                "Oni: pošalji PONUDU ani!".into(),       // same, other owner and punctuation
+                "Ja: Uplati avans (predlog)".into(),     // contains an existing one
+                "Ja: Zakaži sastanak sa Markom".into(),  // new
+                "Ja: Zakaži sastanak sa Markom".into(),  // repeated within the list
+                "Ja: Pripremi ugovor".into(),            // new
+                "Ja: Pošalji fakturu".into(),            // new, but over the cap
+            ],
+            body,
+            SUGGEST_MAX_FILLED,
+        );
+        assert_eq!(out, vec!["Ja: Zakaži sastanak sa Markom", "Ja: Pripremi ugovor"]);
+        // Short items only match exactly: "Ja: Zovi" is not inside "Ja: Zovi Anu".
+        let short = dedupe_against(vec!["Ja: Zovi".into()], "- [ ] Ja: Zovi Anu", 2);
+        assert_eq!(short, vec!["Ja: Zovi"]);
     }
 
     #[test]
@@ -1778,13 +1915,14 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     }
 
     #[test]
-    fn suggest_for_note_asks_only_for_empty_sections_and_never_writes() {
+    fn suggest_for_note_covers_filled_sections_dedupes_and_never_writes() {
         let dir = temp_dir("suggest");
         let path = dir.join("2026-11-17 1405 Rivian prep.md");
         let text = note_text(SOME_FILLED);
         std::fs::write(&path, &text).unwrap();
-        // The model ignores "only for" and answers for everything.
-        let reply = r#"{\"actions\": [\"Ja: Pošalji ponudu\"], \"questions\": [\"Ko plaća?\"], \"followup\": \"Zdravo\"}"#;
+        // The model repeats an existing action, adds three new ones, drafts a mail for the
+        // filled Follow-up anyway, and makes an observation.
+        let reply = r#"{\"actions\": [\"Oni: Pošalji ponudu\", \"Ja: Pripremi ugovor\", \"Ja: Zovi Marka\", \"Ja: Uplati avans\"], \"questions\": [\"Ko plaća?\"], \"followup\": \"Zdravo\", \"hints\": [\"Akcija nema rok.\"]}"#;
         let body = format!(r#"{{"content":[{{"type":"text","text":"{reply}"}}]}}"#);
         let (url, rx) = fake_server(200, &body);
         let key = || Ok(Some("sk-k".to_owned()));
@@ -1792,14 +1930,16 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         assert_eq!(
             out,
             Suggestions {
-                actions: vec![],
+                actions: vec!["Ja: Pripremi ugovor".into(), "Ja: Zovi Marka".into()],
                 questions: vec!["Ko plaća?".into()],
-                followup: None
+                followup: None,
+                hints: vec!["Akcija nema rok.".into()],
             }
         );
         let sent = rx.recv().unwrap().json();
         assert_eq!(sent["system"], SUGGEST_SYSTEM_PROMPT);
         let msg = sent["messages"][0]["content"].as_str().unwrap().to_owned();
+        let wanted = asked_sections(&text).unwrap();
         assert_eq!(
             msg,
             build_suggest_message(
@@ -1808,28 +1948,54 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
                 &[],
                 NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
                 false,
-                &[SuggestSection::OtvorenaPitanja]
+                &wanted
             )
         );
-        assert!(msg.ends_with("Predlozi se traže samo za: otvorena pitanja."));
+        // The filled Akcije are sent so the model does not repeat them; Follow-up is not asked.
+        assert!(msg.contains("- [ ] Ja: Pošalji ponudu (rok: 2026-11-20)"));
+        assert!(msg.ends_with("Predlozi se traže samo za: akcije, otvorena pitanja."));
+        // Neither suggestions nor hints are ever written.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn suggest_for_note_with_nothing_empty_makes_no_request() {
+    fn a_filled_followup_gets_no_draft_and_a_note_without_sections_makes_no_request() {
         let dir = temp_dir("suggest-none");
         let path = dir.join("2026-11-17 1405 Rivian prep.md");
-        std::fs::write(
-            &path,
-            note_text("## Sažetak\n\nX.\n\n## Akcije\n- [ ] Ja: a\n\n## Otvorena pitanja\n- Šta?\n\n## Follow-up mejl\n\nZdravo."),
-        )
-        .unwrap();
-        // Nothing listens here: a request would fail.
-        let key = || Ok(None);
-        let out = block_on(suggest_for_note_at("http://127.0.0.1:9", &settings_in(&dir), &key, &path)).unwrap();
-        assert_eq!(out, Suggestions::default());
+        let filled = "## Sažetak\n\nX.\n\n## Akcije\n- [ ] Ja: a\n\n## Otvorena pitanja\n- Šta?\n\n## Follow-up mejl\n\nZdravo.";
+        std::fs::write(&path, note_text(filled)).unwrap();
+        let reply = r#"{\"actions\": [], \"questions\": [], \"followup\": \"Drugi draft\", \"hints\": []}"#;
+        let body = format!(r#"{{"content":[{{"type":"text","text":"{reply}"}}]}}"#);
+        let (url, rx) = fake_server(200, &body);
+        let key = || Ok(Some("sk-k".to_owned()));
+        let out = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        assert_eq!(out.followup, None);
+        let msg = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
+        assert!(msg.ends_with("Predlozi se traže samo za: akcije, otvorena pitanja."));
+        // No summary sections at all: nothing listens here, a request would fail.
+        std::fs::write(&path, note_text("## Sažetak\n\nX.")).unwrap();
+        let none = block_on(suggest_for_note_at("http://127.0.0.1:9", &settings_in(&dir), &|| Ok(None), &path)).unwrap();
+        assert_eq!(none, Suggestions::default());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn accept_on_a_filled_section_keeps_every_other_byte() {
+        let before = note_text(SOME_FILLED);
+        let after = accept_suggestion_text(&before, SuggestSection::OtvorenaPitanja, "Prvo?").unwrap();
+        let filled = accept_suggestion_text(&after, SuggestSection::OtvorenaPitanja, "Drugo?").unwrap();
+        // Golden: only the two lines are new; Akcije, Follow-up, the transcript and the frontmatter match.
+        assert_eq!(
+            filled,
+            before.replacen(
+                "## Otvorena pitanja\n\nNema.\n",
+                "## Otvorena pitanja\n\n- Prvo? (predlog)\n- Drugo? (predlog)\n",
+                1
+            )
+        );
+        // A hint is never a section line: accept takes only what the user clicked.
+        assert!(!filled.contains("Akcija nema rok"));
     }
 
     #[test]

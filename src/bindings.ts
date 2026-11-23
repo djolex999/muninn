@@ -831,21 +831,32 @@ export type StartInfo_Serialize = {
 /**  The three summary sections a suggestion can go into. */
 export type SuggestSection = "Akcije" | "OtvorenaPitanja" | "FollowUp";
 
-/**  What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest". */
+/**
+ *  What the UI shows under the sections. Empty lists and `None` mean "nothing to suggest".
+ *  `hints` are observations shown read-only: they are never written into the note.
+ */
 export type Suggestions = Suggestions_Serialize | Suggestions_Deserialize;
 
-/**  What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest". */
+/**
+ *  What the UI shows under the sections. Empty lists and `None` mean "nothing to suggest".
+ *  `hints` are observations shown read-only: they are never written into the note.
+ */
 export type Suggestions_Deserialize = {
 	actions: string[],
 	questions: string[],
 	followup?: string | null,
+	hints: string[],
 };
 
-/**  What the UI shows under the empty sections. Empty lists and `None` mean "nothing to suggest". */
+/**
+ *  What the UI shows under the sections. Empty lists and `None` mean "nothing to suggest".
+ *  `hints` are observations shown read-only: they are never written into the note.
+ */
 export type Suggestions_Serialize = {
 	actions: string[],
 	questions: string[],
 	followup: string | null,
+	hints: string[],
 };
 
 export type Summarizer = "Claude" | "Ollama";

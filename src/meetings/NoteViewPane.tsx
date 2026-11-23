@@ -154,6 +154,25 @@ function SuggestionPanel({
   );
 }
 
+/** Observations Huginn makes but never writes into the note: read-only, no Add. */
+function HintsBox({ hints, onDismiss }: { hints: string[]; onDismiss: () => void }) {
+  return (
+    <aside className="mt-hints" aria-label="Huginn primećuje">
+      <div className="mt-hints__head">
+        <h3 className="mt-hints__title">Huginn primećuje</h3>
+        <button type="button" className="mt-btn mt-btn--small" onClick={onDismiss}>
+          Dismiss
+        </button>
+      </div>
+      <ul className="mt-hints__list">
+        {hints.map((h) => (
+          <li key={h}>{h}</li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+
 function Summary({
   markdown,
   suggest,
@@ -331,7 +350,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           className="mt-btn"
           onClick={() => suggestions.mutate()}
           disabled={suggestions.isPending}
-          title="Huginn proposes actions, open questions and a follow-up for the empty sections. Nothing is written until you click Add."
+          title="Huginn proposes actions, open questions and a follow-up (new items for filled sections too) and points out gaps. Nothing is written until you click Add."
         >
           {suggestions.isPending ? (
             <>
@@ -399,8 +418,8 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           {suggestionCount(suggestions.data)} predlog(a) ispod ↓
         </button>
       )}
-      {suggestions.isSuccess && !hasSuggestions(suggestions.data) && (
-        <p className="mt-suggest__none">Nothing to suggest: no empty section, or nothing in the transcript to base it on.</p>
+      {suggestions.isSuccess && !hasSuggestions(suggestions.data) && suggestions.data.hints.length === 0 && (
+        <p className="mt-suggest__none">Nothing to suggest: nothing in the transcript to add or point out.</p>
       )}
       {error && <p className="mt-error">{describeError(error)}</p>}
     </header>
@@ -427,6 +446,12 @@ export function NoteViewPane({ path }: { path: string }) {
     <main className="mt-note">
       <Header note={n} onSuggest={setSuggested} />
       <div className="mt-note__body" lang={n.language === "en" ? "en" : "sr"}>
+        {suggest !== null && suggest.data.hints.length > 0 && (
+          <HintsBox
+            hints={suggest.data.hints}
+            onDismiss={() => setSuggested((s) => (s === null ? s : { ...s, data: { ...s.data, hints: [] } }))}
+          />
+        )}
         <Summary markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
         <People note={n} />
         <details className="mt-transcript">
