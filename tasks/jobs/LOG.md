@@ -194,3 +194,4 @@
 2026-11-23 M16: rename_note returns the input path's parent + new file name (not the canonical path): the Meetings list matches its selection by the path spelling list_notes gives, and a canonical path would not match under a symlinked notes folder.
 2026-11-23 M16: there is no file watcher on the notes folder (watch.rs is the audio ring); the index is updated directly by index::move_file, with reindex_in_background as the fallback if that fails.
 2026-11-23 M16: the UI selects the renamed note through commands.openMeetings(newPath) (the NoteRequested route), so Meetings.tsx stayed untouched.
+2026-11-23 M17: online meeting = SessionKind::Meeting (InPerson/Idea/Clip never copy); notice lives in notice.rs, hooked after tray/notify in controller::start_kind; pbcopy on its own thread so a hang cannot delay the start.

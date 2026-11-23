@@ -93,7 +93,8 @@ async fn start_kind(
     if state.recording.lock().map_err(lock_err)?.is_some() {
         return Err(AppError::AlreadyRecording);
     }
-    let mic = state.settings_snapshot().mic_device;
+    let settings = state.settings_snapshot();
+    let mic = settings.mic_device.clone();
     if kind.records_system_audio() {
         watch_blocking(app, watch::suspend).await;
     }
@@ -137,6 +138,7 @@ async fn start_kind(
     tray::set_recording(app, true);
     notify(app, "Recording");
     emit_changed(app, true, Some(kind), Some(title), Some(info.mic_device.clone()));
+    crate::notice::copy_on_start(app, &settings, kind);
     if kind == SessionKind::Clip {
         spawn_clip_timer(app.clone(), id);
     }

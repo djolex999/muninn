@@ -769,6 +769,12 @@ export type Settings_Deserialize = {
 	 *  of them stays "Oni" (M15).
 	 */
 	separate_voices?: boolean,
+	/**
+	 *  Copy a short notice to the clipboard when an online meeting recording starts, to paste in
+	 *  the call chat (M17). Empty text counts as off.
+	 */
+	recording_notice?: boolean,
+	recording_notice_text?: string,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -814,6 +820,12 @@ export type Settings_Serialize = {
 	 *  of them stays "Oni" (M15).
 	 */
 	separate_voices: boolean,
+	/**
+	 *  Copy a short notice to the clipboard when an online meeting recording starts, to paste in
+	 *  the call chat (M17). Empty text counts as off.
+	 */
+	recording_notice: boolean,
+	recording_notice_text: string,
 };
 
 export type Speaker = "Me" | "Others" | 

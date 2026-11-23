@@ -785,6 +785,27 @@ export function Settings() {
             onChange={(separate_voices) => void commit("separate_voices", { separate_voices })}
           />
         </Row>
+        <Row
+          label="Copy a recording notice when recording starts"
+          hint="Online meetings only. Puts a short note on the clipboard so you can paste it in the call chat."
+          error={errors["recording_notice"]}
+        >
+          <Switch
+            label="Copy a recording notice when recording starts"
+            checked={s.recording_notice}
+            onChange={(recording_notice) => void commit("recording_notice", { recording_notice })}
+          />
+        </Row>
+        {s.recording_notice && (
+          <Row label="Notice text" error={errors["recording_notice_text"]}>
+            <DebouncedText
+              value={s.recording_notice_text}
+              label="Notice text"
+              width={320}
+              onCommit={(recording_notice_text) => commit("recording_notice_text", { recording_notice_text })}
+            />
+          </Row>
+        )}
         <Row label="Open at login" error={errors["open_at_login"]}>
           <Switch
             label="Open at login"

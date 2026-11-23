@@ -83,7 +83,13 @@ pub struct Settings {
     /// Tell the other voices on the system-audio track apart (Osoba 1, 2, ...). Off: every one
     /// of them stays "Oni" (M15).
     pub separate_voices: bool,
+    /// Copy a short notice to the clipboard when an online meeting recording starts, to paste in
+    /// the call chat (M17). Empty text counts as off.
+    pub recording_notice: bool,
+    pub recording_notice_text: String,
 }
+
+pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -107,6 +113,8 @@ impl Default for Settings {
             vir_send: VirSend::Everything,
             vir_command: crate::vir_hook::DEFAULT_COMMAND.to_owned(),
             separate_voices: true,
+            recording_notice: true,
+            recording_notice_text: DEFAULT_RECORDING_NOTICE.to_owned(),
         }
     }
 }

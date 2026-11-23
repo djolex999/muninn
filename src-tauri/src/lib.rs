@@ -14,6 +14,7 @@ mod models;
 mod moment;
 mod notepad;
 mod notes;
+mod notice;
 mod notify;
 mod pipeline;
 mod prompt;
