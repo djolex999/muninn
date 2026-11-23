@@ -774,6 +774,17 @@ export function Settings() {
         <p className="st-warn st-warn--muted">
           Not active yet: for now Muninn keeps the audio whatever this is set to.
         </p>
+        <Row
+          label="Razdvoji glasove (Osoba 1, 2, …)"
+          hint="Tells the other people on the call apart in the transcript. Runs on this Mac; needs the speaker models from the model download. Off: everyone else stays “Oni”."
+          error={errors["separate_voices"]}
+        >
+          <Switch
+            label="Razdvoji glasove (Osoba 1, 2, …)"
+            checked={s.separate_voices}
+            onChange={(separate_voices) => void commit("separate_voices", { separate_voices })}
+          />
+        </Row>
         <Row label="Open at login" error={errors["open_at_login"]}>
           <Switch
             label="Open at login"

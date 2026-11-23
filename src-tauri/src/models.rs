@@ -39,6 +39,25 @@ pub const VAD: ModelSpec = ModelSpec {
     sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
 };
 
+/// Speaker diarization (M15): pyannote segmentation. Optional: transcription works without it.
+pub const SEGMENTATION: ModelSpec = ModelSpec {
+    name: "pyannote-segmentation-3-0.onnx",
+    url: "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+    size: 5_992_913,
+    sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+};
+
+/// Speaker diarization (M15): speaker embedding. The "recongition" typo is in the real URL.
+pub const EMBEDDING: ModelSpec = ModelSpec {
+    name: "wespeaker_en_voxceleb_resnet34_LM.onnx",
+    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+    size: 26_530_550,
+    sha256: "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012",
+};
+
+/// Every model the download flow fetches, small ones first.
+const ALL: [&ModelSpec; 4] = [&VAD, &SEGMENTATION, &EMBEDDING, &TURBO];
+
 /// Progress is emitted at most this often (~10 Hz); the final event of a file always goes out.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -252,12 +271,12 @@ pub fn status(app: &AppHandle, ctl: &DownloadControl) -> Result<ModelsStatus, Ap
     })
 }
 
-/// Both files, sequentially. Refuses a concurrent second call.
+/// Every model file, sequentially. Refuses a concurrent second call.
 pub async fn download_all(app: &AppHandle, ctl: &DownloadControl) -> Result<(), AppError> {
     let _guard = RunningGuard::acquire(ctl)?;
     let dir = models_dir(app)?;
     let client = build_client()?;
-    for spec in [&VAD, &TURBO] {
+    for spec in ALL {
         download_one(&client, &dir, spec, &ctl.cancel, |p| {
             // A UI that missed one progress event loses nothing: ignore emit failures.
             let _ = p.emit(app);
@@ -274,7 +293,7 @@ pub fn cancel(ctl: &DownloadControl) {
 /// Rehash the files that are present (slow for the turbo model). Errors on the first mismatch.
 pub fn verify(app: &AppHandle) -> Result<(), AppError> {
     let dir = models_dir(app)?;
-    for spec in [&VAD, &TURBO] {
+    for spec in ALL {
         if !is_present(&dir, spec) {
             continue;
         }

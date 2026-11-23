@@ -26,6 +26,7 @@ mod transcribe;
 mod tray;
 mod vir_hook;
 mod vir_store;
+mod voices;
 mod watch;
 mod windows;
 

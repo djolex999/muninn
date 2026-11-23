@@ -29,6 +29,7 @@ use crate::state::AppState;
 use crate::keychain;
 use crate::huginn::{self, Shape, Summary};
 use crate::transcribe::{self, Segment, Speaker};
+use crate::voices;
 
 /// A `them` file this small holds no audio (a bare WAV header), as in meet.py.
 const MIN_TRACK_BYTES: u64 = 1024;
@@ -342,7 +343,7 @@ fn run_meeting(
 
     emit(Stage::WritingNote);
     let duration_min = (f64::from(job.duration_ms) / 60_000.0).round() as u32;
-    let meta = NoteMeta::meeting(
+    let mut meta = NoteMeta::meeting(
         &job.title,
         job.started,
         duration_min,
@@ -350,6 +351,10 @@ fn run_meeting(
         Some(engine),
         false,
     );
+    // Separated voices (M15) replace the single "Oni" in the people list.
+    if let Some(people) = voices::people(&segments) {
+        meta.people = people;
+    }
     notes::write_note_with_notes(&settings.notes_dir()?, job.started, &meta, &summary_md, &my_lines, &transcript)
 }
 
@@ -579,8 +584,8 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let mut emit = |stage: Stage| publish(app, shared, job, stage);
     emit(Stage::AudioSaved);
 
-    let models = match models::models_dir(app) {
-        Ok(dir) => locate_models(&dir),
+    let models_dir = match models::models_dir(app) {
+        Ok(dir) => dir,
         Err(e) => {
             emit(Stage::Failed {
                 message: e.to_string(),
@@ -588,7 +593,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             return;
         }
     };
-    let Some((model, vad)) = models else {
+    let Some((model, vad)) = locate_models(&models_dir) else {
         emit(Stage::ModelMissing);
         return;
     };
@@ -598,8 +603,11 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         .try_state::<AppState>()
         .map_or_else(Settings::default, |s| s.settings_snapshot());
     let lang = settings.language;
+    // Voice separation (M15) is for the Oni track of a meeting only: not a moment (the dump
+    // path), not in-person. Any failure inside leaves the lines as "Oni".
+    let separate_voices = settings.separate_voices && matches!(job.kind, JobKind::Meeting);
     let mut transcriber = |speaker: Speaker, wav: &Path, progress: &mut dyn FnMut(u8)| {
-        transcribe::transcribe_track(
+        let mut segments = transcribe::transcribe_track(
             &model,
             &vad,
             wav,
@@ -608,7 +616,12 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             &settings.vocabulary,
             progress,
             &shared.cancel,
-        )
+        )?;
+        if separate_voices && speaker == Speaker::Others && !segments.is_empty() {
+            let spans = voices::diarize(wav, &models_dir);
+            voices::apply(&mut segments, spans.as_deref());
+        }
+        Ok(segments)
     };
     // The note's date in Belgrade, so "do petka" resolves against the meeting, not today.
     let date = job.started.with_timezone(&Belgrade).date_naive();
@@ -783,6 +796,7 @@ mod tests {
             end_s: start_s + 1.0,
             speaker,
             text: text.to_owned(),
+            voice: None,
         }
     }
 
@@ -841,6 +855,78 @@ mod tests {
         assert_eq!(note.transcript, "[00:00] Oni: Zdravo\n[00:05] Ja: Cao");
         assert_eq!(note.summary_md, "## Sažetak\n\nTekst.");
         assert_eq!(note.meta.summary_engine.as_deref(), Some("claude"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What `process` does around the real transcriber for the Oni track (M15), with the spans
+    /// of a fake diarization.
+    fn with_voices(spans: Option<Vec<voices::VoiceSpan>>) -> impl FnMut(Speaker, &Path, &mut dyn FnMut(u8)) -> Result<Vec<Segment>, AppError> {
+        move |speaker, wav, progress| {
+            let mut segments = fake(speaker, wav, progress)?;
+            if speaker == Speaker::Others {
+                voices::apply(&mut segments, spans.as_deref());
+            }
+            Ok(segments)
+        }
+    }
+
+    fn note_file(dir: &Path, transcribe: &mut TranscribeFn<'_>) -> String {
+        let job = job(dir, true);
+        let path = run_job(&job, &settings(dir), transcribe, &|_, _, _| Ok(ok_summary()), &mut |_| {}).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// Golden: when diarization gives nothing (no model, an error, one voice), the note is the
+    /// same bytes as without the feature.
+    #[test]
+    fn no_diarization_result_gives_the_note_of_today() {
+        let (a, b) = (temp_dir("golden-a"), temp_dir("golden-b"));
+        let today = note_file(&a, &mut fake);
+        let fallback = note_file(&b, &mut with_voices(None));
+        assert_eq!(fallback, today);
+        assert!(today.contains("people: [\"Ja\", \"Oni\"]"), "{today}");
+        assert!(today.contains("[00:00] Oni: Zdravo"));
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn separated_voices_reach_the_transcript_and_the_people_list() {
+        let dir = temp_dir("voices");
+        let job = job(&dir, true);
+        let transcribe = |speaker: Speaker, _: &Path, _: &mut dyn FnMut(u8)| {
+            Ok(match speaker {
+                Speaker::Me => vec![seg(5.0, Speaker::Me, "Cao")],
+                _ => vec![seg(0.0, Speaker::Others, "Zdravo"), seg(8.0, Speaker::Others, "Ja sam Isidora")],
+            })
+        };
+        let summarized = std::cell::RefCell::new(String::new());
+        let mut wrapped = |speaker: Speaker, wav: &Path, progress: &mut dyn FnMut(u8)| {
+            let mut segments = transcribe(speaker, wav, progress)?;
+            let spans = vec![
+                voices::VoiceSpan { start_s: 0.0, end_s: 1.0, voice: 1 },
+                voices::VoiceSpan { start_s: 8.0, end_s: 9.0, voice: 2 },
+            ];
+            if speaker == Speaker::Others {
+                voices::apply(&mut segments, Some(&spans));
+            }
+            Ok(segments)
+        };
+        let path = run_job(
+            &job,
+            &settings(&dir),
+            &mut wrapped,
+            &|_, transcript, _| {
+                *summarized.borrow_mut() = transcript.to_owned();
+                Ok(ok_summary())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(note.transcript, "[00:00] Osoba 1: Zdravo\n[00:05] Ja: Cao\n[00:08] Osoba 2: Ja sam Isidora");
+        assert_eq!(note.meta.people, ["Ja", "Osoba 1", "Osoba 2"]);
+        assert_eq!(*summarized.borrow(), note.transcript, "Huginn sees the same labels");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

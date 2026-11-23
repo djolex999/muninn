@@ -85,7 +85,7 @@ pub fn build_user_message(
     notepad: &[ParsedNoteLine],
 ) -> String {
     let mut msg = base_message(title, transcript, vocabulary, today);
-    msg.push_str(OWNER_HINT);
+    msg.push_str(&owner_hint(transcript));
     if !notepad.is_empty() {
         msg.push_str(NOTEPAD_INTRO);
         for (i, line) in notepad.iter().enumerate() {
@@ -113,6 +113,36 @@ fn base_message(title: &str, transcript: &str, vocabulary: &[String], today: Nai
 }
 
 const OWNER_HINT: &str = " Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe.";
+
+/// The numbers N of the `Osoba N` speakers in a transcript (`[mm:ss] Osoba N: text` lines),
+/// ascending (M15). Empty for a transcript with only Ja / Oni, which keeps today's message.
+fn osoba_voices(transcript: &str) -> Vec<u32> {
+    let mut found: Vec<u32> = transcript
+        .lines()
+        .filter_map(|line| {
+            let after_time = line.strip_prefix('[')?.split_once("] ")?.1;
+            let digits = after_time.strip_prefix("Osoba ")?.split_once(':')?.0;
+            digits.parse::<u32>().ok()
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Says who may own an action. With separated voices the "Ja / Oni, never a name" hint would
+/// contradict the labels, so it is replaced by this one; without them it is `OWNER_HINT` exactly.
+/// A name goes next to a voice only when the transcript makes it clear: never guessed.
+fn owner_hint(transcript: &str) -> String {
+    let voices = osoba_voices(transcript);
+    if voices.is_empty() {
+        return OWNER_HINT.to_owned();
+    }
+    let list = voices.iter().map(|n| format!("Osoba {n}")).collect::<Vec<_>>().join(", ");
+    format!(
+        " Ostali na sastanku su različiti glasovi koje je program sam prepoznao ({list}); prepoznavanje može da pogreši. Vlasnika akcije piši kao \"Ja:\" ili \"Osoba N:\". Ako i samo ako transkript jasno pokazuje ime osobe (neko joj se obrati imenom ili se ona sama predstavi), piši \"Ime (Osoba N):\". Nikad ne pogađaj ime, a osobe nemoj da spajaš ni deliš."
+    )
+}
 
 const NOTEPAD_INTRO: &str = "\n\nMoje beleške tokom sastanka (broj, vreme, oznaka, tekst). Napravi sažetak oko ovih linija, ne umesto njih; svaku moju liniju pokrij.";
 
@@ -831,7 +861,7 @@ pub fn build_suggest_message(
         msg.push_str("\n\n");
         msg.push_str(IN_PERSON_PARAGRAPH);
     } else {
-        msg.push_str(OWNER_HINT);
+        msg.push_str(&owner_hint(transcript));
     }
     for ask in wanted {
         if let Some(body) = &ask.existing {
@@ -1089,6 +1119,42 @@ mod tests {
         );
         assert!(msg.starts_with("Naslov: Rivian\n\nTranskript:\n"));
         assert!(!msg.contains("Ispravni nazivi"));
+    }
+
+    /// M15: a transcript with only Ja / Oni gets exactly today's message, byte for byte.
+    #[test]
+    fn ja_oni_transcripts_keep_todays_message_byte_for_byte() {
+        let transcript = "[00:00] Ja: Cao\n[00:02] Oni: Zdravo, kako si? Osoba 2 nije tu.";
+        let expected = format!(
+            "Naslov: T\n\nTranskript:\n{transcript}\n\nDanas je 2026-11-19. Rok u akcijama piši kao (rok: YYYY-MM-DD), a ako rok nije pomenut izostavi ga.{OWNER_HINT}"
+        );
+        assert_eq!(build_user_message("T", transcript, &[], day(), &[]), expected);
+        assert!(expected.ends_with("Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."));
+        let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
+        assert!(suggest.contains(OWNER_HINT), "suggest keeps the old hint too");
+        assert!(!suggest.contains("Osoba N"));
+    }
+
+    #[test]
+    fn osoba_labels_add_the_voices_paragraph_in_summary_and_suggest() {
+        let transcript = "[00:00] Ja: Cao\n[00:02] Osoba 2: Ja sam Isidora.\n[00:09] Osoba 1: Super.\n[00:12] Osoba 2: Važi.";
+        assert_eq!(osoba_voices(transcript), vec![1, 2]);
+        let hint = owner_hint(transcript);
+        assert!(hint.contains("(Osoba 1, Osoba 2)"));
+        assert!(hint.contains("\"Ime (Osoba N):\""));
+        assert!(hint.contains("Nikad ne pogađaj ime"));
+        assert!(!hint.contains("\"Oni:\""), "it replaces the Ja/Oni hint instead of contradicting it");
+        let summary = build_user_message("T", transcript, &[], day(), &[]);
+        assert!(summary.ends_with(&hint));
+        let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
+        assert!(suggest.contains(&hint) && !suggest.contains(OWNER_HINT));
+    }
+
+    #[test]
+    fn only_real_osoba_lines_count_as_voices() {
+        assert!(osoba_voices("[00:00] Oni: Osoba 3: nešto").is_empty());
+        assert!(osoba_voices("Osoba 3: bez vremena").is_empty());
+        assert_eq!(osoba_voices("[00:01] Osoba 12: da"), vec![12]);
     }
 
     #[test]

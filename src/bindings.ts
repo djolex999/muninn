@@ -759,6 +759,11 @@ export type Settings_Deserialize = {
 	vir_send?: VirSend,
 	/**  Program and arguments; `{file}` is replaced by the note path. Never run through a shell. */
 	vir_command?: string,
+	/**
+	 *  Tell the other voices on the system-audio track apart (Osoba 1, 2, ...). Off: every one
+	 *  of them stays "Oni" (M15).
+	 */
+	separate_voices?: boolean,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -799,6 +804,11 @@ export type Settings_Serialize = {
 	vir_send: VirSend,
 	/**  Program and arguments; `{file}` is replaced by the note path. Never run through a shell. */
 	vir_command: string,
+	/**
+	 *  Tell the other voices on the system-audio track apart (Osoba 1, 2, ...). Off: every one
+	 *  of them stays "Oni" (M15).
+	 */
+	separate_voices: boolean,
 };
 
 export type Speaker = "Me" | "Others" | 

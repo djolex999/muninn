@@ -416,6 +416,52 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         assert_eq!(count(&conn, "actions"), 2);
     }
 
+    /// M15: owners other than Ja / Oni are free text. `Osoba 2: ...` and `Isidora (Osoba 2): ...`
+    /// are not Ja or Oni, so they index as owner `other` with the whole line text, and a tick
+    /// changes exactly one byte.
+    #[test]
+    fn osoba_action_lines_index_as_free_text_and_tick_without_other_changes() {
+        let dir = temp_dir("osoba");
+        let summary = "## Akcije\n- [ ] Ja: Pošalji ponudu\n- [ ] Osoba 2: Pošalje račun (rok: 2026-11-25)\n- [ ] Isidora (Osoba 2): Javi se klijentu\n";
+        let path = write(
+            &dir,
+            "2026-11-23 1800 Osobe.md",
+            &note_text("2026-11-23T18:00:00+01:00", "Osobe", "meeting", summary, "[00:01] Osoba 2: zdravo"),
+        );
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        let rows: Vec<String> = conn
+            .prepare("SELECT owner||'|'||text||'|'||ifnull(due,'-')||'|'||done FROM actions ORDER BY line_no")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                "me|Pošalji ponudu|-|0",
+                "other|Osoba 2: Pošalje račun|2026-11-25|0",
+                "other|Isidora (Osoba 2): Javi se klijentu|-|0",
+            ]
+        );
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<(u32, String)> = actions::parse_actions(&before)
+            .into_iter()
+            .filter(|a| a.owner == actions::Owner::Other)
+            .map(|a| (a.line_no, a.text))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for (line_no, text) in lines {
+            let ticked = actions::with_action_done(&before, line_no, &text, true).unwrap();
+            assert_eq!(ticked.len(), before.len());
+            let diff = before.bytes().zip(ticked.bytes()).filter(|(a, b)| a != b).count();
+            assert_eq!(diff, 1, "only the checkbox byte changes: {text}");
+            assert_eq!(actions::with_action_done(&ticked, line_no, &text, false).unwrap(), before);
+        }
+    }
+
     #[test]
     fn incremental_reindex_handles_modified_deleted_and_unchanged() {
         let dir = temp_dir("incr");

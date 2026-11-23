@@ -92,6 +92,19 @@ pub struct Segment {
     pub end_s: f64,
     pub speaker: Speaker,
     pub text: String,
+    /// Which of the other voices said it (1, 2, ...), set only on `Speaker::Others` lines and
+    /// only when voice separation found at least two voices (`voices::assign_voices`).
+    pub voice: Option<u8>,
+}
+
+impl Segment {
+    /// The transcript label: `Osoba N` for a separated voice, else the speaker's label.
+    pub fn label(&self) -> String {
+        match (self.speaker, self.voice) {
+            (Speaker::Others, Some(n)) => format!("Osoba {n}"),
+            (speaker, _) => speaker.label().to_owned(),
+        }
+    }
 }
 
 /// The terms that fit the Whisper budget joined by ", ", and how many that is. The one loop
@@ -448,6 +461,7 @@ fn run_whisper(
             end_s: seg.end_timestamp() as f64 / 100.0,
             speaker,
             text,
+            voice: None,
         });
     }
     Ok(segments)
@@ -460,7 +474,11 @@ pub fn merge(tracks: Vec<Vec<Segment>>) -> Vec<Segment> {
     let mut merged: Vec<Segment> = Vec::new();
     for seg in ordered {
         match merged.last_mut() {
-            Some(last) if last.speaker == seg.speaker && seg.start_s - last.end_s < MERGE_GAP_S => {
+            Some(last)
+                if last.speaker == seg.speaker
+                    && last.voice == seg.voice
+                    && seg.start_s - last.end_s < MERGE_GAP_S =>
+            {
                 last.end_s = seg.end_s;
                 last.text = format!("{} {}", last.text, seg.text);
             }
@@ -486,7 +504,7 @@ pub fn fmt_ts(seconds: f64) -> String {
 pub fn render_transcript(segments: &[Segment]) -> String {
     segments
         .iter()
-        .map(|s| format!("[{}] {}: {}", fmt_ts(s.start_s), s.speaker.label(), s.text))
+        .map(|s| format!("[{}] {}: {}", fmt_ts(s.start_s), s.label(), s.text))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -561,7 +579,31 @@ mod tests {
             end_s,
             speaker,
             text: text.to_string(),
+            voice: None,
         }
+    }
+
+    #[test]
+    fn a_separated_voice_is_labelled_osoba_n_and_others_stay_oni() {
+        let mut two = seg(5.0, 6.0, Speaker::Others, "Zdravo");
+        two.voice = Some(2);
+        let mut me = seg(7.0, 8.0, Speaker::Me, "Cao");
+        me.voice = Some(3); // never happens, but Ja must stay Ja
+        let lines = render_transcript(&[two, seg(0.0, 1.0, Speaker::Others, "Hej"), me]);
+        assert_eq!(lines, "[00:05] Osoba 2: Zdravo\n[00:00] Oni: Hej\n[00:07] Ja: Cao");
+    }
+
+    #[test]
+    fn merge_does_not_join_lines_of_different_voices() {
+        let mut a = seg(0.0, 1.0, Speaker::Others, "a");
+        a.voice = Some(1);
+        let mut b = seg(1.2, 2.0, Speaker::Others, "b");
+        b.voice = Some(2);
+        let mut c = seg(2.2, 3.0, Speaker::Others, "c");
+        c.voice = Some(2);
+        let out = merge(vec![vec![a, b, c]]);
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[1].voice, out[1].text.as_str()), (Some(2), "b c"));
     }
 
     #[test]

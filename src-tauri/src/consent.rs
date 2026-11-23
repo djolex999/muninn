@@ -488,6 +488,7 @@ mod tests {
             end_s: start_s + 1.0,
             speaker: Speaker::Room,
             text: text.to_owned(),
+            voice: None,
         }
     }
 

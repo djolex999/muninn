@@ -80,6 +80,9 @@ pub struct Settings {
     pub vir_send: VirSend,
     /// Program and arguments; `{file}` is replaced by the note path. Never run through a shell.
     pub vir_command: String,
+    /// Tell the other voices on the system-audio track apart (Osoba 1, 2, ...). Off: every one
+    /// of them stays "Oni" (M15).
+    pub separate_voices: bool,
 }
 
 impl Default for Settings {
@@ -103,6 +106,7 @@ impl Default for Settings {
             vir_enabled: None,
             vir_send: VirSend::Everything,
             vir_command: crate::vir_hook::DEFAULT_COMMAND.to_owned(),
+            separate_voices: true,
         }
     }
 }
@@ -376,6 +380,15 @@ mod tests {
         let chosen = Settings { vir_enabled: Some(false), ..Settings::default() };
         let back: Settings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
         assert_eq!(back.vir_enabled, Some(false));
+    }
+
+    #[test]
+    fn separate_voices_is_on_by_default_and_for_older_settings_files() {
+        assert!(Settings::default().separate_voices);
+        let old: Settings = serde_json::from_str(r#"{"notes_folder":"/tmp/n","language":"En"}"#).unwrap();
+        assert!(old.separate_voices, "a file without the key loads with the toggle ON");
+        let off: Settings = serde_json::from_str(r#"{"separate_voices":false}"#).unwrap();
+        assert!(!off.separate_voices);
     }
 
     #[test]
