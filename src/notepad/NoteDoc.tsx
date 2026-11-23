@@ -38,7 +38,7 @@ export function hasTickedAction(summaryMd: string): boolean {
 
 /** Shown before a rerun of a note with ticked actions. */
 export const RERUN_WARNING =
-  "This rewrites the summary and actions. Ticks carry over only to actions with the same text; the note as it is now is saved as a hidden .bak file next to it.";
+  "This rewrites the summary and actions. Ticks and your own added lines carry over; the note as it is now is saved as a hidden .bak file first.";
 
 function FlagIcon() {
   return (

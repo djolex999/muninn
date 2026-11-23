@@ -583,14 +583,31 @@ pub fn note_inside(notes_dir: &Path, note_path: &Path) -> Result<PathBuf, AppErr
     Ok(path)
 }
 
+/// Where Huginn keeps its own copy of each summary it wrote (`<id>.md`), under the app data dir.
+/// The copy tells a rerun which lines in a note are the user's (see `notes::user_lines`).
+pub fn sidecar_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    use tauri::Manager;
+    Ok(app.path().app_data_dir().map_err(AppError::io)?.join("huginn"))
+}
+
+/// Saves `raw_summary` (Huginn's output, before anything of the user's was merged in) next to the
+/// note's id. A failure is logged and never fails the summary.
+pub fn save_sidecar(huginn_dir: &Path, note_path: &Path, raw_summary: &str) {
+    if let Err(e) = notes::write_sidecar_for_note(huginn_dir, note_path, raw_summary) {
+        eprintln!("huginn sidecar not saved: {e}");
+    }
+}
+
 /// Summarizes the transcript stored in the note again and replaces the summary. On any failure
-/// the note is left untouched (a good summary is never overwritten with an error text).
+/// the note is left untouched (a good summary is never overwritten with an error text). Ticks and
+/// the lines the user added carry over (`huginn_dir` holds the sidecars).
 pub async fn rerun(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     note_path: &Path,
+    huginn_dir: &Path,
 ) -> Result<RerunResult, AppError> {
-    rerun_at(CLAUDE_BASE_URL, settings, key_lookup, note_path).await
+    rerun_at(CLAUDE_BASE_URL, settings, key_lookup, note_path, Some(huginn_dir)).await
 }
 
 async fn rerun_at(
@@ -598,6 +615,7 @@ async fn rerun_at(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     note_path: &Path,
+    huginn_dir: Option<&Path>,
 ) -> Result<RerunResult, AppError> {
     let path = note_inside(&settings.notes_dir()?, note_path)?;
     let note = notes::read_note(&path)?;
@@ -632,7 +650,10 @@ async fn rerun_at(
         )
         .await?
     };
-    notes::replace_summary(&path, &summary.markdown, summary.engine)?;
+    notes::replace_summary(&path, &summary.markdown, summary.engine, huginn_dir)?;
+    if let Some(dir) = huginn_dir {
+        save_sidecar(dir, &path, &summary.markdown);
+    }
     Ok(RerunResult {
         engine: summary.engine.to_owned(),
     })
@@ -1503,7 +1524,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let path = failed_note(&dir);
         let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
         let key = || Ok(Some("sk-k".to_owned()));
-        let out = block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        let out = block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
         assert_eq!(out, RerunResult { engine: "claude".to_owned() });
 
         // "Danas je" is the meeting day (2026-11-17), not today's date.
@@ -1548,7 +1569,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
         let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
         let key = || Ok(Some("sk-k".to_owned()));
-        block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
         let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
         assert_eq!(
             sent,
@@ -1578,7 +1599,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
         let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
         let key = || Ok(Some("sk-k".to_owned()));
-        block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
 
         let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
         assert!(sent.contains("\nL1: [03:12] {action} probni zadatak\nL2: [06:40] {moment}\n\n{action} linije"), "{sent}");
@@ -1595,13 +1616,13 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         // The user ticked one action and edited the summary by hand.
         let edited_summary = "## Sažetak\n\nMoja ručna izmena.\n\n## Akcije\n- [x] Ja: poslati ponudu (rok: 2026-11-20)\n- [ ] Oni: javiti cenu\n";
         let original = std::fs::read_to_string(&path).unwrap();
-        let edited = notes::replace_summary_text(&original, edited_summary, "claude").unwrap();
+        let edited = notes::replace_summary_text(&original, edited_summary, "claude", None).unwrap();
         std::fs::write(&path, &edited).unwrap();
 
         let reply = r###"{"content":[{"type":"text","text":"## Sažetak\nNovo.\n\n## Akcije\n- [ ] Ja: poslati ponudu (rok: 2026-11-21)\n- [ ] Oni: javiti cenu\n- [ ] Ja: novo"}]}"###;
         let (url, _rx) = fake_server(200, reply);
         let key = || Ok(Some("sk-k".to_owned()));
-        block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
 
         let note = notes::read_note(&path).unwrap();
         assert_eq!(
@@ -1615,6 +1636,62 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     }
 
     #[test]
+    fn rerun_keeps_the_users_lines_writes_the_sidecar_and_survives_a_second_rerun() {
+        let dir = temp_dir("rerun-user");
+        let side = dir.join("huginn");
+        let path = failed_note(&dir);
+        let key = || Ok(Some("sk-k".to_owned()));
+        let reply = |body: &str| {
+            json!({"content": [{"type": "text", "text": body}]}).to_string()
+        };
+
+        // First rerun: no sidecar yet, nothing to keep; the sidecar is the raw model output.
+        let first = "## Sažetak\nPrvo.\n\n## Akcije\n- [ ] Ja: poslati ponudu\n- [ ] Oni: javiti cenu\n\n## Otvorena pitanja\nNema.";
+        let (url, _rx) = fake_server(200, &reply(first));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, Some(&side))).unwrap();
+        let id = notes::read_note(&path).unwrap().meta.id;
+        assert_eq!(notes::read_sidecar(&side, &id).as_deref(), Some(first));
+
+        // The user adds lines in the note (one is an accepted suggestion).
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = text
+            .replace("- [ ] Oni: javiti cenu", "- [ ] Oni: javiti cenu\n- [x] Ja: moja ručna akcija\n- [ ] Ja: iz predloga (predlog)")
+            .replace("Nema.", "- Moje pitanje?");
+        std::fs::write(&path, text).unwrap();
+
+        let second = "## Sažetak\nDrugo.\n\n## Akcije\n- [ ] Ja: poslati ponudu\n- [ ] Ja: nova akcija\n\n## Otvorena pitanja\nNema.";
+        let (url, _rx) = fake_server(200, &reply(second));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, Some(&side))).unwrap();
+        let note = notes::read_note(&path).unwrap();
+        assert_eq!(
+            note.summary_md,
+            "## Sažetak\nDrugo.\n\n## Akcije\n- [ ] Ja: poslati ponudu\n- [ ] Ja: nova akcija\n- [x] Ja: moja ručna akcija\n- [ ] Ja: iz predloga (predlog)\n\n## Otvorena pitanja\n- Moje pitanje?"
+        );
+        assert_eq!(note.meta.id, id);
+        assert_eq!(notes::read_sidecar(&side, &id).as_deref(), Some(second), "the sidecar is Huginn's output, not the merge");
+
+        // A third rerun keeps them again (they are still not in the sidecar) and does not repeat them.
+        let (url, _rx) = fake_server(200, &reply(second));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, Some(&side))).unwrap();
+        assert_eq!(notes::read_note(&path).unwrap().summary_md, note.summary_md);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sidecar_that_cannot_be_written_does_not_fail_the_rerun() {
+        let dir = temp_dir("rerun-side-fail");
+        let path = failed_note(&dir);
+        // A file where the sidecar folder should be.
+        let blocked = dir.join("huginn");
+        std::fs::write(&blocked, "x").unwrap();
+        let (url, _rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
+        let key = || Ok(Some("sk-k".to_owned()));
+        block_on(rerun_at(&url, &settings_in(&dir), &key, &path, Some(&blocked))).unwrap();
+        assert_eq!(notes::read_note(&path).unwrap().summary_md, "## Sažetak\nDobro.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn rerun_failure_leaves_the_file_untouched() {
         let dir = temp_dir("rerun-fail");
         let path = failed_note(&dir);
@@ -1622,19 +1699,19 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
         // No key.
         let none = || Ok(None);
-        assert!(block_on(rerun_at("http://127.0.0.1:1", &settings_in(&dir), &none, &path)).is_err());
+        assert!(block_on(rerun_at("http://127.0.0.1:1", &settings_in(&dir), &none, &path, None)).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         // HTTP error.
         let (url, _rx) = fake_server(500, r#"{"type":"error","error":{"type":"api_error","message":"Overloaded"}}"#);
         let key = || Ok(Some("sk-k".to_owned()));
-        let err = block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).unwrap_err();
+        let err = block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap_err();
         assert!(err.to_string().contains("Overloaded"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         // Empty reply.
         let (url, _rx) = fake_server(200, r#"{"content":[{"type":"text","text":"  "}]}"#);
-        assert!(block_on(rerun_at(&url, &settings_in(&dir), &key, &path)).is_err());
+        assert!(block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!notes::backup_path(&path).unwrap().exists(), "no backup when nothing was replaced");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1648,20 +1725,20 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let settings = settings_in(&dir);
 
         let elsewhere = failed_note(&outside);
-        let err = block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &elsewhere)).unwrap_err();
+        let err = block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &elsewhere, None)).unwrap_err();
         assert!(matches!(err, AppError::Note { .. }), "{err}");
 
         let txt = dir.join("note.txt");
         std::fs::write(&txt, "x").unwrap();
         assert!(matches!(
-            block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &txt)).unwrap_err(),
+            block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &txt, None)).unwrap_err(),
             AppError::Note { .. }
         ));
 
         // `..` out of the folder is resolved before the check.
         let sneaky = dir.join("..").join(outside.file_name().unwrap()).join(elsewhere.file_name().unwrap());
         assert!(matches!(
-            block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &sneaky)).unwrap_err(),
+            block_on(rerun_at("http://127.0.0.1:1", &settings, &key, &sneaky, None)).unwrap_err(),
             AppError::Note { .. }
         ));
         std::fs::remove_dir_all(&dir).unwrap();

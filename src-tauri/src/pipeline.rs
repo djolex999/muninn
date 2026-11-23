@@ -680,8 +680,18 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
     // The note's date in Belgrade, so "do petka" resolves against the meeting, not today.
     let date = job.started.with_timezone(&Belgrade).date_naive();
-    let summarizer = |title: &str, transcript: &str, my_notes: &[ParsedNoteLine]| {
-        tauri::async_runtime::block_on(huginn::summarize(
+    // Huginn's own copy of each summary (M19), kept apart from the note: the raw output of the
+    // meeting or in-person summary, saved under the note's id once the note exists.
+    let huginn_dir = match huginn::sidecar_dir(app) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            eprintln!("huginn sidecar dir: {e}");
+            None
+        }
+    };
+    let raw_summary: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let summarizer = |title: &str, transcript: &str, my_notes: &[ParsedNoteLine]| -> Result<Summary, AppError> {
+        let summary = tauri::async_runtime::block_on(huginn::summarize(
             &settings,
             &keychain::get_key,
             title,
@@ -689,10 +699,12 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             &settings.vocabulary,
             date,
             my_notes,
-        ))
+        ))?;
+        *raw_summary.borrow_mut() = Some(summary.markdown.clone());
+        Ok(summary)
     };
-    let shaper = |what: Shape, title: &str, transcript: &str| {
-        tauri::async_runtime::block_on(huginn::shape(
+    let shaper = |what: Shape, title: &str, transcript: &str| -> Result<Summary, AppError> {
+        let summary = tauri::async_runtime::block_on(huginn::shape(
             &settings,
             &keychain::get_key,
             what,
@@ -700,7 +712,11 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             transcript,
             &settings.vocabulary,
             date,
-        ))
+        ))?;
+        if matches!(what, Shape::InPerson) {
+            *raw_summary.borrow_mut() = Some(summary.markdown.clone());
+        }
+        Ok(summary)
     };
     match run_job(job, &settings, &mut transcriber, &summarizer, &shaper, &mut emit) {
         Ok(path) => {
@@ -708,7 +724,12 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             let (path, replaced) = match replaces {
                 Some(old) => {
                     let outcome = settings.notes_dir().and_then(|dir| {
-                        notes::replace_note(&old, &path, &|p| crate::meetings::trash_note_in(&dir, p))
+                        notes::replace_note(
+                            &old,
+                            &path,
+                            &|p| crate::meetings::trash_note_in(&dir, p),
+                            huginn_dir.as_deref(),
+                        )
                     });
                     match outcome {
                         Ok(final_path) => (final_path, true),
@@ -726,6 +747,11 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
                 }
                 None => (path, false),
             };
+            // The raw summary, under the final note's id (a reprocessed note keeps the old id).
+            // Only when Huginn wrote one: a failed summary leaves the previous copy in place.
+            if let (Some(dir), Some(raw)) = (huginn_dir.as_deref(), raw_summary.borrow().as_deref()) {
+                huginn::save_sidecar(dir, &path, raw);
+            }
             if let Some(notice) = notepad_notice(job) {
                 if let Ok(mut notices) = shared.notices.lock() {
                     notices.insert(job.id, notice);

@@ -7,7 +7,7 @@
 // `read_note` and the `Note` fields are consumed by the meetings list (M4) and rerun (M3).
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -787,11 +787,13 @@ pub const NOTES_HEADING: &str = "## Moje beleške";
 /// `text` with only the summary region and the `summary_engine` frontmatter line replaced. The
 /// region runs from the line after `# Title` and its blank line up to, not including, the first
 /// `## Moje beleške` heading, or the transcript callout when there is none. Every other byte
-/// stays as it was.
+/// stays as it was. `sidecar` is what Huginn wrote last time (see `user_lines`): the lines the
+/// user added since are carried into the new summary.
 pub fn replace_summary_text(
     text: &str,
     new_summary_md: &str,
     engine: &str,
+    sidecar: Option<&str>,
 ) -> Result<String, AppError> {
     let new_summary = new_summary_md.trim_end();
     if new_summary.trim().is_empty() {
@@ -836,7 +838,9 @@ pub fn replace_summary_text(
     }
     let region_end = region_end
         .ok_or_else(|| note_err("note has no `## Moje beleške` heading or transcript callout"))?;
-    let new_summary = carry_ticks(&text[region_start..region_end], new_summary);
+    let old_region = &text[region_start..region_end];
+    let new_summary = carry_ticks(old_region, new_summary);
+    let new_summary = merge_user_lines(&new_summary, &user_lines(old_region, sidecar));
 
     let mut front = text[..front_end].to_owned();
     let mut line_start = 0;
@@ -896,6 +900,211 @@ fn carry_ticks(old_summary: &str, new_summary: &str) -> String {
     lines.join("\n")
 }
 
+// ---------- the user's own lines survive a rerun (M19) ----------
+
+/// Sections a user adds list lines to, in note order, then the ones after them (never merged).
+const MERGE_SECTIONS: [&str; 4] = ["Sažetak", "Odluke", "Akcije", "Otvorena pitanja"];
+const SECTION_ORDER: [&str; 5] = ["Sažetak", "Odluke", "Akcije", "Otvorena pitanja", "Follow-up mejl"];
+const PREDLOG: &str = "(predlog)";
+
+/// A list line the user put in a summary section, and the index (into `MERGE_SECTIONS`) of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserLine {
+    section: usize,
+    line: String,
+}
+
+/// Index into `SECTION_ORDER` of a `## Heading` line; `None` for any other line.
+fn heading_index(line: &str) -> Option<usize> {
+    let name = line.trim_end().strip_prefix("## ")?;
+    SECTION_ORDER.iter().position(|s| *s == name)
+}
+
+fn is_heading(line: &str) -> bool {
+    line.starts_with("## ")
+}
+
+fn is_list_item(line: &str) -> bool {
+    line.trim_start().starts_with("- ")
+}
+
+/// `line` without `<!--...-->` comments (the `<!--L:n-->` notepad links), trimmed.
+fn strip_comments(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("-->") {
+            Some(end) => rest = &rest[start + end + 3..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+/// What makes two list lines "the same line": lowercase letters and digits only, ignoring the
+/// bullet, the checkbox state, a trailing `(predlog)` and `<!--L:n-->`.
+fn normalize_line(line: &str) -> String {
+    let mut s = strip_comments(line);
+    let mut t = s.trim_start();
+    t = t.strip_prefix("- ").unwrap_or(t);
+    for boxed in ["[ ] ", "[x] ", "[X] "] {
+        if let Some(rest) = t.strip_prefix(boxed) {
+            t = rest;
+            break;
+        }
+    }
+    s = t.trim_end().to_owned();
+    if let Some(rest) = s.strip_suffix(PREDLOG) {
+        s = rest.to_owned();
+    }
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn ends_with_predlog(line: &str) -> bool {
+    strip_comments(line).ends_with(PREDLOG)
+}
+
+fn is_ticked(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("- [x] ") || t.starts_with("- [X] ")
+}
+
+/// The list lines of the four mergeable sections, with the section each belongs to. Lines under
+/// any other heading (Follow-up mejl, Moje beleške, unknown ones) are never returned.
+fn section_list_lines(summary: &str) -> Vec<(usize, &str)> {
+    let mut current = None;
+    let mut out = Vec::new();
+    for line in summary.split('\n') {
+        if is_heading(line) {
+            current = heading_index(line).filter(|i| *i < MERGE_SECTIONS.len());
+        } else if let Some(section) = current.filter(|_| is_list_item(line)) {
+            out.push((section, line.trim_end()));
+        }
+    }
+    out
+}
+
+/// The list lines of `current_summary` (the note as it is now) that the user added.
+///
+/// With `sidecar` (the markdown Huginn wrote last time) a line is the user's when its normalized
+/// text is not in the same section of the sidecar. Without one (a note made before the sidecar
+/// existed) we cannot tell hand-written lines from Huginn's, so only lines that end with
+/// `(predlog)` count: those are certainly the user's (accepted from Huginn suggests).
+pub fn user_lines(current_summary: &str, sidecar: Option<&str>) -> Vec<UserLine> {
+    let known: Option<Vec<HashSet<String>>> = sidecar.map(|raw| {
+        let mut sets = vec![HashSet::new(); MERGE_SECTIONS.len()];
+        for (section, line) in section_list_lines(raw) {
+            sets[section].insert(normalize_line(line));
+        }
+        sets
+    });
+    section_list_lines(current_summary)
+        .into_iter()
+        .filter(|(section, line)| match &known {
+            Some(sets) => !sets[*section].contains(&normalize_line(line)),
+            None => ends_with_predlog(line),
+        })
+        .map(|(section, line)| UserLine { section, line: line.to_owned() })
+        .collect()
+}
+
+/// `new_summary` with each user line at the end of its section, as it was written. A line the new
+/// section already has (same normalized text) is not repeated; if the user had ticked it, the new
+/// line is ticked. A section that is only `Nema.` gets the lines instead; a missing section is
+/// recreated in its place. With no user lines the summary is returned unchanged.
+pub fn merge_user_lines(new_summary: &str, user: &[UserLine]) -> String {
+    if user.is_empty() {
+        return new_summary.to_owned();
+    }
+    let mut lines: Vec<String> = new_summary.split('\n').map(str::to_owned).collect();
+    for u in user {
+        let heading = lines.iter().position(|l| heading_index(l) == Some(u.section));
+        let Some(h) = heading else {
+            // Before the first later known section, else at the end.
+            let block = [format!("## {}", MERGE_SECTIONS[u.section]), String::new(), u.line.clone(), String::new()];
+            match lines.iter().position(|l| heading_index(l).is_some_and(|i| i > u.section)) {
+                Some(at) => {
+                    lines.splice(at..at, block);
+                }
+                None => {
+                    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                        lines.pop();
+                    }
+                    lines.push(String::new());
+                    lines.extend(block.into_iter().take(3));
+                }
+            }
+            continue;
+        };
+        let end = lines[h + 1..].iter().position(|l| is_heading(l)).map_or(lines.len(), |p| h + 1 + p);
+        let wanted = normalize_line(&u.line);
+        if let Some(i) = (h + 1..end).find(|i| is_list_item(&lines[*i]) && normalize_line(&lines[*i]) == wanted) {
+            if is_ticked(&u.line) {
+                let indent = lines[i].len() - lines[i].trim_start().len();
+                if lines[i][indent..].starts_with("- [ ] ") {
+                    lines[i].replace_range(indent + 3..indent + 4, "x");
+                }
+            }
+            continue;
+        }
+        let filled: Vec<usize> = (h + 1..end).filter(|i| !lines[*i].trim().is_empty()).collect();
+        match filled.as_slice() {
+            [only] if lines[*only].trim() == "Nema." => lines[*only] = u.line.clone(),
+            [] => {
+                // Empty body: a blank line under the heading, the line, and a blank line before
+                // whatever heading follows.
+                let blank_after = lines.get(h + 1).is_some_and(|l| l.trim().is_empty());
+                let at = if blank_after { h + 2 } else { h + 1 };
+                let mut add = Vec::new();
+                if !blank_after {
+                    add.push(String::new());
+                }
+                add.push(u.line.clone());
+                if lines.get(at).is_some() {
+                    add.push(String::new());
+                }
+                lines.splice(at..at, add);
+            }
+            [.., last] => lines.insert(last + 1, u.line.clone()),
+        }
+    }
+    lines.join("\n")
+}
+
+// ---------- Huginn's own summary, kept aside ----------
+
+/// `<dir>/<id>.md`, for an id of the contract's shape (ASCII letters, digits, hyphens). The id is
+/// hand-editable frontmatter, so anything else could name a file outside `dir` and gets `None`.
+fn sidecar_file(dir: &Path, id: &str) -> Option<PathBuf> {
+    let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| dir.join(format!("{id}.md")))
+}
+
+/// Huginn's last summary for the note with this `id`, if one was saved.
+pub fn read_sidecar(dir: &Path, id: &str) -> Option<String> {
+    std::fs::read_to_string(sidecar_file(dir, id)?).ok()
+}
+
+/// Saves Huginn's exact markdown for the note with this `id`, atomically. The id does not change
+/// on a rename or a reprocess, so the file keeps matching its note.
+pub fn write_sidecar(dir: &Path, id: &str, raw_summary: &str) -> Result<(), AppError> {
+    let path = sidecar_file(dir, id).ok_or_else(|| note_err(format!("`{id}` is not a usable note id")))?;
+    std::fs::create_dir_all(dir).map_err(|e| AppError::io(format!("{}: {e}", dir.display())))?;
+    write_atomic(&path, raw_summary)
+}
+
+/// `write_sidecar` for the note at `note_path`, keyed by the `id` in its frontmatter.
+pub fn write_sidecar_for_note(dir: &Path, note_path: &Path, raw_summary: &str) -> Result<(), AppError> {
+    let text = std::fs::read_to_string(note_path)
+        .map_err(|e| AppError::io(format!("{}: {e}", note_path.display())))?;
+    write_sidecar(dir, &parse_note_loose(&text)?.meta.id, raw_summary)
+}
+
 /// The hidden copy of a note taken right before its summary is replaced: `.<name>.bak` next to
 /// it. Only the latest copy is kept.
 pub fn backup_path(path: &Path) -> Result<PathBuf, AppError> {
@@ -910,11 +1119,20 @@ pub fn backup_path(path: &Path) -> Result<PathBuf, AppError> {
 /// hand edits included, is first copied to `backup_path`; if that copy fails nothing is replaced.
 /// Atomic: the new text goes to a temp file in the same folder, then is renamed over the note. On
 /// any error the note is untouched.
-pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Result<(), AppError> {
+///
+/// `huginn_dir` is where Huginn's sidecars live: the one for this note's `id` tells which lines
+/// are the user's (see `user_lines`). `None` or no sidecar: only `(predlog)` lines are kept.
+pub fn replace_summary(
+    path: &Path,
+    new_summary_md: &str,
+    engine: &str,
+    huginn_dir: Option<&Path>,
+) -> Result<(), AppError> {
     let _guard = lock_note_writes();
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
-    let updated = replace_summary_text(&text, new_summary_md, engine)?;
+    let sidecar = huginn_dir.zip(parse_note_loose(&text).ok()).and_then(|(dir, note)| read_sidecar(dir, &note.meta.id));
+    let updated = replace_summary_text(&text, new_summary_md, engine, sidecar.as_deref())?;
     let backup = backup_path(path)?;
     write_atomic(&backup, &text)?;
     write_atomic(path, &updated)
@@ -925,13 +1143,14 @@ pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Resul
 /// owner and text still match) and its `## Moje beleške` lines. The old file goes through
 /// `remove_old` (the Trash in the app), then the merged note takes the old file name.
 ///
-/// Under the note-write lock. Nothing is lost on an error: before the old note is removed a
+/// `huginn_dir` as for `replace_summary`. Under the note-write lock. Nothing is lost on an error: before the old note is removed a
 /// failure leaves both files as they were (`new_path` is put back as written); after it, the merged
 /// note is still complete at `new_path` and the error says so.
 pub fn replace_note(
     old_path: &Path,
     new_path: &Path,
     remove_old: &dyn Fn(&Path) -> Result<(), AppError>,
+    huginn_dir: Option<&Path>,
 ) -> Result<PathBuf, AppError> {
     if old_path == new_path {
         return Ok(new_path.to_owned());
@@ -950,6 +1169,9 @@ pub fn replace_note(
     }
     meta.project = old.meta.project.clone();
     let summary = carry_ticks(&old.summary_md, &new.summary_md);
+    // The same merge as a rerun: the old note's own lines, told apart by its sidecar.
+    let sidecar = huginn_dir.and_then(|dir| read_sidecar(dir, &old.meta.id));
+    let summary = merge_user_lines(&summary, &user_lines(&old.summary_md, sidecar.as_deref()));
     let merged = render_note_with_section(
         &meta,
         &summary,
@@ -1475,7 +1697,7 @@ Tekst.\n\
     #[test]
     fn replace_summary_changes_only_the_summary_and_the_engine_line() {
         let old = render_note(&meta_with(Some("claude")), OLD_SUMMARY, TRANSCRIPT);
-        let new = replace_summary_text(&old, NEW_SUMMARY, "ollama").unwrap();
+        let new = replace_summary_text(&old, NEW_SUMMARY, "ollama", None).unwrap();
         // Golden: exactly the note the writer would have produced with the new summary.
         assert_eq!(new, render_note(&meta_with(Some("ollama")), NEW_SUMMARY, TRANSCRIPT));
         assert!(new.contains("summary_engine: ollama\n"));
@@ -1488,7 +1710,7 @@ Tekst.\n\
     fn replace_summary_sets_a_null_engine() {
         let old = render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT);
         assert!(old.contains("summary_engine: null\n"));
-        let new = replace_summary_text(&old, NEW_SUMMARY, "claude").unwrap();
+        let new = replace_summary_text(&old, NEW_SUMMARY, "claude", None).unwrap();
         assert_eq!(new, render_note(&meta_with(Some("claude")), NEW_SUMMARY, TRANSCRIPT));
     }
 
@@ -1496,7 +1718,7 @@ Tekst.\n\
     fn replace_summary_keeps_a_notepad_section_byte_for_byte() {
         let notes = "## Moje beleške\n\nmoje *beleške*\n- tačka\n\n## Još jedan naslov\nnešto";
         let old = render_note(&meta_with(Some("claude")), &format!("{OLD_SUMMARY}\n\n{notes}"), TRANSCRIPT);
-        let new = replace_summary_text(&old, NEW_SUMMARY, "claude").unwrap();
+        let new = replace_summary_text(&old, NEW_SUMMARY, "claude", None).unwrap();
         let expected = render_note(&meta_with(Some("claude")), &format!("{}\n\n{notes}", NEW_SUMMARY.trim_end()), TRANSCRIPT);
         assert_eq!(new, expected);
         assert!(new.contains(notes));
@@ -1506,7 +1728,7 @@ Tekst.\n\
     fn replace_summary_never_swallows_a_transcript_below_a_moved_notepad() {
         // Notepad heading after the callout: the callout still ends the region.
         let old = format!("{}\n## Moje beleške\nx\n", render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT));
-        let new = replace_summary_text(&old, NEW_SUMMARY, "claude").unwrap();
+        let new = replace_summary_text(&old, NEW_SUMMARY, "claude", None).unwrap();
         assert!(new.contains("> [!note]- Transkript\n> [00:00] Oni: Zdravo"));
         assert!(new.ends_with("\n## Moje beleške\nx\n"));
     }
@@ -1516,7 +1738,7 @@ Tekst.\n\
         let old_summary = "## Sažetak\n\nStaro.\n\n## Akcije\n- [x] Ja: poslati (rok: 2026-11-19) <!--L:2-->\n- [X] Oni: platiti\n- [x] Ja: dupla\n- [ ] Ja: otvoreno\n";
         let old = render_note(&meta_with(Some("claude")), old_summary, TRANSCRIPT);
         let new_summary = "## Sažetak\n\nNovo.\n\n## Akcije\n- [ ] Ja: poslati (rok: 2026-11-20)\n- [ ] Ja: platiti\n- [ ] Ja: dupla\n- [ ] Ja: dupla\n- [ ] Ja: otvoreno\n  - [ ] Oni: platiti\n";
-        let new = replace_summary_text(&old, new_summary, "claude").unwrap();
+        let new = replace_summary_text(&old, new_summary, "claude", None).unwrap();
         // Golden: same text ticked (due date and line link ignored), owner must match, each old
         // tick used once, open stays open, indented lines count.
         let expected = "## Sažetak\n\nNovo.\n\n## Akcije\n- [x] Ja: poslati (rok: 2026-11-20)\n- [ ] Ja: platiti\n- [x] Ja: dupla\n- [ ] Ja: dupla\n- [ ] Ja: otvoreno\n  - [x] Oni: platiti\n";
@@ -1555,7 +1777,7 @@ Tekst.\n\
             removed.borrow_mut().push(p.to_owned());
             std::fs::remove_file(p).map_err(AppError::io)
         };
-        let path = replace_note(&old, &new, &trash).unwrap();
+        let path = replace_note(&old, &new, &trash, None).unwrap();
         assert_eq!(path, old, "the new note takes the old file name");
         assert_eq!(*removed.borrow(), vec![old.clone()], "the old note was handed to the remover");
         assert!(!new.exists(), "no ` 2` file is left");
@@ -1579,7 +1801,7 @@ Tekst.\n\
         let (dir, old, new) = replace_fixture("replace-fail");
         let (old_before, new_before) = (std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap());
         let refuse = |_: &Path| -> Result<(), AppError> { Err(AppError::io("Trash is full")) };
-        let err = replace_note(&old, &new, &refuse).unwrap_err();
+        let err = replace_note(&old, &new, &refuse, None).unwrap_err();
         assert!(err.to_string().contains("Trash is full"));
         assert_eq!(std::fs::read(&old).unwrap(), old_before, "old note untouched");
         assert_eq!(std::fs::read(&new).unwrap(), new_before, "new note put back as written");
@@ -1592,7 +1814,7 @@ Tekst.\n\
         std::fs::write(&new, "not a note").unwrap();
         let old_before = std::fs::read(&old).unwrap();
         let never = |_: &Path| -> Result<(), AppError> { panic!("must not remove the old note") };
-        assert!(replace_note(&old, &new, &never).is_err());
+        assert!(replace_note(&old, &new, &never, None).is_err());
         assert_eq!(std::fs::read(&old).unwrap(), old_before);
         assert!(new.exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -1607,7 +1829,7 @@ Tekst.\n\
         let hand_edited = std::fs::read_to_string(&path).unwrap().replace("Sažetak nije uspeo", "Ručno napisano");
         std::fs::write(&path, &hand_edited).unwrap();
 
-        replace_summary(&path, NEW_SUMMARY, "claude").unwrap();
+        replace_summary(&path, NEW_SUMMARY, "claude", None).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let backup = dir.join(format!(".{name}.bak"));
         assert_eq!(backup_path(&path).unwrap(), backup);
@@ -1620,10 +1842,10 @@ Tekst.\n\
     #[test]
     fn replace_summary_refuses_notes_it_cannot_place() {
         let old = render_note(&meta_with(None), OLD_SUMMARY, TRANSCRIPT);
-        assert!(replace_summary_text(&old, "  \n", "claude").is_err());
-        assert!(replace_summary_text("# no frontmatter\n", "S", "claude").is_err());
+        assert!(replace_summary_text(&old, "  \n", "claude", None).is_err());
+        assert!(replace_summary_text("# no frontmatter\n", "S", "claude", None).is_err());
         let no_marker = old.replace("> [!note]- Transkript", "> [!note]- Drugo");
-        assert!(replace_summary_text(&no_marker, "S", "claude").is_err());
+        assert!(replace_summary_text(&no_marker, "S", "claude", None).is_err());
     }
 
     // ---------- notepad section ----------
@@ -1775,7 +1997,7 @@ Tekst.\n\
     fn replace_summary_keeps_the_rendered_notepad_section() {
         let meta = meta_with(Some("claude"));
         let old = render_note_with_notes(&meta, OLD_SUMMARY, &pad_lines(), TRANSCRIPT);
-        let new = replace_summary_text(&old, NEW_SUMMARY, "ollama").unwrap();
+        let new = replace_summary_text(&old, NEW_SUMMARY, "ollama", None).unwrap();
         let expected = render_note_with_notes(&meta_with(Some("ollama")), NEW_SUMMARY, &pad_lines(), TRANSCRIPT);
         assert_eq!(new, expected);
         let note = parse_note(&new).unwrap();
@@ -1799,7 +2021,7 @@ Tekst.\n\
     fn replace_summary_on_disk_is_atomic_and_leaves_no_temp_file() {
         let dir = temp_dir("replace");
         let path = write_note(&dir, started(), &meta_with(Some("claude")), OLD_SUMMARY, TRANSCRIPT).unwrap();
-        replace_summary(&path, NEW_SUMMARY, "ollama").unwrap();
+        replace_summary(&path, NEW_SUMMARY, "ollama", None).unwrap();
         let note = read_note(&path).unwrap();
         assert_eq!(note.summary_md, NEW_SUMMARY.trim());
         assert_eq!(note.meta.summary_engine.as_deref(), Some("ollama"));
@@ -1812,7 +2034,7 @@ Tekst.\n\
 
         // A refused rewrite leaves the file as it was.
         let before = std::fs::read(&path).unwrap();
-        assert!(replace_summary(&path, "", "claude").is_err());
+        assert!(replace_summary(&path, "", "claude", None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2085,5 +2307,135 @@ Tekst.\n\
         let out = rename_speaker_text(&text, "Govornik", "Marko");
         // The frontmatter markers are `---\n`, so a CRLF file is not a note we write: refused.
         assert!(out.is_err());
+    }
+
+    // ---------- the user's own lines survive a rerun (M19) ----------
+
+    /// What Huginn wrote the first time (the sidecar).
+    const HUGINN_RAW: &str = "## Sažetak\n\nStaro.\n\n## Odluke\n\n- Stara odluka\n\n## Akcije\n\n- [ ] Ja: poslati ponudu\n- [ ] Oni: stara akcija\n\n## Otvorena pitanja\n\nNema.\n\n## Follow-up mejl\n\nZdravo.";
+    /// The note after the user worked in it: Huginn's lines, one ticked, plus hand-added ones.
+    const USER_EDITED: &str = "## Sažetak\n\nStaro.\n\n## Odluke\n\n- Stara odluka\n- Ručna odluka\n\n## Akcije\n\n- [x] Ja: poslati ponudu <!--L:3-->\n- [ ] Oni: stara akcija\n- [x] Ja: ručna akcija\n- [ ] Oni: iz predloga (predlog)\n\n## Otvorena pitanja\n\n- Ručno pitanje?\n\n## Follow-up mejl\n\nZdravo.\n- ne spaja se";
+    const NEW_RAW: &str = "## Sažetak\n\nNovo.\n\n## Odluke\n\n- Nova odluka\n\n## Akcije\n\n- [ ] Ja: poslati ponudu\n- [ ] Ja: nova akcija\n\n## Otvorena pitanja\n\nNema.\n\n## Follow-up mejl\n\nNovi mejl.";
+
+    fn rerun_text(current: &str, new: &str, sidecar: Option<&str>) -> String {
+        let old = render_note(&meta_with(Some("claude")), current, TRANSCRIPT);
+        let out = replace_summary_text(&old, new, "claude", sidecar).unwrap();
+        parse_note(&out).unwrap().summary_md
+    }
+
+    #[test]
+    fn a_rerun_keeps_hand_added_lines_and_drops_huginns_old_ones() {
+        let summary = rerun_text(USER_EDITED, NEW_RAW, Some(HUGINN_RAW));
+        let expected = "## Sažetak\n\nNovo.\n\n## Odluke\n\n- Nova odluka\n- Ručna odluka\n\n## Akcije\n\n- [x] Ja: poslati ponudu\n- [ ] Ja: nova akcija\n- [x] Ja: ručna akcija\n- [ ] Oni: iz predloga (predlog)\n\n## Otvorena pitanja\n\n- Ručno pitanje?\n\n## Follow-up mejl\n\nNovi mejl.";
+        // Golden: a ticked hand-added action stays ticked, a `(predlog)` line and a question keep
+        // their section, Huginn's "stara akcija" and "Stara odluka" are gone, Follow-up is new.
+        assert_eq!(summary, expected);
+        assert!(!summary.contains("ne spaja se"), "Follow-up mejl lines are never user lines");
+    }
+
+    #[test]
+    fn a_user_line_equal_to_a_new_line_is_not_repeated_and_its_tick_moves() {
+        let current = "## Akcije\n\n- [x] Ja: Nova akcija. (predlog) <!--L:1-->\n- [ ] Ja: druga (predlog)\n";
+        let new = "## Akcije\n\n- [ ] Ja: nova akcija\n  - [ ] Ja: druga\n";
+        let summary = rerun_text(current, new, Some("## Akcije\n\n- [ ] Ja: nešto drugo\n"));
+        // Same normalized text: kept once, the new line takes the tick; the indented twin too.
+        assert_eq!(summary, "## Akcije\n\n- [x] Ja: nova akcija\n  - [ ] Ja: druga");
+    }
+
+    #[test]
+    fn nema_is_replaced_by_user_lines_and_a_missing_section_is_recreated_in_order() {
+        let current = "## Sažetak\n\nS.\n\n## Odluke\n\n- Ručna odluka\n\n## Otvorena pitanja\n\n- Ručno pitanje?\n\n## Akcije\n\n- [ ] Ja: ručno\n";
+        let new = "## Sažetak\n\nNovo.\n\n## Odluke\n\nNema.\n\n## Follow-up mejl\n\nMejl.";
+        let summary = rerun_text(current, new, Some("## Sažetak\n\nS.\n"));
+        assert_eq!(
+            summary,
+            "## Sažetak\n\nNovo.\n\n## Odluke\n\n- Ručna odluka\n\n## Akcije\n\n- [ ] Ja: ručno\n\n## Otvorena pitanja\n\n- Ručno pitanje?\n\n## Follow-up mejl\n\nMejl."
+        );
+        // Missing sections at the end of the text, and an empty section, are filled too.
+        let only_summary = rerun_text(current, "## Sažetak\n\nNovo.\n\n## Odluke\n", Some("## Sažetak\n\nS.\n"));
+        assert_eq!(
+            only_summary,
+            "## Sažetak\n\nNovo.\n\n## Odluke\n\n- Ručna odluka\n\n## Akcije\n\n- [ ] Ja: ručno\n\n## Otvorena pitanja\n\n- Ručno pitanje?"
+        );
+    }
+
+    #[test]
+    fn without_a_sidecar_only_predlog_lines_are_kept() {
+        let current = "## Odluke\n\n- Ručna odluka\n\n## Akcije\n\n- [ ] Ja: ručno\n- [x] Oni: iz predloga (predlog)\n";
+        let new = "## Odluke\n\nNema.\n\n## Akcije\n\n- [ ] Ja: novo\n";
+        assert_eq!(
+            rerun_text(current, new, None),
+            "## Odluke\n\nNema.\n\n## Akcije\n\n- [ ] Ja: novo\n- [x] Oni: iz predloga (predlog)"
+        );
+        // With no user lines the new summary comes back byte for byte.
+        assert_eq!(merge_user_lines(NEW_RAW, &[]), NEW_RAW);
+        assert_eq!(rerun_text(HUGINN_RAW, NEW_RAW, Some(HUGINN_RAW)), NEW_RAW);
+    }
+
+    #[test]
+    fn sidecars_are_keyed_by_id_atomic_and_survive_a_rename() {
+        let dir = temp_dir("sidecar");
+        let side = dir.join("huginn");
+        let path = write_note(&dir, started(), &meta_with(Some("claude")), HUGINN_RAW, TRANSCRIPT).unwrap();
+        write_sidecar_for_note(&side, &path, HUGINN_RAW).unwrap();
+        let id = read_note(&path).unwrap().meta.id;
+        assert_eq!(id, "2026-11-17-1405-rivian-prep");
+        assert_eq!(read_sidecar(&side, &id).as_deref(), Some(HUGINN_RAW));
+        assert!(leftovers(&side).is_empty(), "no temp file is left");
+
+        // A rename changes the title and the file name, never the id.
+        let renamed = retitle_text(&std::fs::read_to_string(&path).unwrap(), "Nešto drugo").unwrap();
+        let moved = dir.join("2026-11-17 1405 Nešto drugo.md");
+        std::fs::write(&moved, renamed).unwrap();
+        assert_eq!(read_note(&moved).unwrap().meta.id, id);
+        assert_eq!(read_sidecar(&side, &read_note(&moved).unwrap().meta.id).as_deref(), Some(HUGINN_RAW));
+
+        // The id is hand-editable: nothing that could leave the folder is used.
+        for bad in ["", "../x", "a/b", "a b", "č"] {
+            assert!(write_sidecar(&side, bad, "x").is_err(), "{bad:?}");
+            assert_eq!(read_sidecar(&side, bad), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_summary_on_disk_uses_the_sidecar_of_the_notes_id() {
+        let dir = temp_dir("rs-side");
+        let side = dir.join("huginn");
+        let path = write_note(&dir, started(), &meta_with(Some("claude")), USER_EDITED, TRANSCRIPT).unwrap();
+        write_sidecar_for_note(&side, &path, HUGINN_RAW).unwrap();
+        replace_summary(&path, NEW_RAW, "claude", Some(&side)).unwrap();
+        let summary = read_note(&path).unwrap().summary_md;
+        assert!(summary.contains("- Ručna odluka") && summary.contains("- [x] Ja: ručna akcija"));
+        assert!(!summary.contains("stara akcija"));
+        // The same call without the sidecar keeps only the `(predlog)` line.
+        let path2 = write_note(&dir, started(), &meta_with(Some("claude")), USER_EDITED, TRANSCRIPT).unwrap();
+        replace_summary(&path2, NEW_RAW, "claude", Some(&dir.join("elsewhere"))).unwrap();
+        let summary = read_note(&path2).unwrap().summary_md;
+        assert!(summary.contains("- [ ] Oni: iz predloga (predlog)") && !summary.contains("ručna"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reprocess_replace_merges_the_same_user_lines() {
+        let dir = temp_dir("replace-user");
+        std::fs::create_dir_all(&dir).unwrap();
+        let side = dir.join("huginn");
+        let mut old_meta = meta_with(Some("claude"));
+        old_meta.id = "old-id".to_owned();
+        let old = dir.join("2026-11-17 1405 Rivian prep.md");
+        std::fs::write(&old, render_note(&old_meta, USER_EDITED, "[00:00] Oni: staro")).unwrap();
+        write_sidecar(&side, "old-id", HUGINN_RAW).unwrap();
+        let mut new_meta = meta_with(Some("claude"));
+        new_meta.id = "new-id".to_owned();
+        let new = dir.join("2026-11-17 1405 Rivian prep 2.md");
+        std::fs::write(&new, render_note(&new_meta, NEW_RAW, "[00:00] Oni: novo")).unwrap();
+
+        let trash = |p: &Path| std::fs::remove_file(p).map_err(AppError::io);
+        let path = replace_note(&old, &new, &trash, Some(&side)).unwrap();
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.meta.id, "old-id");
+        assert_eq!(note.summary_md, rerun_text(USER_EDITED, NEW_RAW, Some(HUGINN_RAW)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
