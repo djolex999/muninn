@@ -1,8 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { commands, type NoteView_Serialize, type SuggestSection, type Suggestions_Serialize } from "../bindings";
+import {
+  commands,
+  events,
+  type NoteView_Serialize,
+  type Stage,
+  type SuggestSection,
+  type Suggestions_Serialize,
+} from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
 import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
@@ -344,8 +351,119 @@ function NoteTitle({ note }: { note: NoteView_Serialize }) {
   );
 }
 
+const REPROCESS_KEY = "reprocess-blocked";
+
+/** What the header shows while a reprocess job runs; null for a stage that ends it. */
+function progressText(stage: Stage): string | null {
+  switch (stage.stage) {
+    case "AudioSaved":
+      return "Starting…";
+    case "Transcribing":
+      return `Transcribing… ${stage.percent}%`;
+    case "Summarizing":
+      return "Summarizing…";
+    case "WritingNote":
+      return "Writing the note…";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Reprocess state for one note: why it is disabled, the running job's progress, and a failure.
+ * The pipeline events carry no note path, so while one reprocess runs the next job update is
+ * taken to be its own (a recording that ends at the same moment can show up here for a second).
+ */
+function useReprocess(note: NoteView_Serialize) {
+  const client = useQueryClient();
+  const [progress, setProgress] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const blocked = useQuery({
+    queryKey: [REPROCESS_KEY, note.raw_path],
+    queryFn: () => commands.reprocessBlockedReason(note.raw_path),
+  });
+  const start = useMutation({
+    mutationFn: () => commands.reprocessNote(note.raw_path),
+    onMutate: () => {
+      setFailure(null);
+      setProgress("Starting…");
+    },
+    onError: () => setProgress(null),
+  });
+  const running = progress !== null;
+  useEffect(() => {
+    if (!running) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void events.pipelineUpdate
+      .listen((e) => {
+        const stage = e.payload.stage;
+        const text = progressText(stage);
+        if (text !== null) {
+          setProgress(text);
+          return;
+        }
+        setProgress(null);
+        if (stage.stage === "Done") {
+          // The new note has the old one's file name: reload it, and the list.
+          void client.invalidateQueries({ queryKey: [NOTE_KEY] });
+          void client.invalidateQueries({ queryKey: [NOTES_KEY] });
+          void client.invalidateQueries({ queryKey: [REPROCESS_KEY] });
+        } else if (stage.stage === "Failed") {
+          setFailure(stage.message);
+        } else if (stage.stage === "Cancelled") {
+          setFailure("Reprocess was cancelled. The note is unchanged.");
+        } else if (stage.stage === "ModelMissing") {
+          setFailure("The speech model is missing. Download it in Settings, then try again. The note is unchanged.");
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [running, client]);
+  return { blocked: blocked.data ?? null, progress, failure, start, running };
+}
+
+function mmss(totalSeconds: number): string {
+  const m = Math.floor(totalSeconds / 60);
+  const s = totalSeconds % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+/** The note's own lines: on screen they live in Notes & Enhance, so this block only prints. */
+function PrintNotes({ note }: { note: NoteView_Serialize }) {
+  if (note.my_notes.length === 0) return null;
+  return (
+    <section className="mt-sec mt-print-only">
+      <h2 className="mt-sec__title">Moje beleške</h2>
+      <ul className="mt-print-notes">
+        {note.my_notes.map((l, i) => (
+          <li key={i}>
+            [{mmss(l.ts_s)}] {l.kind === "Moment" ? "{moment} " : l.tag !== null ? `{${l.tag.toLowerCase()}} ` : ""}
+            {l.text}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: SuggestState) => void }) {
   const client = useQueryClient();
+  const reprocess = useReprocess(note);
+  const [confirmingReprocess, setConfirmingReprocess] = useState(false);
+  const exportPdf = useMutation({
+    mutationFn: () => {
+      // The print dialog suggests the page title as the PDF name.
+      document.title = note.title;
+      return commands.printNote();
+    },
+  });
   const suggestions = useMutation({
     mutationFn: () => commands.suggestForNote(note.raw_path),
     onSuccess: (data) => {
@@ -389,7 +507,15 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
     languageName(note.language),
     engine,
   ].filter((p): p is string => p !== null && p !== "");
-  const error = rerun.error ?? suggestions.error ?? reveal.error ?? obsidian.error ?? draft.error ?? trash.error;
+  const error =
+    rerun.error ??
+    suggestions.error ??
+    reveal.error ??
+    obsidian.error ??
+    draft.error ??
+    trash.error ??
+    reprocess.start.error ??
+    exportPdf.error;
 
   return (
     <header className="mt-note__head">
@@ -414,6 +540,32 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           ) : (
             "Rerun summary"
           )}
+        </button>
+        <button
+          className="mt-btn"
+          onClick={() => setConfirmingReprocess(true)}
+          disabled={reprocess.blocked !== null || reprocess.running || confirmingReprocess || rerun.isPending}
+          title={
+            reprocess.blocked ??
+            "Transcribes and summarizes the meeting again from the recording. The current note goes to the Trash."
+          }
+        >
+          {reprocess.running ? (
+            <>
+              <span className="mt-spinner" aria-hidden="true" />
+              {reprocess.progress}
+            </>
+          ) : (
+            "Reprocess"
+          )}
+        </button>
+        <button
+          className="mt-btn"
+          onClick={() => exportPdf.mutate()}
+          disabled={exportPdf.isPending}
+          title="Opens the print dialog: choose Save as PDF."
+        >
+          Export PDF
         </button>
         <button
           className="mt-btn"
@@ -471,6 +623,28 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           </button>
         </div>
       )}
+      {reprocess.blocked !== null && <p className="mt-hint">Reprocess unavailable: {reprocess.blocked}.</p>}
+      {confirmingReprocess && (
+        <div className="mt-confirm" role="alertdialog" aria-label="Reprocess this meeting?">
+          <p>
+            Transcribe and summarize this meeting again from the recording? The current note goes to the Trash; ticked
+            actions are kept.
+          </p>
+          <button
+            className="mt-btn mt-btn--primary"
+            onClick={() => {
+              setConfirmingReprocess(false);
+              reprocess.start.mutate();
+            }}
+          >
+            Reprocess
+          </button>{" "}
+          <button className="mt-btn" onClick={() => setConfirmingReprocess(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {reprocess.failure !== null && <p className="mt-error">{reprocess.failure}</p>}
       {confirming && (
         <div className="mt-confirm" role="alertdialog" aria-label="Rerun summary?">
           <p>{RERUN_WARNING}</p>
@@ -522,6 +696,7 @@ export function NoteViewPane({ path }: { path: string }) {
           />
         )}
         <Summary markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
+        <PrintNotes note={n} />
         <People note={n} />
         <details className="mt-transcript">
           <summary>Transkript · {n.duration_min} min</summary>

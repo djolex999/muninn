@@ -123,7 +123,10 @@ fn render_my_note(line: &ParsedNoteLine) -> String {
 
 /// The `## Moje beleške` section, or `None` when there is nothing to write.
 fn render_my_notes_section(lines: &[NoteLine]) -> Option<String> {
-    let parsed = ParsedNoteLine::from_lines(lines);
+    render_parsed_notes_section(&ParsedNoteLine::from_lines(lines))
+}
+
+fn render_parsed_notes_section(parsed: &[ParsedNoteLine]) -> Option<String> {
     if parsed.is_empty() {
         return None;
     }
@@ -422,7 +425,17 @@ pub fn render_note_with_notes(
     my_lines: &[NoteLine],
     transcript: &str,
 ) -> String {
-    let summary_block = match render_my_notes_section(my_lines) {
+    render_note_with_section(meta, summary_md, render_my_notes_section(my_lines), transcript)
+}
+
+/// `render_note_with_notes` with the notepad section already rendered (or `None`).
+fn render_note_with_section(
+    meta: &NoteMeta,
+    summary_md: &str,
+    notes_section: Option<String>,
+    transcript: &str,
+) -> String {
+    let summary_block = match notes_section {
         Some(section) => format!("{}\n\n{section}", summary_md.trim_end()),
         None => summary_md.trim_end().to_owned(),
     };
@@ -905,6 +918,57 @@ pub fn replace_summary(path: &Path, new_summary_md: &str, engine: &str) -> Resul
     let backup = backup_path(path)?;
     write_atomic(&backup, &text)?;
     write_atomic(path, &updated)
+}
+
+/// Puts the note a reprocess just wrote (`new_path`) in the place of the finished one
+/// (`old_path`): the new text, with the old note's `id` and `project`, its ticked actions (where
+/// owner and text still match) and its `## Moje beleške` lines. The old file goes through
+/// `remove_old` (the Trash in the app), then the merged note takes the old file name.
+///
+/// Under the note-write lock. Nothing is lost on an error: before the old note is removed a
+/// failure leaves both files as they were (`new_path` is put back as written); after it, the merged
+/// note is still complete at `new_path` and the error says so.
+pub fn replace_note(
+    old_path: &Path,
+    new_path: &Path,
+    remove_old: &dyn Fn(&Path) -> Result<(), AppError>,
+) -> Result<PathBuf, AppError> {
+    if old_path == new_path {
+        return Ok(new_path.to_owned());
+    }
+    let _guard = lock_note_writes();
+    let read = |p: &Path| {
+        std::fs::read_to_string(p).map_err(|e| AppError::io(format!("{}: {e}", p.display())))
+    };
+    let (old_text, new_text) = (read(old_path)?, read(new_path)?);
+    let old = parse_note_loose(&old_text)?;
+    let new = parse_note(&new_text)?;
+
+    let mut meta = new.meta.clone();
+    if !old.meta.id.is_empty() {
+        meta.id = old.meta.id.clone();
+    }
+    meta.project = old.meta.project.clone();
+    let summary = carry_ticks(&old.summary_md, &new.summary_md);
+    let merged = render_note_with_section(
+        &meta,
+        &summary,
+        render_parsed_notes_section(&old.my_notes),
+        &new.transcript,
+    );
+
+    write_atomic(new_path, &merged)?;
+    if let Err(e) = remove_old(old_path) {
+        let _ = write_atomic(new_path, &new_text);
+        return Err(e);
+    }
+    std::fs::rename(new_path, old_path).map_err(|e| {
+        note_err(format!(
+            "the old note is in the Trash, but the new one could not take its name ({e}); it is at {}",
+            new_path.display()
+        ))
+    })?;
+    Ok(old_path.to_owned())
 }
 
 /// `text` with `## <heading>\n\n<body>\n\n` inserted right before the transcript callout; every
@@ -1457,6 +1521,81 @@ Tekst.\n\
         // tick used once, open stays open, indented lines count.
         let expected = "## Sažetak\n\nNovo.\n\n## Akcije\n- [x] Ja: poslati (rok: 2026-11-20)\n- [ ] Ja: platiti\n- [x] Ja: dupla\n- [ ] Ja: dupla\n- [ ] Ja: otvoreno\n  - [x] Oni: platiti\n";
         assert_eq!(new, render_note(&meta_with(Some("claude")), expected, TRANSCRIPT));
+    }
+
+    /// An old finished note (id `old-id`, a project, two notepad lines, one ticked action) and the
+    /// note a reprocess wrote next to it (`... 2.md`, its own id, a fresh summary).
+    fn replace_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = temp_dir(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut old_meta = meta_with(Some("claude"));
+        old_meta.id = "old-id".to_owned();
+        old_meta.project = Some("Rivian".to_owned());
+        let my = [
+            ParsedNoteLine { ts_s: 12, tag: None, kind: LineKind::Text, text: "moja beleška".to_owned() },
+            ParsedNoteLine { ts_s: 70, tag: Some(Tag::Decision), kind: LineKind::Text, text: "odluka".to_owned() },
+        ];
+        let old_summary = "## Sažetak\n\nStaro.\n\n## Akcije\n- [x] Ja: poslati\n- [ ] Oni: platiti\n";
+        let old_text = render_note_with_section(&old_meta, old_summary, render_parsed_notes_section(&my), "[00:00] Oni: staro");
+        let new_summary = "## Sažetak\n\nNovo.\n\n## Akcije\n- [ ] Ja: poslati\n- [ ] Oni: platiti\n- [ ] Ja: novo\n";
+        let mut new_meta = meta_with(Some("claude"));
+        new_meta.id = "new-id".to_owned();
+        let new_text = render_note(&new_meta, new_summary, "[00:00] Oni: novo\n[00:09] Oni: drugi glas");
+        let (old, new) = (dir.join("2026-11-17 1405 Rivian prep.md"), dir.join("2026-11-17 1405 Rivian prep 2.md"));
+        std::fs::write(&old, old_text).unwrap();
+        std::fs::write(&new, new_text).unwrap();
+        (dir, old, new)
+    }
+
+    #[test]
+    fn replace_note_keeps_ticks_notes_id_and_the_old_file_name() {
+        let (dir, old, new) = replace_fixture("replace-ok");
+        let removed = std::cell::RefCell::new(Vec::new());
+        let trash = |p: &Path| -> Result<(), AppError> {
+            removed.borrow_mut().push(p.to_owned());
+            std::fs::remove_file(p).map_err(AppError::io)
+        };
+        let path = replace_note(&old, &new, &trash).unwrap();
+        assert_eq!(path, old, "the new note takes the old file name");
+        assert_eq!(*removed.borrow(), vec![old.clone()], "the old note was handed to the remover");
+        assert!(!new.exists(), "no ` 2` file is left");
+
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.meta.id, "old-id");
+        assert_eq!(note.meta.project.as_deref(), Some("Rivian"));
+        assert!(note.summary_md.contains("Novo."));
+        assert!(note.summary_md.contains("- [x] Ja: poslati"), "ticked action carried over");
+        assert!(note.summary_md.contains("- [ ] Oni: platiti"), "open action stays open");
+        assert!(note.summary_md.contains("- [ ] Ja: novo"));
+        assert_eq!(note.my_notes.len(), 2);
+        assert_eq!(note.my_notes[0].text, "moja beleška");
+        assert_eq!(note.my_notes[1].tag, Some(Tag::Decision));
+        assert!(note.transcript.contains("drugi glas"), "the new transcript is used");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_note_keeps_both_notes_when_the_old_one_cannot_be_removed() {
+        let (dir, old, new) = replace_fixture("replace-fail");
+        let (old_before, new_before) = (std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap());
+        let refuse = |_: &Path| -> Result<(), AppError> { Err(AppError::io("Trash is full")) };
+        let err = replace_note(&old, &new, &refuse).unwrap_err();
+        assert!(err.to_string().contains("Trash is full"));
+        assert_eq!(std::fs::read(&old).unwrap(), old_before, "old note untouched");
+        assert_eq!(std::fs::read(&new).unwrap(), new_before, "new note put back as written");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_note_changes_nothing_when_the_new_note_is_unreadable() {
+        let (dir, old, new) = replace_fixture("replace-bad");
+        std::fs::write(&new, "not a note").unwrap();
+        let old_before = std::fs::read(&old).unwrap();
+        let never = |_: &Path| -> Result<(), AppError> { panic!("must not remove the old note") };
+        assert!(replace_note(&old, &new, &never).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), old_before);
+        assert!(new.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

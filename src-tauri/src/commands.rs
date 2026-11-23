@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use specta::Type;
@@ -15,7 +15,10 @@ use crate::shortcut;
 use crate::keychain;
 use crate::models::{self, ModelsStatus};
 use crate::notepad::{NoteLine, Tag};
-use crate::pipeline::PipelineUpdate;
+use crate::capture::session::raw_dir;
+use crate::meetings;
+use crate::notes;
+use crate::pipeline::{self, JobKind, PipelineUpdate};
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::huginn::{self, RerunResult, SuggestSection, Suggestions};
@@ -153,6 +156,87 @@ pub fn reprocess(
         .pipeline
         .reprocess(PathBuf::from(me_path), PathBuf::from(them_path), title)
         .map(|_| ())
+}
+
+/// What `reprocess_note` would run, or why it cannot.
+enum ReprocessPlan {
+    Ready {
+        old: PathBuf,
+        title: String,
+        kind: JobKind,
+        me: PathBuf,
+        them: PathBuf,
+    },
+    Blocked(String),
+}
+
+/// Finds the raw WAVs of a finished meeting note (from its own `date`) and the job to run again.
+fn reprocess_plan(notes_dir: &Path, raw_dir: &Path, path: &Path) -> Result<ReprocessPlan, AppError> {
+    let old = huginn::note_inside(notes_dir, path)?;
+    let note = notes::parse_note_loose(
+        &std::fs::read_to_string(&old).map_err(|e| AppError::io(format!("{}: {e}", old.display())))?,
+    )?;
+    if note.meta.kind != "meeting" {
+        return Ok(ReprocessPlan::Blocked("Only meeting notes can be reprocessed".to_owned()));
+    }
+    let Some(started) = meetings::parse_date(&note.meta.date) else {
+        return Ok(ReprocessPlan::Blocked("The note has no readable date".to_owned()));
+    };
+    let Some((me, them)) = pipeline::find_raw_wavs(raw_dir, started) else {
+        let why = if note.meta.audio_deleted { "Audio was deleted" } else { "Recording not found" };
+        return Ok(ReprocessPlan::Blocked(why.to_owned()));
+    };
+    let kind = if note.meta.mode.as_deref() == Some("in_person") {
+        JobKind::InPerson {
+            consent_at: note.meta.consent_at.clone().unwrap_or_default(),
+            mail_after: false,
+        }
+    } else {
+        JobKind::Meeting
+    };
+    let title = meetings::title_of(&note, &old);
+    Ok(ReprocessPlan::Ready { old, title, kind, me, them })
+}
+
+/// Why the Reprocess button is disabled for this note (`None`: it can run).
+#[tauri::command]
+#[specta::specta]
+pub async fn reprocess_blocked_reason(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<String>, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    meetings::blocking(move || {
+        Ok(match reprocess_plan(&dir, &raw_dir()?, Path::new(&path))? {
+            ReprocessPlan::Ready { .. } => None,
+            ReprocessPlan::Blocked(why) => Some(why),
+        })
+    })
+    .await
+}
+
+/// Transcribes and summarizes a finished meeting again from its raw recording, under its current
+/// title. When the job finishes, the new note replaces this one (see `notes::replace_note`); if it
+/// fails or is cancelled, this note is untouched. Progress arrives as `PipelineUpdate`.
+#[tauri::command]
+#[specta::specta]
+pub async fn reprocess_note(state: State<'_, AppState>, path: String) -> Result<(), AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    let plan = meetings::blocking(move || reprocess_plan(&dir, &raw_dir()?, Path::new(&path))).await?;
+    match plan {
+        ReprocessPlan::Ready { old, title, kind, me, them } => {
+            state.pipeline.replace_note(old, me, them, title, kind).map(|_| ())
+        }
+        ReprocessPlan::Blocked(message) => Err(AppError::Note { message }),
+    }
+}
+
+/// Opens the macOS print dialog for the calling window ("Save as PDF" is in it). The page's print
+/// CSS limits the output to the note. `window.print()` does nothing in this webview.
+#[tauri::command]
+#[specta::specta]
+pub fn print_note(window: tauri::WebviewWindow) -> Result<(), AppError> {
+    window.print().map_err(|e| AppError::io(format!("could not open the print dialog: {e}")))
 }
 
 /// Stores the Claude API key in the Keychain. The key is never returned by any command.

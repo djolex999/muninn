@@ -377,6 +377,19 @@ fn started_from_raw_name(path: &Path) -> Option<DateTime<FixedOffset>> {
     Some(Belgrade.from_local_datetime(&naive).earliest()?.fixed_offset())
 }
 
+/// The raw WAVs of the recording that started at `started`, as the recorder named them: the minute
+/// stamp (`2026-11-19_0905`) or, when that was taken, the seconds stamp (`2026-11-19_090542`), in
+/// Belgrade time. `None` when no `_me.wav` exists under either name. The `them` path is returned
+/// even if that file is missing (an idea or an in-person recording has none).
+pub fn find_raw_wavs(raw_dir: &Path, started: DateTime<FixedOffset>) -> Option<(PathBuf, PathBuf)> {
+    let local = started.with_timezone(&Belgrade);
+    ["%Y-%m-%d_%H%M", "%Y-%m-%d_%H%M%S"].iter().find_map(|fmt| {
+        let stamp = local.format(fmt).to_string();
+        let me = raw_dir.join(format!("{stamp}_me.wav"));
+        me.is_file().then(|| (me, raw_dir.join(format!("{stamp}_them.wav"))))
+    })
+}
+
 /// Length of a 16 kHz track from its header.
 fn wav_duration_ms(path: &Path) -> Result<u32, AppError> {
     let reader = hound::WavReader::open(path)
@@ -393,6 +406,9 @@ struct Shared {
     /// in-person recording with its consent time, and so on. In memory: the UI only offers
     /// Reprocess for a job of this session.
     kinds: Mutex<HashMap<PathBuf, JobKind>>,
+    /// Finished notes waiting to be replaced: queued `me_path` to the old note. Set by
+    /// `replace_note`, taken when that job ends (a failed or cancelled job leaves the old note alone).
+    replacements: Mutex<HashMap<PathBuf, PathBuf>>,
     /// One line per job id that the "Note ready" notification must carry (a quiet partial
     /// failure, such as unreadable notepad lines). Taken when the job's `Done` is published.
     notices: Mutex<HashMap<u32, String>>,
@@ -405,6 +421,7 @@ impl Shared {
             next_id: AtomicU32::new(1),
             last: Mutex::new(None),
             kinds: Mutex::new(HashMap::new()),
+            replacements: Mutex::new(HashMap::new()),
             notices: Mutex::new(HashMap::new()),
         }
     }
@@ -516,6 +533,41 @@ impl Pipeline {
         self.enqueue(kind, title, started, duration_ms, me_path, them_path)
     }
 
+    /// Reprocesses a finished note: queues its WAVs under the note's current `title` and `kind`.
+    /// When the job writes its note, that note replaces `old_note` (see `notes::replace_note`).
+    pub fn replace_note(
+        &self,
+        old_note: PathBuf,
+        me_path: PathBuf,
+        them_path: PathBuf,
+        title: String,
+        kind: JobKind,
+    ) -> Result<u32, AppError> {
+        if !me_path.is_file() {
+            return Err(AppError::io(format!("{} does not exist", me_path.display())));
+        }
+        let started = started_from_raw_name(&me_path).ok_or_else(|| {
+            AppError::io(format!("{} is not a recording name", me_path.display()))
+        })?;
+        let duration_ms = wav_duration_ms(&me_path)?;
+        let mut pending = self.shared.replacements.lock().map_err(|_| AppError::Internal {
+            message: "pipeline state is poisoned".to_owned(),
+        })?;
+        if pending.contains_key(&me_path) {
+            return Err(AppError::Internal {
+                message: "this recording is already being reprocessed".to_owned(),
+            });
+        }
+        pending.insert(me_path.clone(), old_note);
+        drop(pending);
+        self.enqueue(kind, title, started, duration_ms, me_path.clone(), them_path)
+            .inspect_err(|_| {
+                if let Ok(mut pending) = self.shared.replacements.lock() {
+                    pending.remove(&me_path);
+                }
+            })
+    }
+
     /// Cancels the job that is running now (the transcriber stops within about a second).
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
@@ -582,6 +634,9 @@ fn vir_title(path: &Path, fallback: &str) -> String {
 
 fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let mut emit = |stage: Stage| publish(app, shared, job, stage);
+    // Taken up front: whatever ends this job early (no model, a failure, a cancel) leaves the old
+    // note alone and frees the recording for another reprocess.
+    let replaces = shared.replacements.lock().ok().and_then(|mut r| r.remove(&job.me_path));
     emit(Stage::AudioSaved);
 
     let models_dir = match models::models_dir(app) {
@@ -649,6 +704,28 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
     match run_job(job, &settings, &mut transcriber, &summarizer, &shaper, &mut emit) {
         Ok(path) => {
+            // A reprocess: the new note takes the old one's place before anyone is told it is done.
+            let (path, replaced) = match replaces {
+                Some(old) => {
+                    let outcome = settings.notes_dir().and_then(|dir| {
+                        notes::replace_note(&old, &path, &|p| crate::meetings::trash_note_in(&dir, p))
+                    });
+                    match outcome {
+                        Ok(final_path) => (final_path, true),
+                        Err(e) => {
+                            crate::index::reindex_in_background(app);
+                            emit(Stage::Failed {
+                                message: format!(
+                                    "The new note was written ({}), but it could not replace the old one: {e}. Both notes are kept.",
+                                    path.display()
+                                ),
+                            });
+                            return;
+                        }
+                    }
+                }
+                None => (path, false),
+            };
             if let Some(notice) = notepad_notice(job) {
                 if let Ok(mut notices) = shared.notices.lock() {
                     notices.insert(job.id, notice);
@@ -659,8 +736,9 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             });
             crate::index::reindex_in_background(app);
             // Optional and off this thread: a missing or broken `vir` can never touch the note.
-            // A voice comment only extends a moment note that was already handed over.
-            if let Some(kind) = vir_kind(&job.kind) {
+            // A voice comment only extends a moment note that was already handed over; a replaced
+            // note was handed over when it was first made.
+            if let Some(kind) = vir_kind(&job.kind).filter(|_| !replaced) {
                 crate::vir_hook::after_note(app, &path, kind, &vir_title(&path, &job.title));
             }
             // Asked for on the in-person screen: the draft opens once; a failure only notifies.
@@ -681,6 +759,59 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw_fixture(tag: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("muninn-raw-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in files {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn raw_wavs_are_found_by_minute_name_then_seconds_name() {
+        let minute = raw_fixture("minute", &["2026-11-23_1957_me.wav", "2026-11-23_1957_them.wav"]);
+        let at = DateTime::parse_from_rfc3339("2026-11-23T19:57:00+01:00").unwrap();
+        let (me, them) = find_raw_wavs(&minute, at).unwrap();
+        assert_eq!(me, minute.join("2026-11-23_1957_me.wav"));
+        assert_eq!(them, minute.join("2026-11-23_1957_them.wav"));
+
+        let seconds = raw_fixture("seconds", &["2026-11-23_195742_me.wav"]);
+        let at = DateTime::parse_from_rfc3339("2026-11-23T19:57:42+01:00").unwrap();
+        let (me, them) = find_raw_wavs(&seconds, at).unwrap();
+        assert_eq!(me, seconds.join("2026-11-23_195742_me.wav"));
+        assert_eq!(them, seconds.join("2026-11-23_195742_them.wav"), "them is named even when absent");
+        // Both names present: the minute name wins.
+        let both = raw_fixture("both", &["2026-11-23_1957_me.wav", "2026-11-23_195700_me.wav"]);
+        let at = DateTime::parse_from_rfc3339("2026-11-23T19:57:00+01:00").unwrap();
+        assert_eq!(find_raw_wavs(&both, at).unwrap().0, both.join("2026-11-23_1957_me.wav"));
+    }
+
+    #[test]
+    fn raw_wav_names_use_belgrade_time_in_winter_and_summer() {
+        // The note's date may carry any offset; the file name is Belgrade wall-clock time.
+        let winter = raw_fixture("winter", &["2026-01-15_0905_me.wav"]);
+        let at = DateTime::parse_from_rfc3339("2026-01-15T08:05:00+00:00").unwrap();
+        assert!(find_raw_wavs(&winter, at).is_some(), "UTC+1 in winter");
+        let summer = raw_fixture("summer", &["2026-07-01_0905_me.wav"]);
+        let at = DateTime::parse_from_rfc3339("2026-07-01T07:05:00+00:00").unwrap();
+        assert!(find_raw_wavs(&summer, at).is_some(), "UTC+2 in summer");
+        let wrong = DateTime::parse_from_rfc3339("2026-07-01T08:05:00+00:00").unwrap();
+        assert!(find_raw_wavs(&summer, wrong).is_none());
+    }
+
+    #[test]
+    fn missing_raw_wavs_give_none() {
+        let empty = raw_fixture("empty", &[]);
+        let at = DateTime::parse_from_rfc3339("2026-11-23T19:57:00+01:00").unwrap();
+        assert!(find_raw_wavs(&empty, at).is_none());
+        // Only the other track: no recording to run.
+        let them_only = raw_fixture("themonly", &["2026-11-23_1957_them.wav"]);
+        assert!(find_raw_wavs(&them_only, at).is_none());
+        assert!(find_raw_wavs(Path::new("/nonexistent/raw"), at).is_none());
+    }
 
     #[test]
     fn the_vir_hand_over_kind_and_title() {

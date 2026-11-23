@@ -552,3 +552,96 @@
   font-size: 12px;
   cursor: pointer;
 }
+
+/* ---- print / Export PDF: only the note, black on white, whatever the theme ---- */
+
+.mt-print-only {
+  display: none;
+}
+
+.mt-print-notes {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.5;
+}
+
+@media print {
+  :root,
+  :root[data-theme="dark"] {
+    --bg: #fff;
+    --surface: #fff;
+    --fill: #fff;
+    --fill-2: #fff;
+    --line: #bbb;
+    --line-2: #999;
+    --ink: #000;
+    --ink-2: #000;
+    --ink-3: #333;
+    --highlight: #fff;
+    color-scheme: light;
+  }
+
+  @page {
+    margin: 18mm;
+  }
+
+  html,
+  body,
+  #root,
+  .meetings,
+  .mt-note {
+    display: block;
+    height: auto;
+    overflow: visible;
+    background: #fff;
+    color: #000;
+  }
+
+  /* Not part of the note. */
+  .mt-nav,
+  .mt-side,
+  .mt-btn,
+  .mt-note__actions,
+  .mt-confirm,
+  .mt-error,
+  .mt-hint,
+  .mt-suggest,
+  .mt-suggest__jump,
+  .mt-suggest__none,
+  .mt-hints,
+  .mt-people,
+  .mt-transcript {
+    display: none !important;
+  }
+
+  .mt-print-only {
+    display: flex;
+  }
+
+  .mt-note__head {
+    display: block;
+    padding: 0 0 12px;
+    border-bottom: 1px solid #000;
+  }
+
+  .mt-note__title-btn {
+    pointer-events: none;
+  }
+
+  .mt-note__body {
+    max-width: none;
+    padding: 16px 0 0;
+  }
+
+  .mt-sec {
+    break-inside: avoid;
+  }
+
+  .mt-sec--card {
+    border: 1px solid #000;
+  }
+
+  .mt-sec--card .mt-md {
+    color: #000;
+  }
+}

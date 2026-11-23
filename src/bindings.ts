@@ -50,6 +50,19 @@ export const commands = {
 	cancelPipeline: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_pipeline", undefined, options),
 	/**  Runs two saved WAVs through the pipeline again (after a failure, cancel or missing model). */
 	reprocess: (mePath: string, themPath: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reprocess", { mePath, themPath, title }, options),
+	/**
+	 *  Transcribes and summarizes a finished meeting again from its raw recording, under its current
+	 *  title. When the job finishes, the new note replaces this one (see `notes::replace_note`); if it
+	 *  fails or is cancelled, this note is untouched. Progress arrives as `PipelineUpdate`.
+	 */
+	reprocessNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reprocess_note", { path }, options),
+	/**  Why the Reprocess button is disabled for this note (`None`: it can run). */
+	reprocessBlockedReason: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("reprocess_blocked_reason", { path }, options),
+	/**
+	 *  Opens the macOS print dialog for the calling window ("Save as PDF" is in it). The page's print
+	 *  CSS limits the output to the note. `window.print()` does nothing in this webview.
+	 */
+	printNote: (options?: InvokeOptions) => __TAURI_INVOKE<null>("print_note", undefined, options),
 	/**  Stores the Claude API key in the Keychain. The key is never returned by any command. */
 	setClaudeKey: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_claude_key", { key }, options),
 	/**  Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread. */

@@ -195,3 +195,4 @@
 2026-11-23 M16: there is no file watcher on the notes folder (watch.rs is the audio ring); the index is updated directly by index::move_file, with reindex_in_background as the fallback if that fails.
 2026-11-23 M16: the UI selects the renamed note through commands.openMeetings(newPath) (the NoteRequested route), so Meetings.tsx stayed untouched.
 2026-11-23 M17: online meeting = SessionKind::Meeting (InPerson/Idea/Clip never copy); notice lives in notice.rs, hooked after tray/notify in controller::start_kind; pbcopy on its own thread so a hang cannot delay the start.
+2026-11-23 M18: WKWebView ignores window.print(); Export PDF goes through Rust (WebviewWindow::print, needs no capability). A reprocess writes its note next to the old one (' 2.md'), then notes::replace_note merges ticks, Moje beleske and id under the write lock and renames it onto the old name. Unverified: the print dialog and a real reprocess run.
