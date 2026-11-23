@@ -354,7 +354,7 @@ const ASK_STEM_MIN: usize = 4;
 
 /// Words that carry no search value, Serbian and English, lowercase with diacritics removed
 /// (see `fold`). Words of 1 to 2 letters are dropped separately.
-const STOP_WORDS: &[&str] = &[
+pub(crate) const STOP_WORDS: &[&str] = &[
     // Serbian
     "sta", "ko", "sam", "si", "je", "smo", "ste", "su", "sve", "svi", "sa", "za", "na", "od", "do", "iz",
     "po", "pri", "kod", "kroz", "ali", "ili", "pa", "te", "da", "li", "ne", "se", "mi", "ti", "vi", "oni",
@@ -375,7 +375,7 @@ const STOP_WORDS: &[&str] = &[
 
 /// Lowercase, with the Serbian diacritics removed (č, ć → c, š → s, ž → z, đ → d), so a question
 /// typed without them still matches.
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {

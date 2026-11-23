@@ -87,6 +87,9 @@ pub struct Settings {
     /// the call chat (M17). Empty text counts as off.
     pub recording_notice: bool,
     pub recording_notice_text: String,
+    /// Notify "Brief: <title>" about 10 minutes before a calendar event that looks like a call,
+    /// when earlier notes or open commitments relate to it (M23).
+    pub pre_meeting_brief: bool,
 }
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
@@ -115,6 +118,7 @@ impl Default for Settings {
             separate_voices: true,
             recording_notice: true,
             recording_notice_text: DEFAULT_RECORDING_NOTICE.to_owned(),
+            pre_meeting_brief: true,
         }
     }
 }
@@ -397,6 +401,15 @@ mod tests {
         assert!(old.separate_voices, "a file without the key loads with the toggle ON");
         let off: Settings = serde_json::from_str(r#"{"separate_voices":false}"#).unwrap();
         assert!(!off.separate_voices);
+    }
+
+    #[test]
+    fn pre_meeting_brief_is_on_by_default_and_for_older_settings_files() {
+        assert!(Settings::default().pre_meeting_brief);
+        let old: Settings = serde_json::from_str(r#"{"notes_folder":"/tmp/n","language":"En"}"#).unwrap();
+        assert!(old.pre_meeting_brief, "a file without the key loads with the toggle ON");
+        let off: Settings = serde_json::from_str(r#"{"pre_meeting_brief":false}"#).unwrap();
+        assert!(!off.pre_meeting_brief);
     }
 
     #[test]

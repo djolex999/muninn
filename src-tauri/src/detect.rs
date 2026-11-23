@@ -123,6 +123,8 @@ pub struct CalEvent {
     pub url: Option<String>,
     pub notes: Option<String>,
     pub all_day: bool,
+    /// Display names of the other attendees (the user is left out); empty when the event has none.
+    pub attendees: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -557,6 +559,7 @@ mod tests {
             url: None,
             notes: None,
             all_day: false,
+            attendees: Vec::new(),
         }
     }
 

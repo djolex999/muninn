@@ -164,6 +164,20 @@ export const commands = {
 	calendarStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("calendar_status", undefined, options),
 	/**  The "Connect calendar" button. Returns the access state after asking. */
 	connectCalendar: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("connect_calendar", undefined, options),
+	/**
+	 *  The brief for one event, or for the next call when `event_id` is `None`. `None` when the
+	 *  calendar is not connected or the event is gone.
+	 */
+	getBrief: (eventId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Brief_Serialize | null>("get_brief", { eventId }, options),
+	/**
+	 *  The next call-like event, for the popover line. `None` when the brief is off, the calendar is
+	 *  not connected, or nothing is coming up in the next 24 hours.
+	 */
+	nextBriefEvent: (options?: InvokeOptions) => __TAURI_INVOKE<BriefEvent | null>("next_brief_event", undefined, options),
+	/**  Opens (or focuses) the Meetings window on the Brief pane. */
+	openBrief: (eventId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_brief", { eventId }, options),
+	/**  The brief the Meetings window was asked for before it existed (cleared on read). */
+	takePendingBrief: (options?: InvokeOptions) => __TAURI_INVOKE<BriefRequest_Serialize | null>("take_pending_brief", undefined, options),
 	/**  Turns watch mode on or off (the popover's switch). */
 	setWatchMode: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<WatchStatus>("set_watch_mode", { on }, options),
 	watchStatus: (options?: InvokeOptions) => __TAURI_INVOKE<WatchStatus>("watch_status", undefined, options),
@@ -182,6 +196,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	briefRequested: makeEvent<BriefRequested_Serialize, BriefRequested_Deserialize>("brief-requested"),
 	consentChanged: makeEvent<ConsentChanged, ConsentChanged>("consent-changed"),
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
@@ -208,6 +223,68 @@ export type Answer = {
 export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
 export type AppWindow = "meetings" | "settings" | "notepad";
+
+export type Brief = Brief_Serialize | Brief_Deserialize;
+
+/**  The next call-like event, for the popover line and the Brief pane header. */
+export type BriefEvent = {
+	event_id: string,
+	title: string,
+	start_iso: string,
+};
+
+export type BriefNoteRef = {
+	path: string,
+	title: string,
+	date_iso: string,
+};
+
+export type BriefRequest = BriefRequest_Serialize | BriefRequest_Deserialize;
+
+export type BriefRequest_Deserialize = {
+	/**  `None`: the next upcoming call. */
+	event_id?: string | null,
+};
+
+export type BriefRequest_Serialize = {
+	/**  `None`: the next upcoming call. */
+	event_id: string | null,
+};
+
+/**  Asks an open Meetings window to show the Brief pane. */
+export type BriefRequested = BriefRequested_Serialize | BriefRequested_Deserialize;
+
+/**  Asks an open Meetings window to show the Brief pane. */
+export type BriefRequested_Deserialize = {
+	event_id?: string | null,
+};
+
+/**  Asks an open Meetings window to show the Brief pane. */
+export type BriefRequested_Serialize = {
+	event_id: string | null,
+};
+
+export type Brief_Deserialize = {
+	event_id: string,
+	title: string,
+	/**  RFC 3339, Europe/Belgrade. */
+	start_iso: string,
+	attendees: string[],
+	notes: BriefNoteRef[],
+	commitments: Commitment_Deserialize[],
+	questions: string[],
+};
+
+export type Brief_Serialize = {
+	event_id: string,
+	title: string,
+	/**  RFC 3339, Europe/Belgrade. */
+	start_iso: string,
+	attendees: string[],
+	notes: BriefNoteRef[],
+	commitments: Commitment_Serialize[],
+	questions: string[],
+};
 
 export type CalAuth = "NotDetermined" | "Authorized" | 
 /**  Denied, restricted, or write-only (which cannot read events). */
@@ -810,6 +887,11 @@ export type Settings_Deserialize = {
 	 */
 	recording_notice?: boolean,
 	recording_notice_text?: string,
+	/**
+	 *  Notify "Brief: <title>" about 10 minutes before a calendar event that looks like a call,
+	 *  when earlier notes or open commitments relate to it (M23).
+	 */
+	pre_meeting_brief?: boolean,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -861,6 +943,11 @@ export type Settings_Serialize = {
 	 */
 	recording_notice: boolean,
 	recording_notice_text: string,
+	/**
+	 *  Notify "Brief: <title>" about 10 minutes before a calendar event that looks like a call,
+	 *  when earlier notes or open commitments relate to it (M23).
+	 */
+	pre_meeting_brief: boolean,
 };
 
 export type Speaker = "Me" | "Others" | 

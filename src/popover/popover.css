@@ -788,3 +788,40 @@
   font-size: 13px;
   font-weight: 500;
 }
+
+/* ---- Next call brief (M23) ---- */
+
+.nextbrief {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--fill);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.nextbrief:hover {
+  background: var(--fill-2);
+}
+
+.nextbrief__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nextbrief__link {
+  flex: none;
+  font-weight: 600;
+}

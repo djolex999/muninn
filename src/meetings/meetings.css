@@ -844,3 +844,118 @@
   font-size: 12px;
   color: var(--ink-3);
 }
+
+/* ---- Brief (M23) ---- */
+
+.mt-brief {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 28px 32px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mt-brief__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mt-brief__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+}
+
+.mt-brief__sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.mt-brief__section {
+  max-width: 760px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.mt-brief__h {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.mt-brief__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mt-brief__note,
+.mt-brief__from {
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.mt-brief__note {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  text-align: left;
+  font-size: 14px;
+}
+
+.mt-brief__note:hover .mt-brief__note-title,
+.mt-brief__from:hover {
+  text-decoration: underline;
+}
+
+.mt-brief__note-date {
+  flex: none;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.mt-brief__row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.mt-brief__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.mt-brief__from {
+  flex: none;
+  max-width: 200px;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.mt-brief__q {
+  font-size: 14px;
+}

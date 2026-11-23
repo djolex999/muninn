@@ -1,8 +1,30 @@
+import { useQuery } from "@tanstack/react-query";
 import { commands } from "../bindings";
-import { formatRecent } from "../shared/dates";
+import { formatRecent, formatTime } from "../shared/dates";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 
 const SHOWN = 3;
+
+/** "Next: <title> · Brief" for the next calendar call; nothing when there is none. */
+export function NextBrief() {
+  const next = useQuery({
+    queryKey: ["brief", "next"],
+    queryFn: () => commands.nextBriefEvent(),
+    refetchInterval: 60_000,
+  });
+  const event = next.data;
+  if (!event) return null;
+  const when = new Date(event.start_iso);
+  return (
+    <button className="nextbrief" onClick={() => void commands.openBrief(event.event_id)}>
+      <span className="nextbrief__text">
+        Next: {event.title}
+        {Number.isNaN(when.getTime()) ? "" : ` · ${formatTime(when)}`}
+      </span>
+      <span className="nextbrief__link">Brief</span>
+    </button>
+  );
+}
 
 /** The three newest meetings under the form, plus a link to the Meetings window. */
 export function Recent() {

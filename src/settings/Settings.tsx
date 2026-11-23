@@ -868,6 +868,17 @@ export function Settings() {
           />
         </Row>
         <CalendarRow />
+        <Row
+          label="Brief 10 minutes before a meeting"
+          hint="A notification with your last notes and open commitments for a calendar call. Needs the calendar"
+          error={errors["pre_meeting_brief"]}
+        >
+          <Switch
+            label="Brief 10 minutes before a meeting"
+            checked={s.pre_meeting_brief}
+            onChange={(pre_meeting_brief) => void commit("pre_meeting_brief", { pre_meeting_brief })}
+          />
+        </Row>
         <ShortcutField
           label="Idea shortcut"
           hint="Records your microphone only; Muninn shapes it into a note in Ideas"

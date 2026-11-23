@@ -11,15 +11,17 @@ import { Commitments } from "../commitments/Commitments";
 import { Digest } from "../digest/Digest";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
+import { BriefPane } from "./BriefPane";
 import { NoteViewPane } from "./NoteViewPane";
 import "./meetings.css";
 
 const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
 
-type Section = "meetings" | "commitments" | "digest" | "ask";
+type Section = "meetings" | "brief" | "commitments" | "digest" | "ask";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "meetings", label: "Meetings" },
+  { id: "brief", label: "Brief" },
   { id: "commitments", label: "Commitments" },
   { id: "digest", label: "Digest" },
   { id: "ask", label: "Ask" },
@@ -52,8 +54,35 @@ export function Meetings() {
   const [selected, setSelected] = useState<string | null>(null);
   const [section, setSection] = useState<Section>("meetings");
   const searchRef = useRef<HTMLInputElement>(null);
+  // The calendar event the Brief pane shows; null is the next upcoming call.
+  const [briefEvent, setBriefEvent] = useState<string | null>(null);
   const notes = useNotes(query);
   useRefreshNotesOnDone();
+
+  // A brief the notification or the popover asked for: read at start, and again when this window
+  // is already open.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    const takePending = () =>
+      commands.takePendingBrief().then((r) => {
+        if (r && !cancelled) {
+          setBriefEvent(r.event_id);
+          setSection("brief");
+        }
+      });
+    void takePending();
+    void events.briefRequested
+      .listen(() => void takePending())
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   // A note the popover asked for: read it once at start, and again whenever the window is
   // already open and the popover asks for another one.
@@ -125,6 +154,7 @@ export function Meetings() {
         ))}
       </nav>
 
+      {section === "brief" && <BriefPane eventId={briefEvent} onOpenNote={openNote} />}
       {section === "commitments" && <Commitments onOpenNote={openNote} />}
       {section === "digest" && (
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />

@@ -9,7 +9,7 @@ import { ModelCard } from "./ModelCard";
 import { MomentPanel, WatchRow } from "./Moment";
 import { Processing } from "./Processing";
 import { QuickSettings } from "./QuickSettings";
-import { Recent } from "./Recent";
+import { NextBrief, Recent } from "./Recent";
 import { useModels } from "./useModels";
 import { isSettled, usePipeline } from "./usePipeline";
 import { useRecorder } from "./useRecorder";
@@ -312,6 +312,7 @@ export function Popover() {
         </div>
       )}
 
+      {idle && <NextBrief />}
       {idle && <Recent />}
     </div>
   );

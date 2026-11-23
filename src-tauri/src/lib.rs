@@ -1,4 +1,5 @@
 mod actions;
+mod brief;
 mod calendar;
 mod capture;
 mod commands;
@@ -104,6 +105,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             prompt::take_pending_in_person,
             calendar::calendar_status,
             calendar::connect_calendar,
+            brief::get_brief,
+            brief::next_brief_event,
+            brief::open_brief,
+            brief::take_pending_brief,
             watch::set_watch_mode,
             watch::watch_status,
             moment::save_moment,
@@ -113,6 +118,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             moment::request_screen_capture,
         ])
         .events(collect_events![
+            brief::BriefRequested,
             capture::session::Levels,
             consent::ConsentChanged,
             controller::RecordingChanged,
@@ -172,6 +178,7 @@ pub fn run() {
                 eprintln!("{e}");
             }
             detect::start(app.handle());
+            brief::start(app.handle());
             vir_hook::start(app.handle());
             Ok(())
         })

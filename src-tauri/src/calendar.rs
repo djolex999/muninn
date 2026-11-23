@@ -93,6 +93,23 @@ pub fn fetch_events(from_ts: i64, to_ts: i64) -> Result<Vec<CalEvent>, AppError>
             if status == EKEventStatus::Canceled {
                 continue;
             }
+            // SAFETY: getters on a live EKEvent and its participants; `attendees` is nil for an
+            // event nobody was invited to.
+            let mut attendees: Vec<String> = Vec::new();
+            if let Some(people) = unsafe { event.attendees() } {
+                for person in people.iter() {
+                    if unsafe { person.isCurrentUser() } {
+                        continue;
+                    }
+                    let Some(name) = (unsafe { person.name() }).map(|n| n.to_string()) else {
+                        continue;
+                    };
+                    let name = name.trim().to_owned();
+                    if !name.is_empty() && !attendees.contains(&name) {
+                        attendees.push(name);
+                    }
+                }
+            }
             let (start_ts, end_ts) = (start_ts as i64, end_ts as i64);
             out.push(CalEvent {
                 // A recurring event shares its identifier across occurrences: the start time
@@ -108,6 +125,7 @@ pub fn fetch_events(from_ts: i64, to_ts: i64) -> Result<Vec<CalEvent>, AppError>
                 url,
                 notes,
                 all_day,
+                attendees,
             });
         }
         Ok(out)
