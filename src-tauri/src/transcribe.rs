@@ -24,14 +24,14 @@ const MERGE_GAP_S: f64 = 2.0;
 /// transcribed: on digital silence Whisper invents text ("Thank you", "Hvala što pratite kanal").
 const SILENCE_PEAK: f32 = 0.003;
 /// How many earlier segments of the same track a repeat is checked against.
-const REPEAT_WINDOW: usize = 3;
+pub(crate) const REPEAT_WINDOW: usize = 3;
 /// Shorter texts ("Da.", "Ok.") may honestly repeat, so they are never dropped as a loop.
-const REPEAT_MIN_CHARS: usize = 12;
+pub(crate) const REPEAT_MIN_CHARS: usize = 12;
 /// The same sentence this many times in a row inside one segment is a Whisper loop, however
 /// short it is ("Taka igrađa." x374 on a muted mic, 2026-11-23); the whole run is dropped.
 const LOOP_RUN: usize = 4;
 /// Back-to-back segments of one short sentence: at most this gap between them (seconds) ...
-const SPLIT_LOOP_GAP_S: f64 = 30.0;
+pub(crate) const SPLIT_LOOP_GAP_S: f64 = 30.0;
 /// ... and at least this many copies in total make a loop.
 const SPLIT_LOOP_MIN: usize = 6;
 /// Letters Serbian Latin and English never use: Whisper drifting into Romanian ("Să vă mulțumesc
@@ -144,7 +144,7 @@ pub fn transcription_term_count(vocabulary: &[String]) -> usize {
 
 /// Base prompt plus vocabulary words, the vocabulary capped at `VOCABULARY_MAX_CHARS` on word
 /// boundaries (a word that does not fit ends the list).
-fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
+pub(crate) fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
     let (vocab, _) = fit_vocabulary(vocabulary);
     let base = lang.base_prompt();
     let prompt = match (base.is_empty(), vocab.is_empty()) {
@@ -319,7 +319,7 @@ fn is_hallucination(sentence: &str) -> bool {
 }
 
 /// Removes hallucinated sentences from every segment; a segment left with no text is dropped.
-fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
+pub(crate) fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
     segments
         .into_iter()
         .filter_map(|mut seg| {
@@ -345,9 +345,9 @@ fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
 const GATE_WINDOW: usize = 8_000;
 /// A window this many dB below the track's own loud level (its 95th percentile) is not the
 /// user speaking: it is room noise or the others leaking from the speakers.
-const GATE_BELOW_DB: f32 = 25.0;
+pub(crate) const GATE_BELOW_DB: f32 = 25.0;
 /// With a loud level under this, there is too little speech to judge by: no gating.
-const GATE_MIN_REF_DB: f32 = -40.0;
+pub(crate) const GATE_MIN_REF_DB: f32 = -40.0;
 
 /// Mutes the quiet stretches of the mic track before Whisper sees them.
 ///
@@ -384,12 +384,12 @@ fn gate_quiet(audio: &mut [f32]) {
 }
 
 /// True for an empty track or one whose loudest sample is below `SILENCE_PEAK`.
-fn is_silent(audio: &[f32]) -> bool {
+pub(crate) fn is_silent(audio: &[f32]) -> bool {
     audio.iter().all(|s| s.abs() < SILENCE_PEAK)
 }
 
 /// Lowercase letters and digits only, words joined by one space: the form repeats are compared in.
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
@@ -420,7 +420,7 @@ fn sentences(text: &str) -> Vec<&str> {
 
 /// Whisper's repetition loop: the same sentence over and over inside a segment, and the same
 /// segment again and again. Keeps the first of each run; texts under `REPEAT_MIN_CHARS` stay.
-fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
+pub(crate) fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
     let mut kept: Vec<Segment> = Vec::new();
     let mut recent: Vec<String> = Vec::new();
     for mut seg in segments {
@@ -464,7 +464,7 @@ fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
 /// 2026-11-23): back-to-back segments that are nothing but one short sentence, each within
 /// `SPLIT_LOOP_GAP_S` of the last, are dropped together once the sentence appears
 /// `SPLIT_LOOP_MIN` times in total. A few honest "Da." replies stay.
-fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
+pub(crate) fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
     // The single short sentence a segment consists of (repeated or not), if that is all it is.
     fn only_short(seg: &Segment) -> Option<(String, usize)> {
         let all = sentences(&seg.text);

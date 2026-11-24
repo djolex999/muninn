@@ -9,6 +9,7 @@ mod detect;
 mod error;
 mod index;
 mod keychain;
+mod live;
 mod mail;
 pub mod mcp;
 mod meetings;
