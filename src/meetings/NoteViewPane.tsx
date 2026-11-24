@@ -301,7 +301,7 @@ function People({ note }: { note: NoteView_Serialize }) {
         ))}
       </ul>
       <p className="mt-people__hint">
-        One mic, so every line has the same label. Action owners (Ja, Oni) stay as they are.
+        One mic, so every line has the same label. Action owners (Ja = me, Oni = them) stay as they are.
       </p>
     </section>
   );

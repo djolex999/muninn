@@ -247,7 +247,7 @@ export function NoteDoc({ path }: { path: string }) {
         <h1 className="np-title">{n.title}</h1>
         <div className="np-chips">
           <span className="np-chip-meta">{formatLongDate(new Date(n.date_iso))}</span>
-          <span className="np-chip-meta">Me + Oni</span>
+          <span className="np-chip-meta">Me + Others</span>
           <span className="np-chip-meta">{n.duration_min} min</span>
           {n.my_notes.length > 0 && <span className="np-chip-meta">{n.my_notes.length} of your lines</span>}
         </div>

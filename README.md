@@ -22,7 +22,7 @@ Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the pa
 ## What it does
 
 **Capture**
-- **Two tracks, no bot.** Your mic is "Ja", system audio is "Oni". Both are recorded locally to aligned 16 kHz WAVs and streamed to disk, so a 2-hour call never sits in memory.
+- **Two tracks, no bot.** One track is you (your mic), the other is everyone else (the Mac's system audio). Both are recorded locally to aligned 16 kHz WAVs and streamed to disk, so a 2-hour call never sits in memory.
 - **Follows your output.** System audio comes from a global Core Audio process tap, so it keeps recording when you switch to AirPods mid-call. No BlackHole, no virtual device.
 - **Meeting detection.** Notices Zoom, Meet, Teams and FaceTime calls (plus your calendar) and offers to record.
 - **In person.** Mic-only mode for a room. It records only after it hears a spoken "yes" to your consent question in the first 20 seconds.
@@ -31,7 +31,7 @@ Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the pa
 
 **Notes**
 - **Local transcription.** Whisper large-v3-turbo through whisper.cpp with Metal, with VAD, silence gates and filters for Whisper's usual junk (loops, "thanks for watching").
-- **Who said what.** On-device voice split (sherpa-onnx) turns "Oni" into Osoba 1, 2, 3. Names from the calendar invite help Huginn name them, but only when the transcript supports it.
+- **Who said what.** On-device voice split (sherpa-onnx) tells the other people on the call apart as person 1, 2, 3. Names from the calendar invite help Huginn name them, but only when the transcript supports it.
 - **Summary by Huginn.** Claude or a local Ollama model writes the summary, decisions, action items, open questions and a follow-up email. Three templates (interview, 1:1, sales) are picked from the title.
 - **Vocabulary.** Names and terms you add go into the Whisper prompt and into the summary prompt as correct spellings.
 - **Notepad.** Type your own notes during the call; "Enhance notes" folds them into the summary.
@@ -100,7 +100,7 @@ macOS ties the Microphone, System Audio and Keychain grants to the app's code si
 
 **Microphone.** macOS asks the first time you press Start. Click Allow.
 
-**System Audio Recording** (captures "Oni"):
+**System Audio Recording** (captures the other side of the call):
 
 1. System Settings > Privacy & Security > "Screen & System Audio Recording".
 2. In the "System Audio Recording Only" list, add or enable Muninn.
@@ -134,8 +134,64 @@ The Keychain may ask once per build to allow access to the Claude key: choose "A
 
 All shortcuts can be changed in Settings.
 
-Each meeting becomes `YYYY-MM-DD HHMM Title.md` in your notes folder: frontmatter, Sažetak, Odluke, Akcije, Otvorena pitanja, a follow-up email, and the transcript in a collapsed callout. Ideas and moments go to `Ideas/` and `Moments/` inside that folder. Notes are plain files: open them in Obsidian, grep them, keep them.
+Each meeting becomes `YYYY-MM-DD HHMM Title.md` in your notes folder. Ideas and moments go to `Ideas/` and `Moments/` inside that folder. Notes are plain files: open them in Obsidian, grep them, keep them.
 
+### Reading a note
+
+Huginn writes each note in the language of the meeting (Serbian or English). The speaker labels and section headings are Serbian, though, and they never change: they are a fixed format that Commitments, Ask, briefs and the MCP server all read.
+
+| In the note | Means |
+|---|---|
+| **Ja** | Me: lines from your mic, actions you own |
+| **Oni** | Them: everyone on the system-audio side, actions they own |
+| **Osoba 1, 2, …** | Person 1, 2, …: separate voices on the "them" side (when voice split is on) |
+| **Sažetak** | Summary |
+| **Odluke** | Decisions |
+| **Akcije** | Action items (`rok:` = due date) |
+| **Otvorena pitanja** | Open questions |
+| **Follow-up mejl** | Follow-up email draft |
+| **Transkript** | Transcript, in a collapsed callout |
+
+A short example of an English call (frontmatter trimmed):
+
+```markdown
+---
+muninn: 1
+kind: meeting
+title: "Supabase migration sync"
+date: 2026-11-21T10:00:00+01:00
+duration_min: 24
+language: sr
+---
+
+# Supabase migration sync
+
+## Sažetak
+
+Migration to Supabase moves to Friday, after a production backup. The team will drop two unused tables.
+
+## Odluke
+
+- Migration on Friday, 28 Nov.
+
+## Akcije
+
+- [ ] Ja: back up the production database (rok: 2026-11-27)
+- [ ] Oni: send the list of tables that stay behind
+
+## Otvorena pitanja
+
+- Who runs the rollback if the migration fails?
+
+## Follow-up mejl
+
+Hi all, quick recap of today's call: …
+
+> [!note]- Transkript
+> [00:00] Osoba 1: Can we do the migration this week?
+> [00:04] Ja: Yes, but backup first.
+> [00:09] Osoba 2: Friday works for me.
+```
 <details>
 <summary><strong>Where things are stored</strong></summary>
 
@@ -222,9 +278,9 @@ After a note is written, Muninn can hand the file to the `vir` CLI in the backgr
 
 ## Troubleshooting
 
-- **The Oni meter stays flat when nothing plays.** Normal: macOS sends no system audio when nothing is playing.
-- **Ja repeats Oni's lines.** Speaker bleed into the mic without headphones. Muninn gates it, but headphones are cleaner.
-- **Ja is too quiet.** Check the `Mic:` line in the Saved report.
+- **The Others meter stays flat when nothing plays.** Normal: macOS sends no system audio when nothing is playing.
+- **Your lines repeat what the others said.** Speaker bleed into the mic without headphones. Muninn gates it, but headphones are cleaner.
+- **Your voice (Me) is too quiet.** Check the `Mic:` line in the Saved report.
 - **Model download fails.** Retry; the partial file is removed.
 - **Debugging a launch.** `open -n --stderr /tmp/muninn.err /Applications/Muninn.app`, then read `/tmp/muninn.err`. Launch from your own Terminal, not from a sandboxed tool.
 
@@ -235,7 +291,7 @@ src-tauri/src/
   capture/         mic (cpal) + system audio (tap.rs: global Core Audio tap via objc2-core-audio),
                    shared clock, streaming WAV writers
   transcribe.rs    whisper-rs per track, VAD, junk filters, merge
-  voices.rs        sherpa-onnx voice split (Osoba N)
+  voices.rs        sherpa-onnx voice split (Osoba N = person N)
   huginn.rs        summaries, rerun, suggestions, Ask, templates (Claude + Ollama)
   pipeline.rs      Stop → transcribe → summarize → note, reprocess
   notes.rs         note contract: frontmatter, sections, atomic writes, write-back

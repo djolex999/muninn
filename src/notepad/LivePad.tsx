@@ -208,7 +208,7 @@ export function LivePad({ title }: { title: string }) {
         <h1 className="np-title">{title === "" ? "Meeting" : title}</h1>
         <div className="np-chips">
           {startedAt !== null && <span className="np-chip-meta">{formatLongDate(startedAt)}</span>}
-          <span className="np-chip-meta">Me + Oni</span>
+          <span className="np-chip-meta">Me + Others</span>
         </div>
       </header>
 
