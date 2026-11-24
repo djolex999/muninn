@@ -909,6 +909,18 @@ export function Settings() {
       </Section>
 
       <Section title="Your voice and words">
+        <Row
+          label="Your name"
+          hint="Tells Huginn who “Ja” (your mic) is. Empty: notes just say “the user”."
+          error={errors["user_name"]}
+        >
+          <DebouncedText
+            value={s.user_name}
+            label="Your name"
+            width={200}
+            onCommit={(user_name) => commit("user_name", { user_name })}
+          />
+        </Row>
         <Vocabulary
           words={s.vocabulary}
           error={errors["vocabulary"]}

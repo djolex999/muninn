@@ -92,6 +92,7 @@ macOS ties the Microphone, System Audio and Keychain grants to the app's code si
 1. Open Muninn from /Applications. It lives in the menu bar (no Dock icon).
 2. Download the models from the popover: Whisper (about 1.6 GB), the VAD model and the two voice-split models. Each file is checked against a SHA-256 before it is used.
 3. Open Settings and set the notes folder (default `~/Obsidian/Meetings`), language (Serbian, English or auto) and the summary engine: Claude (paste your API key, stored in the macOS Keychain) or Ollama (model and URL).
+4. Under "Your voice and words", set **Your name**. Huginn uses it to know who *Ja* (your mic) is; left empty, notes just say "the user".
 
 <details>
 <summary><strong>Permissions, step by step</strong></summary>

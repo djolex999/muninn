@@ -90,6 +90,9 @@ pub struct Settings {
     /// Notify "Brief: <title>" about 10 minutes before a calendar event that looks like a call,
     /// when earlier notes or open commitments relate to it (M23).
     pub pre_meeting_brief: bool,
+    /// Your name, so Huginn knows who "Ja" (the mic track) is. Empty: the prompts say "korisnik"
+    /// (the user). Filled into the system prompts by `huginn::with_user`.
+    pub user_name: String,
 }
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
@@ -119,6 +122,7 @@ impl Default for Settings {
             recording_notice: true,
             recording_notice_text: DEFAULT_RECORDING_NOTICE.to_owned(),
             pre_meeting_brief: true,
+            user_name: String::new(),
         }
     }
 }

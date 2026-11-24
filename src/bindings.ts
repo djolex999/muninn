@@ -897,6 +897,11 @@ export type Settings_Deserialize = {
 	 *  when earlier notes or open commitments relate to it (M23).
 	 */
 	pre_meeting_brief?: boolean,
+	/**
+	 *  Your name, so Huginn knows who "Ja" (the mic track) is. Empty: the prompts say "korisnik"
+	 *  (the user). Filled into the system prompts by `huginn::with_user`.
+	 */
+	user_name?: string,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -953,6 +958,11 @@ export type Settings_Serialize = {
 	 *  when earlier notes or open commitments relate to it (M23).
 	 */
 	pre_meeting_brief: boolean,
+	/**
+	 *  Your name, so Huginn knows who "Ja" (the mic track) is. Empty: the prompts say "korisnik"
+	 *  (the user). Filled into the system prompts by `huginn::with_user`.
+	 */
+	user_name: string,
 };
 
 export type Speaker = "Me" | "Others" | 
