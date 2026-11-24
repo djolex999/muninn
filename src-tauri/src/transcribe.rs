@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadParams,
 };
 
 use crate::error::AppError;
@@ -501,8 +501,7 @@ pub(crate) fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
         .collect()
 }
 
-/// Everything that touches whisper: load the model, run, read the segments. The context and
-/// state are dropped when this returns.
+/// Load the model, run, read the segments. The context and state are dropped when this returns.
 #[allow(clippy::too_many_arguments)]
 fn run_whisper(
     model: &Path,
@@ -514,14 +513,39 @@ fn run_whisper(
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
 ) -> Result<Vec<Segment>, AppError> {
-    let ctx = WhisperContext::new_with_params(model, WhisperContextParameters::default())
-        .map_err(|e| AppError::Transcribe {
-            message: format!("could not load model {}: {e}", model.display()),
-        })?;
-    let mut state = ctx.create_state().map_err(|e| AppError::Transcribe {
-        message: format!("could not create whisper state: {e}"),
-    })?;
+    let ctx = load_context(model)?;
+    let mut state = new_state(&ctx)?;
+    decode_into(&mut state, audio, speaker, lang, prompt, vad_path, pct, abort)
+}
 
+/// Loads a Whisper model (Metal).
+pub(crate) fn load_context(model: &Path) -> Result<WhisperContext, AppError> {
+    WhisperContext::new_with_params(model, WhisperContextParameters::default()).map_err(|e| {
+        AppError::Transcribe {
+            message: format!("could not load model {}: {e}", model.display()),
+        }
+    })
+}
+
+pub(crate) fn new_state(ctx: &WhisperContext) -> Result<WhisperState, AppError> {
+    ctx.create_state().map_err(|e| AppError::Transcribe {
+        message: format!("could not create whisper state: {e}"),
+    })
+}
+
+/// Runs Whisper on `audio` with an existing state and reads the segments (times relative to
+/// `audio`). The post-Stop pass and the live decoder share this.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_into(
+    state: &mut WhisperState,
+    audio: &[f32],
+    speaker: Speaker,
+    lang: Language,
+    prompt: &str,
+    vad_path: &str,
+    pct: &Arc<AtomicI32>,
+    abort: &Arc<AtomicBool>,
+) -> Result<Vec<Segment>, AppError> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_no_context(true); // meet.py condition_on_previous_text=False
     params.set_language(lang.code());
