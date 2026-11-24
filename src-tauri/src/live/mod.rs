@@ -6,3 +6,5 @@
 pub mod filters;
 pub mod tail;
 pub mod decoder;
+#[cfg(test)]
+mod replay;
