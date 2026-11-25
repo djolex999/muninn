@@ -1546,8 +1546,9 @@ Kada korisnik pita "Šta sam propustio?", vrati jednu catch_up stavku sa najviš
 Vrati samo JSON, bez Markdown ograde i bez objašnjenja, tačno ovog oblika:
 {"items": [{"kind": "catch_up" | "open_question" | "promise" | "reminder", "text": string}]}"#;
 
-/// Live answers are short; a small cap keeps each press cheap and fast.
-pub const LIVE_MAX_TOKENS: u32 = 600;
+/// Live answers are short. Room for some thinking too: current models think by default and the
+/// thinking counts against this cap (claude-api reference, 2026-11-25).
+pub const LIVE_MAX_TOKENS: u32 = 2_000;
 /// A colleague who answers after half a minute is no help.
 const LIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// At most this many items per press.
@@ -1690,10 +1691,44 @@ pub fn parse_live_items(reply: &str) -> Result<Vec<LiveItem>, AppError> {
         .collect())
 }
 
+/// Models that accept `output_config.effort` (the 5.x families and Fable / Mythos; 4.5 and older
+/// reject it). Live asks for low effort: a quick whisper, not deep reasoning.
+fn takes_effort(model: &str) -> bool {
+    ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable", "claude-mythos", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-4-6"]
+        .iter()
+        .any(|p| model.starts_with(p))
+}
+
+/// USD per million input and output tokens (claude-api reference, cached 2026-11-03). Unknown
+/// models are priced as Sonnet 5.5: the figure is an estimate shown to the user, not billing.
+fn price_per_mtok(model: &str) -> (f64, f64) {
+    const TABLE: &[(&str, f64, f64)] = &[
+        ("claude-opus-5-5", 4.0, 20.0),
+        ("claude-opus-5", 5.0, 25.0),
+        ("claude-sonnet-5", 2.0, 10.0),
+        ("claude-haiku-5-5", 0.10, 0.50),
+        ("claude-fable-5-2", 8.0, 40.0),
+        ("claude-fable-5", 10.0, 50.0),
+        ("claude-opus-4", 5.0, 25.0),
+        ("claude-sonnet-4", 3.0, 15.0),
+        ("claude-haiku-4", 1.0, 5.0),
+    ];
+    TABLE.iter().find(|(p, _, _)| model.starts_with(p)).map_or((2.0, 10.0), |(_, i, o)| (*i, *o))
+}
+
+/// Estimated USD for this many tokens on `model`.
+pub fn live_cost_usd(model: &str, input_tokens: u64, output_tokens: u64) -> f64 {
+    let (i, o) = price_per_mtok(model);
+    (input_tokens as f64 * i + output_tokens as f64 * o) / 1_000_000.0
+}
+
 /// Claude with a small output cap and a short timeout; returns the text and the token usage.
 async fn claude_live_reply(base_url: &str, api_key: &str, model: &str, system: &str, user_message: &str) -> Result<(String, u32, u32), AppError> {
     let mut body = claude_body(model, system, user_message, None);
     body["max_tokens"] = json!(LIVE_MAX_TOKENS);
+    if takes_effort(model) {
+        body["output_config"] = json!({"effort": "low"});
+    }
     let url = format!("{}/v1/messages", base_url.trim_end_matches('/'));
     let reply = post_json(
         &client(LIVE_TIMEOUT)?,
@@ -3329,5 +3364,22 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let sent = rx.recv().unwrap().json();
         assert_eq!(sent["max_tokens"], LIVE_MAX_TOKENS);
         assert_eq!(sent["system"], with_user(LIVE_SYSTEM_PROMPT, ""));
+        // Sonnet 5.5 thinks by default; low effort keeps the reply fast and inside the cap.
+        assert_eq!(sent["output_config"]["effort"], "low");
+    }
+
+    #[test]
+    fn live_effort_is_sent_only_to_models_that_take_it() {
+        assert!(takes_effort("claude-sonnet-5-5"));
+        assert!(takes_effort("claude-opus-5-5"));
+        assert!(takes_effort("claude-haiku-5-5"));
+        assert!(!takes_effort("claude-sonnet-4-5"));
+        assert!(!takes_effort("claude-haiku-4-5"));
+    }
+
+    #[test]
+    fn live_cost_uses_the_model_price() {
+        assert!((live_cost_usd("claude-sonnet-5-5", 1_000_000, 100_000) - 3.0).abs() < 1e-6);
+        assert!((live_cost_usd("claude-opus-5-5", 1_000_000, 0) - 4.0).abs() < 1e-6);
     }
 }

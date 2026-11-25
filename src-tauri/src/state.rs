@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use crate::capture::session::Active;
 use crate::consent::InPersonRun;
+use crate::live::ask::LiveAsk;
 use crate::live::worker::LiveHandle;
 use crate::error::AppError;
 use crate::models::DownloadControl;
@@ -18,6 +19,8 @@ pub struct AppState {
     pub recording: Mutex<Option<Active>>,
     /// The live transcript of the meeting that records now, if it is on.
     pub live: Mutex<Option<LiveHandle>>,
+    /// Live Huginn: one press at a time, and the recording's running cost.
+    pub live_ask: LiveAsk,
     pub download: DownloadControl,
     pub pipeline: Pipeline,
     /// The saved settings; the recorder, pipeline and summarizer read from here.
@@ -47,6 +50,7 @@ impl AppState {
         Self {
             recording: Mutex::new(None),
             live: Mutex::new(None),
+            live_ask: LiveAsk::default(),
             download: DownloadControl::default(),
             pipeline,
             settings: Mutex::new(settings),

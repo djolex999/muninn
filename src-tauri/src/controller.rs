@@ -64,6 +64,15 @@ fn remember_invited(session_id: u32) {
     }
 }
 
+/// The names kept for `session_id`, left in place (live Huginn reads them during the call).
+pub fn peek_invited(session_id: u32) -> Vec<String> {
+    INVITED
+        .lock()
+        .ok()
+        .and_then(|map| map.iter().find(|(id, _)| *id == session_id).map(|(_, names)| names.clone()))
+        .unwrap_or_default()
+}
+
 /// The names kept for `session_id` (and forgets them, with any older session's: a recording that
 /// was discarded never comes back to take its own).
 fn take_invited(session_id: u32) -> Vec<String> {
@@ -175,6 +184,9 @@ async fn start_kind(
         // A shortcut that cannot be registered (another app holds it) never fails the recording.
         if let Err(e) = shortcut::register_moment(app) {
             eprintln!("moment shortcut not registered: {e}");
+        }
+        if let Err(e) = shortcut::register_live(app, &settings.live_shortcut) {
+            eprintln!("live Huginn shortcut not registered: {e}");
         }
     }
     tray::set_recording(app, true);
@@ -309,6 +321,10 @@ async fn stop_session(
     if kind.records_system_audio() {
         if let Err(e) = shortcut::unregister_moment(app) {
             eprintln!("moment shortcut not unregistered: {e}");
+        }
+        let live_key = state.settings_snapshot().live_shortcut;
+        if let Err(e) = shortcut::unregister(app, &live_key) {
+            eprintln!("live Huginn shortcut not unregistered: {e}");
         }
     }
     if kind == SessionKind::InPerson && mode == StopMode::Discard {
@@ -710,6 +726,7 @@ mod tests {
             map.push((mine, vec!["Nevena Petrović".to_owned()]));
             map.push((newer, vec!["Marko".to_owned()]));
         }
+        assert_eq!(peek_invited(mine), ["Nevena Petrović"], "peek does not take");
         assert_eq!(take_invited(mine), ["Nevena Petrović"]);
         assert!(take_invited(mine).is_empty(), "taken once");
         assert!(take_invited(old).is_empty(), "an older recording's names go with it");

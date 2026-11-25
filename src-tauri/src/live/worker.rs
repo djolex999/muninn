@@ -68,8 +68,6 @@ impl LiveBuffer {
     }
 
     /// Lines that started within the last `minutes` before `now_ms`.
-    // Read by Huginn on demand (plan Task 9).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn last_minutes(&self, now_ms: u32, minutes: u32) -> Vec<LiveLine> {
         let from = now_ms.saturating_sub(minutes * 60_000);
         self.lines().iter().filter(|l| l.start_ms >= from).cloned().collect()

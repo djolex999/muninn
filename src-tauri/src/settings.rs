@@ -95,6 +95,8 @@ pub struct Settings {
     pub user_name: String,
     /// Live transcript in the notepad while a meeting records (spec 2026-11-24).
     pub live_transcript: bool,
+    /// Asks Huginn during a meeting recording (registered only while one runs).
+    pub live_shortcut: String,
 }
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
@@ -126,6 +128,7 @@ impl Default for Settings {
             pre_meeting_brief: true,
             user_name: String::new(),
             live_transcript: true,
+            live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
         }
     }
 }

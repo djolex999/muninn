@@ -561,7 +561,13 @@ pub async fn next_brief_event(app: AppHandle) -> Result<Option<BriefEvent>, AppE
 #[tauri::command]
 #[specta::specta]
 pub async fn get_brief(app: AppHandle, event_id: Option<String>) -> Result<Option<Brief>, AppError> {
-    blocking(move || {
+    blocking(move || brief_for(&app, event_id)).await
+}
+
+/// The brief for one event, or for the next call when `event_id` is `None` (blocking: EventKit
+/// and the index). Also read by live Huginn during a call.
+pub fn brief_for(app: &AppHandle, event_id: Option<String>) -> Result<Option<Brief>, AppError> {
+    {
         let now = now_ts();
         let event = match &event_id {
             Some(id) => calendar::fetch_events(now - BY_ID_BEHIND_SECS, now + BY_ID_AHEAD_SECS)?
@@ -573,11 +579,10 @@ pub async fn get_brief(app: AppHandle, event_id: Option<String>) -> Result<Optio
             }
         };
         match event {
-            Some(event) => Ok(Some(brief_from_index(&queries::open_index(&app)?, &event)?)),
+            Some(event) => Ok(Some(brief_from_index(&queries::open_index(app)?, &event)?)),
             None => Ok(None),
         }
-    })
-    .await
+    }
 }
 
 #[cfg(test)]

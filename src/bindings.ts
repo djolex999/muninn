@@ -48,6 +48,8 @@ export const commands = {
 	 *  that records now.
 	 */
 	setLiveTranscript: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_live_transcript", { on }, options),
+	/**  Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same). */
+	huginnLive: (wantsCatchUp: boolean, options?: InvokeOptions) => __TAURI_INVOKE<LiveAnswer>("huginn_live", { wantsCatchUp }, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -212,6 +214,7 @@ export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	liveHuginn: makeEvent<LiveHuginn_Serialize, LiveHuginn_Deserialize>("live-huginn"),
 	liveLine: makeEvent<LiveLine, LiveLine>("live-line"),
 	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
@@ -467,6 +470,51 @@ export type Levels = {
 };
 
 export type LineKind = "Text" | "Moment";
+
+export type LiveAnswer = {
+	items: LiveItem[],
+	input_tokens: number,
+	output_tokens: number,
+};
+
+/**
+ *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
+ *  whether the press came from the shortcut or the button.
+ */
+export type LiveHuginn = LiveHuginn_Serialize | LiveHuginn_Deserialize;
+
+/**
+ *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
+ *  whether the press came from the shortcut or the button.
+ */
+export type LiveHuginn_Deserialize = {
+	thinking: boolean,
+	answer?: LiveAnswer | null,
+	error?: string | null,
+	presses: number,
+	/**  Estimated, from the token counts Claude reports and the model's list price. */
+	cost_usd: number | null,
+};
+
+/**
+ *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
+ *  whether the press came from the shortcut or the button.
+ */
+export type LiveHuginn_Serialize = {
+	thinking: boolean,
+	answer: LiveAnswer | null,
+	error: string | null,
+	presses: number,
+	/**  Estimated, from the token counts Claude reports and the model's list price. */
+	cost_usd: number | null,
+};
+
+export type LiveItem = {
+	kind: LiveKind,
+	text: string,
+};
+
+export type LiveKind = "CatchUp" | "OpenQuestion" | "Promise" | "Reminder";
 
 /**  One live transcript line, in session time. Also the event the notepad listens to. */
 export type LiveLine = {
@@ -931,6 +979,8 @@ export type Settings_Deserialize = {
 	user_name?: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript?: boolean,
+	/**  Asks Huginn during a meeting recording (registered only while one runs). */
+	live_shortcut?: string,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -994,6 +1044,8 @@ export type Settings_Serialize = {
 	user_name: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript: boolean,
+	/**  Asks Huginn during a meeting recording (registered only while one runs). */
+	live_shortcut: string,
 };
 
 export type Speaker = "Me" | "Others" | 

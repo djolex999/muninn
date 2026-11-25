@@ -426,6 +426,13 @@ pub async fn set_live_transcript(app: AppHandle, on: bool) -> Result<(), AppErro
     .await
 }
 
+/// Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same).
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_live(app: AppHandle, wants_catch_up: bool) -> Result<crate::huginn::LiveAnswer, AppError> {
+    crate::live::ask::ask(app, wants_catch_up).await
+}
+
 /// Stop and delete both files.
 #[tauri::command]
 #[specta::specta]
