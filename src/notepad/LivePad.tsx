@@ -3,6 +3,7 @@ import { commands, events, type LineKind, type NoteLine_Serialize, type Tag } fr
 import { describeError } from "../popover/useRecorder";
 import { formatLongDate } from "../shared/dates";
 import { formatClock, useEvent } from "./hooks";
+import { LiveTranscript } from "./LiveTranscript";
 
 const DEBOUNCE_MS = 300;
 const MAX_CHARS = 2000;
@@ -43,15 +44,23 @@ function FlagIcon() {
 
 /** `Listening · mm:ss`, from the recorder's own clock. Its own component so the 15 Hz level
  *  events do not re-render the rows. */
-const Pill = memo(function Pill({ startMs }: { startMs: number }) {
+const Pill = memo(function Pill({
+  startMs,
+  liveOpen,
+  onLive,
+}: {
+  startMs: number;
+  liveOpen: boolean;
+  onLive: () => void;
+}) {
   const [elapsed, setElapsed] = useState(startMs);
   useEvent(events.levels, (l) => setElapsed(l.elapsed_ms));
   return (
     <div className="np-pill">
       <span className="np-pill__dot" aria-hidden="true" />
       <span className="np-pill__time">Listening · {formatClock(elapsed / 1000)}</span>
-      <button className="np-pill__btn" disabled title="Available after the note is ready">
-        Transcript
+      <button className="np-pill__btn" aria-pressed={liveOpen} onClick={onLive}>
+        {liveOpen ? "Hide transcript" : "Transcript"}
       </button>
     </div>
   );
@@ -63,6 +72,8 @@ export function LivePad({ title }: { title: string }) {
   const [error, setError] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState<Date | null>(null);
   const [elapsedAtOpen, setElapsedAtOpen] = useState(0);
+  const [liveOpen, setLiveOpen] = useState(false);
+  const toggleLive = useCallback(() => setLiveOpen((o) => !o), []);
 
   // Mirrors of state for timers and handlers that must see the latest rows.
   const latest = useRef(rows);
@@ -251,7 +262,8 @@ export function LivePad({ title }: { title: string }) {
       </main>
 
       <footer className="np-foot">
-        <Pill startMs={elapsedAtOpen} />
+        {liveOpen && <LiveTranscript />}
+        <Pill startMs={elapsedAtOpen} liveOpen={liveOpen} onLive={toggleLive} />
       </footer>
     </div>
   );
