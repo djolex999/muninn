@@ -407,6 +407,8 @@ fn wav_duration_ms(path: &Path) -> Result<u32, AppError> {
 
 struct Shared {
     cancel: AtomicBool,
+    /// True while the worker runs a job (see `work_loop`).
+    busy: AtomicBool,
     next_id: AtomicU32,
     last: Mutex<Option<PipelineUpdate>>,
     /// The kind each queued `me_path` was made as, so `reprocess` runs an idea as an idea, an
@@ -428,6 +430,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             cancel: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
             next_id: AtomicU32::new(1),
             last: Mutex::new(None),
             kinds: Mutex::new(HashMap::new()),
@@ -461,9 +464,19 @@ pub struct Pipeline {
 
 /// Runs every job in turn. A job that panics is reported through `failed` and the loop goes on:
 /// a dead worker would refuse every later job for the rest of the session.
-fn work_loop(rx: mpsc::Receiver<Job>, mut run: impl FnMut(&Job), mut failed: impl FnMut(&Job, String)) {
+/// `busy` is true exactly while a job runs (live transcription stays off then, so two Whisper
+/// models are never loaded at once).
+fn work_loop(
+    rx: mpsc::Receiver<Job>,
+    busy: &AtomicBool,
+    mut run: impl FnMut(&Job),
+    mut failed: impl FnMut(&Job, String),
+) {
     for job in rx {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| run(&job))) {
+        busy.store(true, Ordering::SeqCst);
+        let outcome = catch_unwind(AssertUnwindSafe(|| run(&job)));
+        busy.store(false, Ordering::SeqCst);
+        if let Err(payload) = outcome {
             let detail = payload
                 .downcast_ref::<&str>()
                 .map(|s| (*s).to_owned())
@@ -484,6 +497,7 @@ impl Pipeline {
             .spawn(move || {
                 work_loop(
                     rx,
+                    &worker_shared.busy,
                     |job| {
                         worker_shared.cancel.store(false, Ordering::SeqCst);
                         process(&app, &worker_shared, job);
@@ -609,6 +623,11 @@ impl Pipeline {
     /// Cancels the job that is running now (the transcriber stops within about a second).
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// True while a note is being made (a new one, a Reprocess, a voice comment).
+    pub fn is_busy(&self) -> bool {
+        self.shared.busy.load(Ordering::SeqCst)
     }
 
     pub fn last_update(&self) -> Option<PipelineUpdate> {
@@ -1512,6 +1531,7 @@ mod tests {
         let mut failed = Vec::new();
         work_loop(
             rx,
+            &AtomicBool::new(false),
             |job| {
                 assert!(job.title != "boom", "simulated crash in the job");
                 ran.push(job.title.clone());
@@ -1523,6 +1543,31 @@ mod tests {
         assert_eq!(failed[0].0, "boom");
         assert!(failed[0].1.contains("simulated crash"), "{}", failed[0].1);
         assert!(failed[0].1.contains("audio is kept"), "{}", failed[0].1);
+    }
+
+    #[test]
+    fn work_loop_marks_busy_only_while_running() {
+        let (pipeline, rx) = test_pipeline();
+        let started = chrono::Utc::now().fixed_offset();
+        for title in ["fine", "boom"] {
+            pipeline
+                .enqueue(JobKind::Meeting, title.to_owned(), started, 1, PathBuf::from(title), PathBuf::new())
+                .unwrap();
+        }
+        drop(pipeline);
+        let busy = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        work_loop(
+            rx,
+            &busy,
+            |job| {
+                seen.push(busy.load(Ordering::SeqCst));
+                assert!(job.title != "boom", "simulated crash");
+            },
+            |_, _| {},
+        );
+        assert_eq!(seen, [true, true]);
+        assert!(!busy.load(Ordering::SeqCst), "a panicking job leaves it false too");
     }
 
     #[test]
