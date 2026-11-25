@@ -14,9 +14,10 @@ use crate::transcribe::{
 /// Half a second at 16 kHz: the gate judges audio in chunks of this size (same as `gate_quiet`).
 pub const GATE_CHUNK: usize = 8_000;
 /// Before the session has a speech reference, only chunks at least this loud are decoded.
-/// Starting value; P0 measures it (see `live_replay`).
+/// In place for every P0 replay (table at `live::LIVE_MODEL`): no Whisper loop of the L15 kind.
 pub const GATE_FLOOR_DB: f32 = -45.0;
 /// Chunks of speech (at or above `GATE_MIN_REF_DB`) needed before the reference is trusted.
+/// Used in every P0 replay (table at `live::LIVE_MODEL`).
 pub const GATE_MIN_SPEECH_WINDOWS: usize = 10;
 /// How many recent lines the rolling filter remembers.
 pub const ROLLING_KEEP: usize = 40;
@@ -24,7 +25,8 @@ pub const ROLLING_KEEP: usize = 40;
 const LOOP_SEEN: usize = 2;
 /// One level per 0.1 s at 16 kHz, for `next_window`.
 pub const LEVEL_STEP: usize = 1_600;
-/// A level under this is a pause.
+/// A level under this is a pause. With `PAUSE_LEVELS` it set the window cuts in the P0 replays
+/// (table at `live::LIVE_MODEL`).
 pub const PAUSE_DB: f32 = -45.0;
 /// A pause is this many levels (0.4 s) in a row.
 pub const PAUSE_LEVELS: usize = 4;
@@ -89,7 +91,8 @@ impl SessionGate {
 }
 
 /// A line of at least this many words, made of at least `ECHO_MIN_HITS` prompt words that are at
-/// least `ECHO_SHARE` of its words, is Whisper repeating its own initial prompt. Seen in P0
+/// least `ECHO_SHARE` of its words, is Whisper repeating its own initial prompt. Measured in the
+/// P0 replays (table at `live::LIVE_MODEL`): 13 echo lines to 2 at 5-15 s, 4 to 1 at 10-30 s. Seen in P0
 /// (2026-11-24 replay of the 19:57 call): "Top 10. js, Supabase, deploy, klijent, rok." 13 times
 /// with 5 to 15 s windows, from the prompt's "Next.js, Supabase, deploy, klijent, rok".
 const ECHO_MIN_WORDS: usize = 4;

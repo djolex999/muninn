@@ -408,7 +408,9 @@ pub async fn set_live_transcript(app: AppHandle, on: bool) -> Result<(), AppErro
             }
             return Ok(());
         }
-        if state.live.lock().map_err(lock_err)?.is_some() {
+        // Check and start under one lock: two quick toggles never start two threads.
+        let mut slot = state.live.lock().map_err(lock_err)?;
+        if slot.is_some() {
             return Ok(());
         }
         let inputs = state
@@ -419,11 +421,28 @@ pub async fn set_live_transcript(app: AppHandle, on: bool) -> Result<(), AppErro
             .filter(|a| a.kind() == crate::capture::session::SessionKind::Meeting)
             .map(|a| (a.me_path().to_path_buf(), a.clock()));
         if let Some((me, clock)) = inputs {
-            controller::start_live(&app, me, clock, &new);
+            match crate::live::start(&app, me, clock, &new) {
+                Ok(handle) => *slot = Some(handle),
+                Err(e) => eprintln!("live transcript not started: {e}"),
+            }
         }
         Ok(())
     })
     .await
+}
+
+/// The brief of the calendar event this meeting recording belongs to, for the live notepad.
+#[tauri::command]
+#[specta::specta]
+pub async fn current_brief(app: AppHandle) -> Result<Option<crate::brief::Brief>, AppError> {
+    blocking(move || crate::live::ask::current_brief(&app)).await
+}
+
+/// Huginn's answers and cost so far in this recording, for a notepad opened mid-call.
+#[tauri::command]
+#[specta::specta]
+pub fn live_huginn_state(state: State<'_, AppState>) -> crate::live::ask::LiveHuginnState {
+    state.live_ask.snapshot(&state.settings_snapshot().claude_model)
 }
 
 /// Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same).

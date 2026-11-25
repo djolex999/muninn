@@ -195,6 +195,11 @@ impl Settings {
         if self.moment_shortcut.is_empty() {
             return Err(settings_err("the save-moment shortcut must not be empty"));
         }
+        self.live_shortcut = self.live_shortcut.trim().to_owned();
+        if self.live_shortcut.is_empty() {
+            return Err(settings_err("the Ask Huginn shortcut must not be empty"));
+        }
+        shortcut::parse(&self.live_shortcut)?;
         if !MOMENT_SECONDS_CHOICES.contains(&self.moment_seconds) {
             return Err(settings_err("the moment length must be 60, 90 or 180 seconds"));
         }
@@ -221,6 +226,7 @@ impl Settings {
             ("idea", self.idea_shortcut.as_str()),
             ("save moment", self.moment_shortcut.as_str()),
             ("marked moment", shortcut::MOMENT_SHORTCUT),
+            ("Ask Huginn", self.live_shortcut.as_str()),
         ];
         for (i, (name_a, a)) in all.iter().enumerate() {
             for (name_b, b) in &all[i + 1..] {
@@ -704,5 +710,16 @@ mod tests {
         // the marked-moment key (Cmd+M) is taken too, and spelling does not matter
         assert!(matches!(clash("CmdOrCtrl+Shift+M", "CmdOrCtrl+M", "Alt+S"), Err(AppError::Settings { .. })));
         assert!(matches!(clash("CmdOrCtrl+Shift+M", "Alt+I", "cmdorctrl+m"), Err(AppError::Settings { .. })));
+    }
+
+    #[test]
+    fn the_live_huginn_shortcut_is_checked_like_the_others() {
+        let with = |live: &str| Settings { live_shortcut: live.to_owned(), ..Settings::default() }.normalize();
+        assert_eq!(with("  CmdOrCtrl+Shift+J ").unwrap().live_shortcut, "CmdOrCtrl+Shift+J");
+        assert!(matches!(with(""), Err(AppError::Settings { .. })));
+        assert!(matches!(with("Cmd+Banana+"), Err(AppError::Settings { .. })), "malformed");
+        assert!(matches!(with("CmdOrCtrl+M"), Err(AppError::Settings { .. })), "clashes with marked moment");
+        let idea = Settings::default().idea_shortcut;
+        assert!(matches!(with(&idea), Err(AppError::Settings { .. })), "clashes with idea");
     }
 }

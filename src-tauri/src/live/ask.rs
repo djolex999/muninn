@@ -11,7 +11,7 @@ use tauri_specta::Event;
 
 use crate::capture::session::SessionKind;
 use crate::error::AppError;
-use crate::huginn::{self, LiveAnswer, LiveContext};
+use crate::huginn::{self, LiveAnswer, LiveContext, LiveItem};
 use crate::keychain;
 use crate::state::AppState;
 
@@ -30,32 +30,67 @@ pub struct LiveHuginn {
     pub cost_usd: f64,
 }
 
-/// Presses and tokens of the recording that runs now.
-#[derive(Debug, Default, Clone)]
-pub struct LiveCost {
-    pub session_id: u32,
+/// How many Huginn items a reopened notepad gets back.
+pub const KEEP_ITEMS: usize = 20;
+
+/// What a notepad opened mid-call restores: the answers so far (newest first) and the cost.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct LiveHuginnState {
+    pub items: Vec<LiveItem>,
     pub presses: u32,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
+    pub cost_usd: f64,
+    /// False when the latest answer came from the brief and notes only.
+    pub transcript_available: bool,
 }
 
-impl LiveCost {
-    /// Counts one answered press; a new recording starts from zero.
-    pub fn add(&mut self, session_id: u32, input_tokens: u32, output_tokens: u32) {
-        if self.session_id != session_id {
-            *self = Self { session_id, ..Self::default() };
-        }
-        self.presses += 1;
-        self.input_tokens += u64::from(input_tokens);
-        self.output_tokens += u64::from(output_tokens);
-    }
+#[derive(Debug, Default)]
+struct Kept {
+    items: Vec<LiveItem>,
+    presses: u32,
+    input_tokens: u64,
+    output_tokens: u64,
+    transcript_available: bool,
 }
 
-/// On-demand state kept in `AppState`.
+/// On-demand state kept in `AppState` for the recording that runs now (RAM only).
 #[derive(Default)]
 pub struct LiveAsk {
     in_flight: AtomicBool,
-    cost: Mutex<LiveCost>,
+    kept: Mutex<Kept>,
+}
+
+impl LiveAsk {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new meeting recording starts with no answers and no cost.
+    pub fn reset(&self) {
+        *self.kept() = Kept::default();
+    }
+
+    /// Counts one answered press and keeps its items, newest first.
+    pub fn record(&self, a: &LiveAnswer) {
+        let mut k = self.kept();
+        k.presses += 1;
+        k.input_tokens += u64::from(a.input_tokens);
+        k.output_tokens += u64::from(a.output_tokens);
+        k.transcript_available = a.transcript_available;
+        let mut items = a.items.clone();
+        items.append(&mut k.items);
+        items.truncate(KEEP_ITEMS);
+        k.items = items;
+    }
+
+    pub fn snapshot(&self, model: &str) -> LiveHuginnState {
+        let k = self.kept();
+        LiveHuginnState {
+            items: k.items.clone(),
+            presses: k.presses,
+            cost_usd: huginn::live_cost_usd(model, k.input_tokens, k.output_tokens),
+            transcript_available: k.transcript_available || k.presses == 0,
+        }
+    }
 }
 
 /// Held while one press is being answered; a second press meanwhile is refused.
@@ -83,8 +118,8 @@ fn report(app: &AppHandle, ev: LiveHuginn) {
     }
 }
 
-/// Everything Huginn may see for this press, and the recording's session id.
-fn gather(app: &AppHandle, wants_catch_up: bool) -> Result<(LiveContext, u32), AppError> {
+/// Everything Huginn may see for this press.
+fn gather(app: &AppHandle, wants_catch_up: bool) -> Result<LiveContext, AppError> {
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
     let (title, session_id) = {
@@ -97,13 +132,12 @@ fn gather(app: &AppHandle, wants_catch_up: bool) -> Result<(LiveContext, u32), A
         Some(h) => (h.buffer().last_minutes(elapsed_ms, LAST_MINUTES), true),
         None => (Vec::new(), false),
     };
-    let brief = if settings.pre_meeting_brief {
-        crate::brief::brief_for(app, None).unwrap_or_else(|e| {
+    let brief = match crate::controller::peek_event(session_id) {
+        Some(event_id) if settings.pre_meeting_brief => crate::brief::brief_for(app, Some(event_id)).unwrap_or_else(|e| {
             eprintln!("live Huginn: brief not read: {e}");
             None
-        })
-    } else {
-        None
+        }),
+        _ => None,
     };
     let ctx = LiveContext {
         elapsed_ms,
@@ -115,7 +149,24 @@ fn gather(app: &AppHandle, wants_catch_up: bool) -> Result<(LiveContext, u32), A
         transcript_available: live_on && !state.pipeline.is_busy(),
         wants_catch_up,
     };
-    Ok((ctx, session_id))
+    Ok(ctx)
+}
+
+/// The brief of the calendar event the running meeting belongs to (`None`: no event, the brief
+/// setting is off, or nothing records).
+pub fn current_brief(app: &AppHandle) -> Result<Option<crate::brief::Brief>, AppError> {
+    let state = app.state::<AppState>();
+    if !state.settings_snapshot().pre_meeting_brief {
+        return Ok(None);
+    }
+    let session_id = match state.recording.lock().map_err(lock_err)?.as_ref() {
+        Some(a) if a.kind() == SessionKind::Meeting => a.id(),
+        _ => return Ok(None),
+    };
+    match crate::controller::peek_event(session_id) {
+        Some(event_id) => crate::brief::brief_for(app, Some(event_id)),
+        None => Ok(None),
+    }
 }
 
 /// One press. A press while another is being answered fails with `AppError::Busy`.
@@ -125,15 +176,8 @@ pub async fn ask(app: AppHandle, wants_catch_up: bool) -> Result<LiveAnswer, App
         return Err(AppError::Busy);
     };
     let snapshot = |thinking, answer, error| {
-        let model = state.settings_snapshot().claude_model;
-        let c = state.live_ask.cost.lock().map(|c| c.clone()).unwrap_or_default();
-        LiveHuginn {
-            thinking,
-            answer,
-            error,
-            presses: c.presses,
-            cost_usd: huginn::live_cost_usd(&model, c.input_tokens, c.output_tokens),
-        }
+        let st = state.live_ask.snapshot(&state.settings_snapshot().claude_model);
+        LiveHuginn { thinking, answer, error, presses: st.presses, cost_usd: st.cost_usd }
     };
     report(&app, snapshot(true, None, None));
     let gather_app = app.clone();
@@ -142,11 +186,11 @@ pub async fn ask(app: AppHandle, wants_catch_up: bool) -> Result<LiveAnswer, App
         .map_err(|e| AppError::Internal { message: e.to_string() })
         .and_then(|r| r);
     let result = match gathered {
-        Ok((ctx, session_id)) => {
+        Ok(ctx) => {
             let settings = state.settings_snapshot();
             let r = huginn::live_ask(&settings, &keychain::get_key, &ctx).await;
             if let Ok(a) = &r {
-                state.live_ask.cost.lock().map_err(lock_err)?.add(session_id, a.input_tokens, a.output_tokens);
+                state.live_ask.record(a);
             }
             r
         }
@@ -162,6 +206,7 @@ pub async fn ask(app: AppHandle, wants_catch_up: bool) -> Result<LiveAnswer, App
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::huginn::LiveKind;
 
     #[test]
     fn second_press_while_in_flight_is_refused() {
@@ -172,13 +217,36 @@ mod tests {
         assert!(InFlight::begin(&flag).is_some(), "free again after the first ends");
     }
 
+    fn answer(texts: &[&str]) -> LiveAnswer {
+        LiveAnswer {
+            items: texts.iter().map(|t| LiveItem { kind: LiveKind::Reminder, text: (*t).to_owned() }).collect(),
+            input_tokens: 1_000,
+            output_tokens: 100,
+            transcript_available: true,
+        }
+    }
+
     #[test]
-    fn cost_adds_up_within_a_recording_and_resets_for_the_next() {
-        let mut c = LiveCost::default();
-        c.add(7, 1_000, 100);
-        c.add(7, 2_000, 200);
-        assert_eq!((c.presses, c.input_tokens, c.output_tokens), (2, 3_000, 300));
-        c.add(8, 10, 1);
-        assert_eq!((c.session_id, c.presses, c.input_tokens, c.output_tokens), (8, 1, 10, 1));
+    fn answers_and_cost_are_kept_for_a_reopened_notepad_and_reset_per_recording() {
+        let ask = LiveAsk::default();
+        ask.record(&answer(&["a", "b"]));
+        ask.record(&answer(&["c"]));
+        let st = ask.snapshot("claude-sonnet-5-5");
+        assert_eq!(st.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["c", "a", "b"], "newest first");
+        assert_eq!(st.presses, 2);
+        assert!(st.cost_usd > 0.0);
+        ask.reset();
+        let st = ask.snapshot("claude-sonnet-5-5");
+        assert!(st.items.is_empty());
+        assert_eq!(st.presses, 0);
+    }
+
+    #[test]
+    fn kept_answers_are_capped() {
+        let ask = LiveAsk::default();
+        for i in 0..40 {
+            ask.record(&answer(&[&i.to_string()]));
+        }
+        assert_eq!(ask.snapshot("claude-sonnet-5-5").items.len(), KEEP_ITEMS);
     }
 }

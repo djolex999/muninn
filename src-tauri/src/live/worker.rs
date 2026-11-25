@@ -24,8 +24,11 @@ use crate::transcribe::{is_silent, Segment, Speaker};
 /// How often the WAVs are checked for new audio.
 pub const POLL: Duration = Duration::from_secs(2);
 const RATE: f64 = 16_000.0;
-/// The thread sleeps in steps this long, so Stop is seen quickly.
+/// The thread sleeps in steps this long, so Stop and a busy pipeline are seen quickly.
 const NAP: Duration = Duration::from_millis(20);
+/// Live that starts later than this into a recording (switched on mid-call) begins at the current
+/// end of the WAVs instead of transcribing the backlog.
+const LIVE_EDGE_MS: u32 = 10_000;
 
 /// One live transcript line, in session time. Also the event the notepad listens to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
@@ -111,7 +114,8 @@ pub struct Hooks<D: Decode> {
     pub prompt: String,
     /// Loads the model; it must stop decoding when the given flag is set.
     pub load: Box<dyn FnMut(Arc<AtomicBool>) -> Result<D, AppError> + Send>,
-    pub busy: Box<dyn Fn() -> bool + Send>,
+    /// True while the note pipeline runs a job: live must hold no model then.
+    pub busy: Arc<dyn Fn() -> bool + Send + Sync>,
     pub now_ms: Box<dyn Fn() -> u32 + Send>,
     pub emit: Box<dyn Fn(Emitted) + Send>,
     pub poll: Duration,
@@ -182,10 +186,22 @@ impl LiveHandle {
         self.buffer.clone()
     }
 
-    /// Stops the thread and waits for it; the model is dropped before this returns.
-    pub fn stop(mut self) {
+    /// Tells the thread to stop (and abort a running window) without waiting for it.
+    pub fn signal(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.abort.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops the thread and waits for it; the model is dropped before this returns.
+    pub fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for LiveHandle {
+    /// A handle that is replaced or dropped never leaves a thread holding a model.
+    fn drop(&mut self) {
+        self.signal();
         if let Some(t) = self.thread.take() {
             if t.join().is_err() {
                 eprintln!("live transcript thread panicked");
@@ -201,7 +217,23 @@ pub fn spawn<D: Decode + 'static>(hooks: Hooks<D>) -> LiveHandle {
     let (s, a, b) = (Arc::clone(&stop), Arc::clone(&abort), buffer.clone());
     let thread = std::thread::Builder::new()
         .name("live".to_owned())
-        .spawn(move || run(hooks, &s, &a, &b))
+        .spawn(move || {
+            // A note job that starts mid-window must not wait for the window: abort it.
+            let (ws, wa, busy) = (Arc::clone(&s), Arc::clone(&a), Arc::clone(&hooks.busy));
+            let watcher = std::thread::Builder::new().name("live-watch".to_owned()).spawn(move || {
+                while !ws.load(Ordering::SeqCst) {
+                    if busy() {
+                        wa.store(true, Ordering::SeqCst);
+                    }
+                    std::thread::sleep(NAP);
+                }
+            });
+            run(hooks, &s, &a, &b);
+            s.store(true, Ordering::SeqCst);
+            if let Ok(w) = watcher {
+                let _ = w.join();
+            }
+        })
         .map_err(|e| eprintln!("live transcript not started: {e}"))
         .ok();
     LiveHandle { stop, abort, buffer, thread }
@@ -214,6 +246,7 @@ fn run<D: Decode>(mut h: Hooks<D>, stop: &AtomicBool, abort: &Arc<AtomicBool>, b
     ];
     let mut decoder: Option<D> = None;
     let mut paused_from: Option<u32> = None;
+    let mut first_load = true;
     while !stop.load(Ordering::SeqCst) {
         match decide((h.busy)(), decoder.is_some()) {
             Step::Unload | Step::Wait => {
@@ -223,6 +256,13 @@ fn run<D: Decode>(mut h: Hooks<D>, stop: &AtomicBool, abort: &Arc<AtomicBool>, b
             Step::Load => match (h.load)(Arc::clone(abort)) {
                 Ok(d) => {
                     decoder = Some(d);
+                    if std::mem::take(&mut first_load) && paused_from.is_none() && (h.now_ms)() > LIVE_EDGE_MS {
+                        for t in &mut tracks {
+                            if let Err(e) = t.skip_to_end() {
+                                eprintln!("live transcript: {e}");
+                            }
+                        }
+                    }
                     if let Some(from_ms) = paused_from.take() {
                         for t in &mut tracks {
                             if let Err(e) = t.skip_to_end() {
@@ -240,26 +280,34 @@ fn run<D: Decode>(mut h: Hooks<D>, stop: &AtomicBool, abort: &Arc<AtomicBool>, b
             Step::Decode => {
                 if let Some(d) = decoder.as_mut() {
                     for t in &mut tracks {
-                        if let Err(e) = decode_ready(t, d, stop, buffer, &h.emit) {
+                        if let Err(e) = decode_ready(t, d, stop, abort, &*h.busy, buffer, &h.emit) {
                             eprintln!("live transcript: {e}");
                         }
                     }
                 }
             }
         }
-        nap(h.poll, stop);
+        nap(h.poll, stop, &*h.busy, decoder.is_some());
     }
 }
 
 /// Decodes every window this track has ready.
+#[allow(clippy::too_many_arguments)]
 fn decode_ready<D: Decode>(
     t: &mut Track,
     d: &mut D,
     stop: &AtomicBool,
+    abort: &AtomicBool,
+    busy: &(dyn Fn() -> bool + Send + Sync),
     buffer: &LiveBuffer,
     emit: &dyn Fn(Emitted),
 ) -> Result<(), AppError> {
     while !stop.load(Ordering::SeqCst) {
+        if busy() {
+            return Ok(());
+        }
+        // The watcher sets abort when the pipeline gets busy; a new window starts clean.
+        abort.store(false, Ordering::SeqCst);
         let Some((mut window, at)) = t.next()? else {
             return Ok(());
         };
@@ -281,9 +329,10 @@ fn decode_ready<D: Decode>(
     Ok(())
 }
 
-fn nap(total: Duration, stop: &AtomicBool) {
+/// Sleeps up to `total`; wakes early on Stop, and on a busy pipeline while a model is loaded.
+fn nap(total: Duration, stop: &AtomicBool, busy: &(dyn Fn() -> bool + Send + Sync), loaded: bool) {
     let mut left = total;
-    while !left.is_zero() && !stop.load(Ordering::SeqCst) {
+    while !left.is_zero() && !stop.load(Ordering::SeqCst) && !(loaded && busy()) {
         let step = left.min(NAP);
         std::thread::sleep(step);
         left -= step;
@@ -352,7 +401,12 @@ mod tests {
     }
 
     /// Blocks inside `decode` until the abort flag is set.
-    struct Slow { abort: Arc<AtomicBool>, entered: Arc<AtomicBool> }
+    struct Slow { abort: Arc<AtomicBool>, entered: Arc<AtomicBool>, dropped: Arc<AtomicBool> }
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
     impl Decode for Slow {
         fn decode(&mut self, _: Speaker, _: &[f32], _: f64) -> Result<Vec<Segment>, AppError> {
             self.entered.store(true, Ordering::SeqCst);
@@ -383,8 +437,8 @@ mod tests {
             them: dir.join("x_them.wav"),
             prompt: String::new(),
             load: Box::new(move |_abort| Ok(OneLine(Arc::clone(&c)))),
-            busy: Box::new(|| false),
-            now_ms: Box::new(|| 20_000),
+            busy: Arc::new(|| false),
+            now_ms: Box::new(|| 0),
             emit: Box::new(move |ev| e.lock().unwrap().push(ev)),
             poll: Duration::from_millis(20),
         });
@@ -407,9 +461,9 @@ mod tests {
             me: dir.join("y_me.wav"),
             them: dir.join("y_them.wav"),
             prompt: String::new(),
-            load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en) })),
-            busy: Box::new(|| false),
-            now_ms: Box::new(|| 20_000),
+            load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::default() })),
+            busy: Arc::new(|| false),
+            now_ms: Box::new(|| 0),
             emit: Box::new(|_| {}),
             poll: Duration::from_millis(20),
         });
@@ -436,7 +490,7 @@ mod tests {
                 l.fetch_add(1, Ordering::SeqCst);
                 Ok(OneLine(Arc::new(AtomicUsize::new(0))))
             }),
-            busy: Box::new(move || b.load(Ordering::SeqCst)),
+            busy: Arc::new(move || b.load(Ordering::SeqCst)),
             now_ms: Box::new(|| 20_000),
             emit: Box::new(move |ev| e.lock().unwrap().push(ev)),
             poll: Duration::from_millis(20),
@@ -450,5 +504,100 @@ mod tests {
         handle.stop();
         assert!(buf.all().is_empty(), "audio written before the resume is skipped");
         assert!(emitted.lock().unwrap().iter().any(|e| matches!(e, Emitted::Paused(_))));
+    }
+
+    #[test]
+    fn a_late_start_begins_at_the_live_edge() {
+        let dir = tmp("late");
+        tone_wav(&dir.join("l_them.wav"), 20);
+        let loaded = Arc::new(AtomicBool::new(false));
+        let ld = Arc::clone(&loaded);
+        let handle = spawn(Hooks {
+            me: dir.join("l_me.wav"),
+            them: dir.join("l_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |_| {
+                ld.store(true, Ordering::SeqCst);
+                Ok(OneLine(Arc::new(AtomicUsize::new(0))))
+            }),
+            busy: Arc::new(|| false),
+            now_ms: Box::new(|| 40 * 60_000),
+            emit: Box::new(|_| {}),
+            poll: Duration::from_millis(20),
+        });
+        wait_for(|| loaded.load(Ordering::SeqCst));
+        std::thread::sleep(Duration::from_millis(150));
+        let buf = handle.buffer();
+        handle.stop();
+        assert!(buf.all().is_empty(), "40 minutes in, the old audio is not transcribed");
+    }
+
+    #[test]
+    fn a_pipeline_job_mid_decode_aborts_and_unloads_quickly() {
+        let dir = tmp("busy-mid");
+        tone_wav(&dir.join("m_them.wav"), 20);
+        let (entered, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let busy = Arc::new(AtomicBool::new(false));
+        let (en, dr, b) = (Arc::clone(&entered), Arc::clone(&dropped), Arc::clone(&busy));
+        let handle = spawn(Hooks {
+            me: dir.join("m_me.wav"),
+            them: dir.join("m_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::clone(&dr) })),
+            busy: Arc::new(move || b.load(Ordering::SeqCst)),
+            now_ms: Box::new(|| 0),
+            emit: Box::new(|_| {}),
+            poll: Duration::from_secs(2),
+        });
+        wait_for(|| entered.load(Ordering::SeqCst));
+        let t = Instant::now();
+        busy.store(true, Ordering::SeqCst);
+        wait_for(|| dropped.load(Ordering::SeqCst));
+        assert!(t.elapsed() < Duration::from_millis(500), "model dropped after {:?}", t.elapsed());
+        handle.stop();
+    }
+
+    #[test]
+    fn dropping_the_handle_stops_the_thread() {
+        let dir = tmp("drop");
+        tone_wav(&dir.join("d_them.wav"), 20);
+        let (entered, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (en, dr) = (Arc::clone(&entered), Arc::clone(&dropped));
+        let handle = spawn(Hooks {
+            me: dir.join("d_me.wav"),
+            them: dir.join("d_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::clone(&dr) })),
+            busy: Arc::new(|| false),
+            now_ms: Box::new(|| 0),
+            emit: Box::new(|_| {}),
+            poll: Duration::from_millis(20),
+        });
+        wait_for(|| entered.load(Ordering::SeqCst));
+        drop(handle);
+        assert!(dropped.load(Ordering::SeqCst), "the model is gone when the handle is dropped");
+    }
+
+    #[test]
+    fn signal_then_stop_ends_the_thread() {
+        let dir = tmp("signal");
+        tone_wav(&dir.join("s_them.wav"), 20);
+        let entered = Arc::new(AtomicBool::new(false));
+        let en = Arc::clone(&entered);
+        let handle = spawn(Hooks {
+            me: dir.join("s_me.wav"),
+            them: dir.join("s_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::default() })),
+            busy: Arc::new(|| false),
+            now_ms: Box::new(|| 0),
+            emit: Box::new(|_| {}),
+            poll: Duration::from_millis(20),
+        });
+        wait_for(|| entered.load(Ordering::SeqCst));
+        handle.signal();
+        let t = Instant::now();
+        handle.stop();
+        assert!(t.elapsed() < Duration::from_millis(500));
     }
 }

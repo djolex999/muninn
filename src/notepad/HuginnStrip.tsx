@@ -39,6 +39,25 @@ export function HuginnStrip({ onAdded }: Props) {
   const [empty, setEmpty] = useState(false);
   const [presses, setPresses] = useState(0);
   const [cost, setCost] = useState(0);
+  const [historyOnly, setHistoryOnly] = useState(false);
+
+  // A notepad opened mid-call (or after a ⌘⇧J while it was closed) gets the answers so far.
+  useEffect(() => {
+    let cancelled = false;
+    void commands.liveHuginnState().then(
+      (st) => {
+        if (cancelled) return;
+        setCards(st.items.map((item) => ({ id: crypto.randomUUID(), item, state: "new" as const })));
+        setPresses(st.presses);
+        setCost(st.cost_usd ?? 0);
+        setHistoryOnly(!st.transcript_available);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEvent(events.liveHuginn, (e) => {
     setThinking(e.thinking);
@@ -52,6 +71,7 @@ export function HuginnStrip({ onAdded }: Props) {
     setError(e.error ?? null);
     const items = e.answer?.items ?? [];
     setEmpty(e.answer !== null && e.answer !== undefined && items.length === 0);
+    if (e.answer) setHistoryOnly(!e.answer.transcript_available);
     if (items.length > 0) {
       const fresh = items.map((item) => ({ id: crypto.randomUUID(), item, state: "new" as const }));
       setCards((prev) => [...fresh, ...prev]);
@@ -74,6 +94,9 @@ export function HuginnStrip({ onAdded }: Props) {
       {thinking && <p className="np-huginn__status">Huginn is thinking…</p>}
       {error !== null && <p className="np-error">{error}</p>}
       {empty && !thinking && <p className="np-huginn__status">Nothing worth saying right now.</p>}
+      {historyOnly && !thinking && presses > 0 && (
+        <p className="np-huginn__status">No live transcript, notes are from your history only.</p>
+      )}
       {cards.map((c) => (
         <article key={c.id} className="np-huginn__card" lang="sr">
           <span className="np-huginn__kind">{KIND_LABEL[c.item.kind]}</span>
@@ -101,20 +124,27 @@ export function HuginnStrip({ onAdded }: Props) {
   );
 }
 
-/** The pre-meeting brief, collapsed, at the top of the live notepad. No LLM call. */
+/** Rust finds the recording's calendar event just after the start; ask again once if needed. */
+const BRIEF_RETRY_MS = 8_000;
+
+/** The brief of the event this recording belongs to, collapsed, at the top. No LLM call. */
 export function BriefRow() {
   const [brief, setBrief] = useState<Brief_Serialize | null>(null);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    // No calendar access or no call: simply no row.
-    void commands.getBrief(null).then(
-      (b) => {
-        if (!cancelled) setBrief(b);
-      },
-      () => undefined,
-    );
+    // No calendar access, no event or the brief setting off: simply no row.
+    const load = (retry: boolean) =>
+      commands.currentBrief().then(
+        (b) => {
+          if (cancelled) return;
+          if (b === null && retry) window.setTimeout(() => void load(false), BRIEF_RETRY_MS);
+          else setBrief(b);
+        },
+        () => undefined,
+      );
+    void load(true);
     return () => {
       cancelled = true;
     };

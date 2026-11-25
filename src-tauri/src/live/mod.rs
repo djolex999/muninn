@@ -65,7 +65,7 @@ pub fn start(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings: &
         me,
         prompt: build_prompt(lang, &vocabulary),
         load: Box::new(move |abort| LiveDecoder::load(&model, &vad, lang, &vocabulary, abort)),
-        busy: Box::new(move || busy_app.state::<AppState>().pipeline.is_busy()),
+        busy: Arc::new(move || busy_app.state::<AppState>().pipeline.is_busy()),
         now_ms: Box::new(move || clock.elapsed_ms()),
         emit: Box::new(move |e| {
             let sent = match e {

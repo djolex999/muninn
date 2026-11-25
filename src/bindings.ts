@@ -50,6 +50,10 @@ export const commands = {
 	setLiveTranscript: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_live_transcript", { on }, options),
 	/**  Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same). */
 	huginnLive: (wantsCatchUp: boolean, options?: InvokeOptions) => __TAURI_INVOKE<LiveAnswer>("huginn_live", { wantsCatchUp }, options),
+	/**  The brief of the calendar event this meeting recording belongs to, for the live notepad. */
+	currentBrief: (options?: InvokeOptions) => __TAURI_INVOKE<Brief_Serialize | null>("current_brief", undefined, options),
+	/**  Huginn's answers and cost so far in this recording, for a notepad opened mid-call. */
+	liveHuginnState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveHuginnState>("live_huginn_state", undefined, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -475,6 +479,8 @@ export type LiveAnswer = {
 	items: LiveItem[],
 	input_tokens: number,
 	output_tokens: number,
+	/**  False: Huginn answered from the brief and notes only (live off or paused). */
+	transcript_available: boolean,
 };
 
 /**
@@ -482,6 +488,15 @@ export type LiveAnswer = {
  *  whether the press came from the shortcut or the button.
  */
 export type LiveHuginn = LiveHuginn_Serialize | LiveHuginn_Deserialize;
+
+/**  What a notepad opened mid-call restores: the answers so far (newest first) and the cost. */
+export type LiveHuginnState = {
+	items: LiveItem[],
+	presses: number,
+	cost_usd: number | null,
+	/**  False when the latest answer came from the brief and notes only. */
+	transcript_available: boolean,
+};
 
 /**
  *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it

@@ -60,6 +60,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::live_lines,
             commands::set_live_transcript,
             commands::huginn_live,
+            commands::current_brief,
+            commands::live_huginn_state,
             commands::models_status,
             commands::download_models,
             commands::cancel_download,

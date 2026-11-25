@@ -902,7 +902,7 @@ export function Settings() {
         />
         <Row
           label="Live transcript"
-          hint="A draft transcript in the notepad while a meeting records. The note is still made from the full recording"
+          hint="A draft transcript in the notepad while a meeting records; the note is still made from the full recording. Applies from the next recording (the notepad's Transcript drawer switches it during a call)"
           error={errors["live_transcript"]}
         >
           <Switch
