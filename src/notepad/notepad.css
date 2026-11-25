@@ -474,3 +474,99 @@
   font-size: 16px;
   font-variant-numeric: tabular-nums;
 }
+
+/* Huginn on demand (spec 2026-11-24, P2): newest on top, above my lines. */
+.np-huginn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.np-huginn__status,
+.np-huginn__cost {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.np-huginn__card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.np-huginn__kind {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+}
+
+.np-huginn__text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.np-huginn__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.np-huginn__btn {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--np-chip);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.np-huginn__btn--quiet {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.np-huginn__added {
+  font-size: 12px;
+  color: var(--success);
+}
+
+.np-brief {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.np-brief__toggle {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.np-brief__body p {
+  margin: 4px 0;
+  color: var(--ink);
+}
+
+.np-brief__meta {
+  color: var(--ink-3);
+}

@@ -893,6 +893,24 @@ export function Settings() {
           error={errors["moment_shortcut"]}
           onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
         />
+        <ShortcutField
+          label="Ask Huginn shortcut"
+          hint="During a meeting recording: Huginn reads the last minutes and your notes and suggests up to 3 things (Claude only). Takes effect from the next recording"
+          shortcut={s.live_shortcut}
+          error={errors["live_shortcut"]}
+          onCommit={(live_shortcut) => commit("live_shortcut", { live_shortcut })}
+        />
+        <Row
+          label="Live transcript"
+          hint="A draft transcript in the notepad while a meeting records. The note is still made from the full recording"
+          error={errors["live_transcript"]}
+        >
+          <Switch
+            label="Live transcript"
+            checked={s.live_transcript}
+            onChange={(live_transcript) => void commit("live_transcript", { live_transcript })}
+          />
+        </Row>
         <ScreenshotRow />
         <Row
           label="Moment length"

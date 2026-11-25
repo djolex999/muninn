@@ -3,6 +3,7 @@ import { commands, events, type LineKind, type NoteLine_Serialize, type Tag } fr
 import { describeError } from "../popover/useRecorder";
 import { formatLongDate } from "../shared/dates";
 import { formatClock, useEvent } from "./hooks";
+import { BriefRow, HuginnStrip } from "./HuginnStrip";
 import { LiveTranscript } from "./LiveTranscript";
 
 const DEBOUNCE_MS = 300;
@@ -48,10 +49,12 @@ const Pill = memo(function Pill({
   startMs,
   liveOpen,
   onLive,
+  onHuginn,
 }: {
   startMs: number;
   liveOpen: boolean;
   onLive: () => void;
+  onHuginn: (catchUp: boolean) => void;
 }) {
   const [elapsed, setElapsed] = useState(startMs);
   useEvent(events.levels, (l) => setElapsed(l.elapsed_ms));
@@ -59,6 +62,12 @@ const Pill = memo(function Pill({
     <div className="np-pill">
       <span className="np-pill__dot" aria-hidden="true" />
       <span className="np-pill__time">Listening · {formatClock(elapsed / 1000)}</span>
+      <button className="np-pill__btn" title="Ask Huginn (⌘⇧J from any app)" onClick={() => onHuginn(false)}>
+        Huginn
+      </button>
+      <button className="np-pill__btn" onClick={() => onHuginn(true)}>
+        What did I miss?
+      </button>
       <button className="np-pill__btn" aria-pressed={liveOpen} onClick={onLive}>
         {liveOpen ? "Hide transcript" : "Transcript"}
       </button>
@@ -74,6 +83,11 @@ export function LivePad({ title }: { title: string }) {
   const [elapsedAtOpen, setElapsedAtOpen] = useState(0);
   const [liveOpen, setLiveOpen] = useState(false);
   const toggleLive = useCallback(() => setLiveOpen((o) => !o), []);
+  // The answer arrives as the `liveHuginn` event (HuginnStrip); a press while one runs is refused
+  // by Rust and needs no message here.
+  const askHuginn = useCallback((catchUp: boolean) => {
+    void commands.huginnLive(catchUp).catch(() => undefined);
+  }, []);
 
   // Mirrors of state for timers and handlers that must see the latest rows.
   const latest = useRef(rows);
@@ -142,6 +156,21 @@ export function LivePad({ title }: { title: string }) {
       });
     }, fail);
   });
+
+  // "Add to notes" from Huginn wrote a line in Rust: show the lines this window does not have yet.
+  const reloadFromRust = useCallback(() => {
+    void commands.notepadLines().then((lines) => {
+      setRows((prev) => {
+        const known = new Set(prev.map((r) => r.id));
+        const fresh = lines.filter((l) => !known.has(l.id)).map(fromLine);
+        if (fresh.length === 0) return prev;
+        for (const r of fresh) sent.current.add(r.id);
+        const last = prev[prev.length - 1];
+        const draft = last !== undefined && last.kind === "Text" && last.text === "";
+        return draft ? [...prev.slice(0, -1), ...fresh, last] : withDraft([...prev, ...fresh]);
+      });
+    }, fail);
+  }, [fail]);
 
   // Focus a row that was just created or revealed by Backspace.
   useEffect(() => {
@@ -224,6 +253,8 @@ export function LivePad({ title }: { title: string }) {
       </header>
 
       <main className="np-lines" lang="sr">
+        <BriefRow />
+        <HuginnStrip onAdded={reloadFromRust} />
         {rows.map((row, index) =>
           row.kind === "Moment" ? (
             <div key={row.id} className="np-row np-row--moment">
@@ -256,14 +287,14 @@ export function LivePad({ title }: { title: string }) {
         )}
         {error !== null && <p className="np-error">{error}</p>}
         <p className="np-hint">
-          ⌘1 Action · ⌘2 Decision · ⌘3 Question here, ⌘M marks a moment from any app. Every line is
+          ⌘1 Action · ⌘2 Decision · ⌘3 Question here, ⌘M marks a moment and ⌘⇧J asks Huginn from any app. Every line is
           stamped to the recording; the summary is built around what you write.
         </p>
       </main>
 
       <footer className="np-foot">
         {liveOpen && <LiveTranscript />}
-        <Pill startMs={elapsedAtOpen} liveOpen={liveOpen} onLive={toggleLive} />
+        <Pill startMs={elapsedAtOpen} liveOpen={liveOpen} onLive={toggleLive} onHuginn={askHuginn} />
       </footer>
     </div>
   );
