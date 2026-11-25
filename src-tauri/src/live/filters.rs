@@ -88,16 +88,38 @@ impl SessionGate {
     }
 }
 
-/// Drops hallucinations, repeats and loops from live windows, remembering earlier windows.
+/// A line of at least this many words, made of at least `ECHO_MIN_HITS` prompt words that are at
+/// least `ECHO_SHARE` of its words, is Whisper repeating its own initial prompt. Seen in P0
+/// (2026-11-24 replay of the 19:57 call): "Top 10. js, Supabase, deploy, klijent, rok." 13 times
+/// with 5 to 15 s windows, from the prompt's "Next.js, Supabase, deploy, klijent, rok".
+const ECHO_MIN_WORDS: usize = 4;
+const ECHO_MIN_HITS: usize = 3;
+const ECHO_SHARE: f32 = 0.7;
+
+/// Drops hallucinations, repeats, loops and prompt echoes from live windows, remembering earlier
+/// windows.
 #[derive(Debug, Default)]
 pub struct RollingFilter {
     /// Normalized text and end time of recent lines, dropped ones included, so a loop stays out.
     seen: Vec<(String, f64)>,
+    /// Normalized words of the Whisper initial prompt.
+    prompt_words: std::collections::HashSet<String>,
 }
 
 impl RollingFilter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A filter that also drops lines echoing `prompt` (the Whisper initial prompt).
+    pub fn with_prompt(prompt: &str) -> Self {
+        Self { seen: Vec::new(), prompt_words: normalize(prompt).split(' ').map(str::to_owned).collect() }
+    }
+
+    fn echoes_prompt(&self, norm: &str) -> bool {
+        let words: Vec<&str> = norm.split(' ').collect();
+        let hits = words.iter().filter(|w| self.prompt_words.contains(**w)).count();
+        words.len() >= ECHO_MIN_WORDS && hits >= ECHO_MIN_HITS && hits as f32 >= ECHO_SHARE * words.len() as f32
     }
 
     /// The lines of `new` worth showing.
@@ -106,7 +128,7 @@ impl RollingFilter {
         let mut out = Vec::new();
         for seg in batch {
             let norm = normalize(&seg.text);
-            if norm.is_empty() {
+            if norm.is_empty() || self.echoes_prompt(&norm) {
                 continue;
             }
             let repeat = if norm.chars().count() >= REPEAT_MIN_CHARS {
@@ -249,6 +271,22 @@ mod tests {
     fn rolling_filter_drops_known_hallucinations() {
         let mut f = RollingFilter::new();
         assert!(f.push(vec![seg(0.0, "Hvala što pratite kanal.")]).is_empty());
+    }
+
+    const PROMPT: &str = "Sastanak na srpskom, ekavicom i latinicom. Proveravam, vreme, primer, rešenje. Pominju se Next.js, Supabase, deploy, klijent, rok.";
+
+    #[test]
+    fn rolling_filter_drops_an_echo_of_the_whisper_prompt() {
+        let mut f = RollingFilter::with_prompt(PROMPT);
+        assert!(f.push(vec![seg(0.0, "Top 10. js, Supabase, deploy, klijent, rok.")]).is_empty());
+        assert!(f.push(vec![seg(20.0, "Pominju se Next.js, Supabase.")]).is_empty());
+    }
+
+    #[test]
+    fn rolling_filter_keeps_real_speech_with_a_few_prompt_words() {
+        let mut f = RollingFilter::with_prompt(PROMPT);
+        assert_eq!(f.push(vec![seg(0.0, "Deploy na Supabase radimo sutra.")]).len(), 1);
+        assert_eq!(f.push(vec![seg(10.0, "deploy na Supabase")]).len(), 1);
     }
 
     #[test]

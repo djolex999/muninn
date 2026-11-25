@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::decoder::LiveDecoder;
 use super::filters::{levels_db, next_window, RollingFilter, SessionGate, LEVEL_STEP};
-use crate::transcribe::{fmt_ts, is_silent, normalize, Language, Segment, Speaker};
+use crate::transcribe::{build_prompt, fmt_ts, is_silent, normalize, Language, Segment, Speaker};
 
 const RATE: usize = 16_000;
 
@@ -32,8 +32,10 @@ fn windows(audio: &[f32], mode: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if mode == "pause" {
         let levels = levels_db(audio);
+        let lim = |name: &str, default: usize| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+        let (min, max) = (lim("MUNINN_LIVE_PAUSE_MIN", 100), lim("MUNINN_LIVE_PAUSE_MAX", 300));
         let mut start = 0;
-        while let Some(end) = next_window(&levels, start, 100, 300) {
+        while let Some(end) = next_window(&levels, start, min, max) {
             out.push((start * LEVEL_STEP, end * LEVEL_STEP));
             start = end;
         }
@@ -56,9 +58,9 @@ struct Run {
     lines: Vec<Segment>,
 }
 
-fn run_track(dec: &mut LiveDecoder, audio: &[f32], speaker: Speaker, mode: &str) -> Run {
+fn run_track(dec: &mut LiveDecoder, audio: &[f32], speaker: Speaker, mode: &str, prompt: &str) -> Run {
     let mut gate = SessionGate::new();
-    let mut filter = RollingFilter::new();
+    let mut filter = RollingFilter::with_prompt(prompt);
     let mut run = Run { secs: Vec::new(), lines: Vec::new() };
     for (a, b) in windows(audio, mode) {
         let mut w = audio[a..b].to_vec();
@@ -92,7 +94,8 @@ fn p95(v: &mut [f64]) -> f64 {
 
 /// `MUNINN_LIVE_ME`, `MUNINN_LIVE_THEM`: the two WAVs. `MUNINN_LIVE_MODELS`: comma list of model
 /// paths. `MUNINN_LIVE_VAD`: the Silero model. `MUNINN_LIVE_WINDOWS`: e.g. `10,15,30,pause`.
-/// `MUNINN_LIVE_MINUTES`: excerpt length (default 20). Prints one row per model and window; the
+/// `MUNINN_LIVE_MINUTES`: excerpt length (default 20). `MUNINN_LIVE_PAUSE_MIN` / `_MAX`: the pause
+/// window's limits in 0.1 s levels (default 100 / 300). Prints one row per model and window; the
 /// text goes to `$TMPDIR/live_replay_<model>_<window>.txt`.
 #[test]
 #[ignore = "needs real recordings and models; run by hand for P0"]
@@ -110,8 +113,9 @@ fn live_replay() {
             let t = Instant::now();
             let mut dec = LiveDecoder::load(Path::new(model), &vad, Language::Sr, &vocabulary).expect("load");
             let load_s = t.elapsed().as_secs_f64();
-            let mut a = run_track(&mut dec, &me, Speaker::Me, mode);
-            let b = run_track(&mut dec, &them, Speaker::Others, mode);
+            let prompt = build_prompt(Language::Sr, &vocabulary);
+            let mut a = run_track(&mut dec, &me, Speaker::Me, mode, &prompt);
+            let b = run_track(&mut dec, &them, Speaker::Others, mode, &prompt);
             let rss = rss_mb();
             drop(dec);
             a.secs.extend(b.secs);
@@ -132,7 +136,8 @@ fn live_replay() {
                 .iter()
                 .map(|l| format!("[{}] {}: {}\n", fmt_ts(l.start_s), l.label(), l.text))
                 .collect();
-            let out = std::env::temp_dir().join(format!("live_replay_{name}_{mode}.txt"));
+            let tag = std::env::var("MUNINN_LIVE_TAG").unwrap_or_default();
+            let out = std::env::temp_dir().join(format!("live_replay_{name}_{mode}{tag}.txt"));
             std::fs::write(&out, text).expect("write text");
         }
     }
