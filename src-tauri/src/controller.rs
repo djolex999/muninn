@@ -164,7 +164,12 @@ async fn start_kind(
         warning: active.mic_warning().map(str::to_owned),
     };
     let id = active.id();
+    let live_inputs = (kind == SessionKind::Meeting && settings.live_transcript)
+        .then(|| (active.me_path().to_path_buf(), active.clock()));
     *state.recording.lock().map_err(lock_err)? = Some(active);
+    if let Some((me, clock)) = live_inputs {
+        start_live(app, me, clock, &settings);
+    }
 
     if kind.records_system_audio() {
         // A shortcut that cannot be registered (another app holds it) never fails the recording.
@@ -187,6 +192,17 @@ async fn start_kind(
         consent::begin(app, id);
     }
     Ok(info)
+}
+
+/// Starts the live transcript for the meeting that records now. A missing model only logs.
+pub fn start_live(app: &AppHandle, me: PathBuf, clock: std::sync::Arc<crate::capture::clock::SessionClock>, settings: &crate::settings::Settings) {
+    match crate::live::start(app, me, clock, settings) {
+        Ok(handle) => match app.state::<AppState>().live.lock() {
+            Ok(mut slot) => *slot = Some(handle),
+            Err(_) => handle.stop(),
+        },
+        Err(e) => eprintln!("live transcript not started: {e}"),
+    }
 }
 
 /// Starts an in-person recording (mic only). It is thrown away at 20 s unless the check heard a
@@ -299,7 +315,14 @@ async fn stop_session(
         // A check that is still running must not store or announce anything for this recording.
         consent::forget(app);
     }
-    let finished = tauri::async_runtime::spawn_blocking(move || active.finish(mode))
+    // Live goes first: its model is gone before the note job loads Whisper (spec: never two).
+    let live = state.live.lock().map_err(lock_err)?.take();
+    let finished = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(live) = live {
+            live.stop();
+        }
+        active.finish(mode)
+    })
         .await
         .map_err(|e| AppError::Internal {
             message: e.to_string(),

@@ -38,6 +38,16 @@ export const commands = {
 	notepadAddMoment: (options?: InvokeOptions) => __TAURI_INVOKE<NoteLine_Serialize>("notepad_add_moment", undefined, options),
 	/**  All lines so far, so a re-opened window restores its state. */
 	notepadLines: (options?: InvokeOptions) => __TAURI_INVOKE<NoteLine_Serialize[]>("notepad_lines", undefined, options),
+	/**
+	 *  The live transcript so far (empty when live is off or nothing records), so a re-opened
+	 *  notepad restores the drawer.
+	 */
+	liveLines: (options?: InvokeOptions) => __TAURI_INVOKE<LiveLine[]>("live_lines", undefined, options),
+	/**
+	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
+	 *  that records now.
+	 */
+	setLiveTranscript: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_live_transcript", { on }, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -202,6 +212,8 @@ export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	liveLine: makeEvent<LiveLine, LiveLine>("live-line"),
+	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
@@ -455,6 +467,21 @@ export type Levels = {
 };
 
 export type LineKind = "Text" | "Moment";
+
+/**  One live transcript line, in session time. Also the event the notepad listens to. */
+export type LiveLine = {
+	/**  "Ja" or "Oni". */
+	speaker: string,
+	start_ms: number,
+	end_ms: number,
+	text: string,
+};
+
+/**  Live was off between these session times (the previous note was being made). */
+export type LivePaused = {
+	from_ms: number,
+	to_ms: number,
+};
 
 export type ModelsStatus = {
 	turbo_present: boolean,
@@ -902,6 +929,8 @@ export type Settings_Deserialize = {
 	 *  (the user). Filled into the system prompts by `huginn::with_user`.
 	 */
 	user_name?: string,
+	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
+	live_transcript?: boolean,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -963,6 +992,8 @@ export type Settings_Serialize = {
 	 *  (the user). Filled into the system prompts by `huginn::with_user`.
 	 */
 	user_name: string,
+	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
+	live_transcript: boolean,
 };
 
 export type Speaker = "Me" | "Others" | 

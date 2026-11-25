@@ -382,6 +382,50 @@ pub fn notepad_lines(state: State<'_, AppState>) -> Result<Vec<NoteLine>, AppErr
     state.with_notepad(|pad, _| Ok(pad.lines().to_vec()))
 }
 
+/// The live transcript so far (empty when live is off or nothing records), so a re-opened
+/// notepad restores the drawer.
+#[tauri::command]
+#[specta::specta]
+pub fn live_lines(state: State<'_, AppState>) -> Result<Vec<crate::live::worker::LiveLine>, AppError> {
+    Ok(state.live.lock().map_err(lock_err)?.as_ref().map(|h| h.buffer().all()).unwrap_or_default())
+}
+
+/// Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
+/// that records now.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_live_transcript(app: AppHandle, on: bool) -> Result<(), AppError> {
+    blocking(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let mut new = state.settings_snapshot();
+        new.live_transcript = on;
+        new.save(&app)?;
+        *state.settings.lock().map_err(lock_err)? = new.clone();
+        if !on {
+            let handle = state.live.lock().map_err(lock_err)?.take();
+            if let Some(h) = handle {
+                h.stop();
+            }
+            return Ok(());
+        }
+        if state.live.lock().map_err(lock_err)?.is_some() {
+            return Ok(());
+        }
+        let inputs = state
+            .recording
+            .lock()
+            .map_err(lock_err)?
+            .as_ref()
+            .filter(|a| a.kind() == crate::capture::session::SessionKind::Meeting)
+            .map(|a| (a.me_path().to_path_buf(), a.clock()));
+        if let Some((me, clock)) = inputs {
+            controller::start_live(&app, me, clock, &new);
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Stop and delete both files.
 #[tauri::command]
 #[specta::specta]

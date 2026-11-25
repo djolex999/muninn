@@ -155,6 +155,11 @@ impl Active {
         &self.me_path
     }
 
+    /// The clock both tracks are placed on (the live transcript stamps its lines with it).
+    pub fn clock(&self) -> Arc<SessionClock> {
+        Arc::clone(&self.clock)
+    }
+
     pub fn comment_target(&self) -> Option<&Path> {
         self.comment_target.as_deref()
     }

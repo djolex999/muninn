@@ -1,7 +1,5 @@
 //! Live transcript during a meeting recording (spec: docs/superpowers/specs/2026-11-24-live-colleague-design.md).
 //! Reads the growing WAVs the recorder writes; never touches `capture/`.
-// Not wired into the app until Task 5 of the plan; remove this then.
-#![allow(dead_code)]
 
 pub mod filters;
 pub mod tail;
@@ -33,3 +31,51 @@ pub const LIVE_MODEL: &crate::models::ModelSpec = &crate::models::TURBO;
 pub const WINDOW_MIN: usize = 50;
 /// Longest live window, in 0.1 s levels: 15 s.
 pub const WINDOW_MAX: usize = 150;
+pub mod worker;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
+
+use crate::capture::clock::SessionClock;
+use crate::error::AppError;
+use crate::models;
+use crate::settings::Settings;
+use crate::state::AppState;
+use crate::transcribe::build_prompt;
+use decoder::LiveDecoder;
+use worker::{them_path, Emitted, Hooks, LiveHandle, POLL};
+
+/// Starts the live transcript of a meeting whose `_me.wav` is `me`. The model loads on the live
+/// thread, so this returns at once. Errors only when a model file is missing.
+pub fn start(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings: &Settings) -> Result<LiveHandle, AppError> {
+    let dir = models::models_dir(app)?;
+    for spec in [LIVE_MODEL, &models::VAD] {
+        if !models::is_present(&dir, spec) {
+            return Err(AppError::Transcribe { message: format!("live transcript needs {}", spec.name) });
+        }
+    }
+    let (model, vad) = (dir.join(LIVE_MODEL.name), dir.join(models::VAD.name));
+    let (lang, vocabulary) = (settings.language, settings.vocabulary.clone());
+    let (busy_app, emit_app) = (app.clone(), app.clone());
+    Ok(worker::spawn(Hooks {
+        them: them_path(&me),
+        me,
+        prompt: build_prompt(lang, &vocabulary),
+        load: Box::new(move |abort| LiveDecoder::load(&model, &vad, lang, &vocabulary, abort)),
+        busy: Box::new(move || busy_app.state::<AppState>().pipeline.is_busy()),
+        now_ms: Box::new(move || clock.elapsed_ms()),
+        emit: Box::new(move |e| {
+            let sent = match e {
+                Emitted::Line(l) => l.emit(&emit_app),
+                Emitted::Paused(p) => p.emit(&emit_app),
+            };
+            if let Err(err) = sent {
+                eprintln!("live transcript event: {err}");
+            }
+        }),
+        poll: POLL,
+    }))
+}

@@ -1,0 +1,456 @@
+//! The live transcription thread: polls both growing WAVs, decodes windows, emits lines.
+//!
+//! Rules from the spec: never two Whisper models at once (the model is dropped while the note
+//! pipeline is busy and the missed audio is skipped), lines live in RAM only, and Stop never
+//! waits for a window (the decoder's abort flag).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri_specta::Event;
+
+use super::decoder::LiveDecoder;
+use super::filters::{levels_db, next_window, RollingFilter, SessionGate, LEVEL_STEP};
+use super::tail::WavTail;
+use super::{WINDOW_MAX, WINDOW_MIN};
+use crate::error::AppError;
+use crate::transcribe::{is_silent, Segment, Speaker};
+
+/// How often the WAVs are checked for new audio.
+pub const POLL: Duration = Duration::from_secs(2);
+const RATE: f64 = 16_000.0;
+/// The thread sleeps in steps this long, so Stop is seen quickly.
+const NAP: Duration = Duration::from_millis(20);
+
+/// One live transcript line, in session time. Also the event the notepad listens to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
+pub struct LiveLine {
+    /// "Ja" or "Oni".
+    pub speaker: String,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub text: String,
+}
+
+/// Live was off between these session times (the previous note was being made).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
+pub struct LivePaused {
+    pub from_ms: u32,
+    pub to_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Emitted {
+    Line(LiveLine),
+    Paused(LivePaused),
+}
+
+/// The session's live lines, shared with commands (RAM only).
+#[derive(Debug, Clone, Default)]
+pub struct LiveBuffer(Arc<Mutex<Vec<LiveLine>>>);
+
+impl LiveBuffer {
+    fn lines(&self) -> std::sync::MutexGuard<'_, Vec<LiveLine>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn push(&self, line: LiveLine) {
+        self.lines().push(line);
+    }
+
+    pub fn all(&self) -> Vec<LiveLine> {
+        self.lines().clone()
+    }
+
+    /// Lines that started within the last `minutes` before `now_ms`.
+    // Read by Huginn on demand (plan Task 9).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn last_minutes(&self, now_ms: u32, minutes: u32) -> Vec<LiveLine> {
+        let from = now_ms.saturating_sub(minutes * 60_000);
+        self.lines().iter().filter(|l| l.start_ms >= from).cloned().collect()
+    }
+}
+
+/// What the thread does on this turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Decode,
+    Load,
+    Unload,
+    Wait,
+}
+
+pub fn decide(pipeline_busy: bool, loaded: bool) -> Step {
+    match (pipeline_busy, loaded) {
+        (true, true) => Step::Unload,
+        (true, false) => Step::Wait,
+        (false, false) => Step::Load,
+        (false, true) => Step::Decode,
+    }
+}
+
+/// A loaded live model (the real one, or a test fake).
+pub trait Decode: Send {
+    fn decode(&mut self, speaker: Speaker, audio: &[f32], offset_s: f64) -> Result<Vec<Segment>, AppError>;
+}
+
+impl Decode for LiveDecoder {
+    fn decode(&mut self, speaker: Speaker, audio: &[f32], offset_s: f64) -> Result<Vec<Segment>, AppError> {
+        LiveDecoder::decode(self, speaker, audio, offset_s)
+    }
+}
+
+/// Everything the thread needs from the outside world.
+pub struct Hooks<D: Decode> {
+    pub me: PathBuf,
+    pub them: PathBuf,
+    /// The Whisper initial prompt (for the prompt-echo filter).
+    pub prompt: String,
+    /// Loads the model; it must stop decoding when the given flag is set.
+    pub load: Box<dyn FnMut(Arc<AtomicBool>) -> Result<D, AppError> + Send>,
+    pub busy: Box<dyn Fn() -> bool + Send>,
+    pub now_ms: Box<dyn Fn() -> u32 + Send>,
+    pub emit: Box<dyn Fn(Emitted) + Send>,
+    pub poll: Duration,
+}
+
+struct Track {
+    speaker: Speaker,
+    tail: WavTail,
+    /// Audio read but not yet decoded; its first sample is at `pending_at` (session samples).
+    pending: Vec<f32>,
+    pending_at: u64,
+    gate: Option<SessionGate>,
+    filter: RollingFilter,
+}
+
+impl Track {
+    fn new(speaker: Speaker, path: PathBuf, prompt: &str) -> Self {
+        Self {
+            speaker,
+            tail: WavTail::new(path),
+            pending: Vec::new(),
+            pending_at: 0,
+            gate: (speaker == Speaker::Me).then(SessionGate::new),
+            filter: RollingFilter::with_prompt(prompt),
+        }
+    }
+
+    fn skip_to_end(&mut self) -> Result<(), AppError> {
+        self.tail.skip_to_end()?;
+        self.pending.clear();
+        self.pending_at = self.tail.read_samples();
+        Ok(())
+    }
+
+    /// The next window ready to decode, with its start in seconds.
+    fn next(&mut self) -> Result<Option<(Vec<f32>, f64)>, AppError> {
+        self.pending.extend(self.tail.read_new()?);
+        let levels = levels_db(&self.pending);
+        let Some(end) = next_window(&levels, 0, WINDOW_MIN, WINDOW_MAX) else {
+            return Ok(None);
+        };
+        let n = end * LEVEL_STEP;
+        let window: Vec<f32> = self.pending.drain(..n).collect();
+        let at = self.pending_at as f64 / RATE;
+        self.pending_at += n as u64;
+        Ok(Some((window, at)))
+    }
+}
+
+fn label(speaker: Speaker) -> String {
+    speaker.label().to_owned()
+}
+
+fn ms(seconds: f64) -> u32 {
+    (seconds * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
+/// Handle to the running thread.
+pub struct LiveHandle {
+    stop: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+    buffer: LiveBuffer,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LiveHandle {
+    pub fn buffer(&self) -> LiveBuffer {
+        self.buffer.clone()
+    }
+
+    /// Stops the thread and waits for it; the model is dropped before this returns.
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.abort.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            if t.join().is_err() {
+                eprintln!("live transcript thread panicked");
+            }
+        }
+    }
+}
+
+pub fn spawn<D: Decode + 'static>(hooks: Hooks<D>) -> LiveHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let abort = Arc::new(AtomicBool::new(false));
+    let buffer = LiveBuffer::default();
+    let (s, a, b) = (Arc::clone(&stop), Arc::clone(&abort), buffer.clone());
+    let thread = std::thread::Builder::new()
+        .name("live".to_owned())
+        .spawn(move || run(hooks, &s, &a, &b))
+        .map_err(|e| eprintln!("live transcript not started: {e}"))
+        .ok();
+    LiveHandle { stop, abort, buffer, thread }
+}
+
+fn run<D: Decode>(mut h: Hooks<D>, stop: &AtomicBool, abort: &Arc<AtomicBool>, buffer: &LiveBuffer) {
+    let mut tracks = [
+        Track::new(Speaker::Me, h.me.clone(), &h.prompt),
+        Track::new(Speaker::Others, h.them.clone(), &h.prompt),
+    ];
+    let mut decoder: Option<D> = None;
+    let mut paused_from: Option<u32> = None;
+    while !stop.load(Ordering::SeqCst) {
+        match decide((h.busy)(), decoder.is_some()) {
+            Step::Unload | Step::Wait => {
+                decoder = None;
+                paused_from.get_or_insert_with(|| (h.now_ms)());
+            }
+            Step::Load => match (h.load)(Arc::clone(abort)) {
+                Ok(d) => {
+                    decoder = Some(d);
+                    if let Some(from_ms) = paused_from.take() {
+                        for t in &mut tracks {
+                            if let Err(e) = t.skip_to_end() {
+                                eprintln!("live transcript: {e}");
+                            }
+                        }
+                        (h.emit)(Emitted::Paused(LivePaused { from_ms, to_ms: (h.now_ms)() }));
+                    }
+                }
+                Err(e) => {
+                    eprintln!("live transcript: model not loaded: {e}");
+                    return;
+                }
+            },
+            Step::Decode => {
+                if let Some(d) = decoder.as_mut() {
+                    for t in &mut tracks {
+                        if let Err(e) = decode_ready(t, d, stop, buffer, &h.emit) {
+                            eprintln!("live transcript: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        nap(h.poll, stop);
+    }
+}
+
+/// Decodes every window this track has ready.
+fn decode_ready<D: Decode>(
+    t: &mut Track,
+    d: &mut D,
+    stop: &AtomicBool,
+    buffer: &LiveBuffer,
+    emit: &dyn Fn(Emitted),
+) -> Result<(), AppError> {
+    while !stop.load(Ordering::SeqCst) {
+        let Some((mut window, at)) = t.next()? else {
+            return Ok(());
+        };
+        if is_silent(&window) {
+            continue;
+        }
+        if let Some(g) = t.gate.as_mut() {
+            if !g.apply(&mut window) {
+                continue;
+            }
+        }
+        let segs = d.decode(t.speaker, &window, at)?;
+        for seg in t.filter.push(segs) {
+            let line = LiveLine { speaker: label(seg.speaker), start_ms: ms(seg.start_s), end_ms: ms(seg.end_s), text: seg.text };
+            buffer.push(line.clone());
+            emit(Emitted::Line(line));
+        }
+    }
+    Ok(())
+}
+
+fn nap(total: Duration, stop: &AtomicBool) {
+    let mut left = total;
+    while !left.is_zero() && !stop.load(Ordering::SeqCst) {
+        let step = left.min(NAP);
+        std::thread::sleep(step);
+        left -= step;
+    }
+}
+
+/// Path of the other track for a `_me.wav`.
+pub fn them_path(me: &Path) -> PathBuf {
+    let name = me.file_name().map(|n| n.to_string_lossy().replace("_me.wav", "_them.wav")).unwrap_or_default();
+    me.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+
+    fn tmp(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let d = std::env::temp_dir().join(format!("muninn-live-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// `secs` of a loud tone with no pauses, 16 kHz mono i16.
+    fn tone_wav(path: &Path, secs: usize) {
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..secs * 16_000 {
+            w.write_sample(((i as f32 * 0.07).sin() * 9_000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    fn line(start_ms: u32) -> LiveLine {
+        LiveLine { speaker: "Oni".to_owned(), start_ms, end_ms: start_ms + 1_000, text: "x".to_owned() }
+    }
+
+    #[test]
+    fn decide_covers_all_four_cases() {
+        assert_eq!(decide(true, true), Step::Unload);
+        assert_eq!(decide(true, false), Step::Wait);
+        assert_eq!(decide(false, false), Step::Load);
+        assert_eq!(decide(false, true), Step::Decode);
+    }
+
+    #[test]
+    fn last_minutes_returns_only_the_window() {
+        let buf = LiveBuffer::default();
+        for m in [0u32, 4, 6, 9] {
+            buf.push(line(m * 60_000));
+        }
+        let got: Vec<u32> = buf.last_minutes(10 * 60_000, 5).iter().map(|l| l.start_ms / 60_000).collect();
+        assert_eq!(got, [6, 9]);
+        assert_eq!(buf.all().len(), 4);
+    }
+
+    /// Returns one segment per window; counts calls.
+    struct OneLine(Arc<AtomicUsize>);
+    impl Decode for OneLine {
+        fn decode(&mut self, speaker: Speaker, _audio: &[f32], offset_s: f64) -> Result<Vec<Segment>, AppError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![Segment { start_s: offset_s, end_s: offset_s + 2.0, speaker, text: "Dobar dan svima.".to_owned(), voice: None }])
+        }
+    }
+
+    /// Blocks inside `decode` until the abort flag is set.
+    struct Slow { abort: Arc<AtomicBool>, entered: Arc<AtomicBool> }
+    impl Decode for Slow {
+        fn decode(&mut self, _: Speaker, _: &[f32], _: f64) -> Result<Vec<Segment>, AppError> {
+            self.entered.store(true, Ordering::SeqCst);
+            while !self.abort.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    fn wait_for(cond: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !cond() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_window_reaches_the_buffer_and_the_event() {
+        let dir = tmp("flow");
+        tone_wav(&dir.join("x_them.wav"), 20);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let emitted = Arc::new(Mutex::new(Vec::<Emitted>::new()));
+        let (c, e) = (Arc::clone(&calls), Arc::clone(&emitted));
+        let handle = spawn(Hooks {
+            me: dir.join("x_me.wav"),
+            them: dir.join("x_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |_abort| Ok(OneLine(Arc::clone(&c)))),
+            busy: Box::new(|| false),
+            now_ms: Box::new(|| 20_000),
+            emit: Box::new(move |ev| e.lock().unwrap().push(ev)),
+            poll: Duration::from_millis(20),
+        });
+        let buf = handle.buffer();
+        wait_for(|| !buf.all().is_empty());
+        handle.stop();
+        assert_eq!(buf.all()[0].speaker, "Oni");
+        assert_eq!(buf.all()[0].start_ms, 0);
+        assert!(emitted.lock().unwrap().iter().any(|e| matches!(e, Emitted::Line(_))));
+        assert!(calls.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn stop_returns_quickly_with_a_slow_decoder() {
+        let dir = tmp("slow");
+        tone_wav(&dir.join("y_them.wav"), 20);
+        let entered = Arc::new(AtomicBool::new(false));
+        let en = Arc::clone(&entered);
+        let handle = spawn(Hooks {
+            me: dir.join("y_me.wav"),
+            them: dir.join("y_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en) })),
+            busy: Box::new(|| false),
+            now_ms: Box::new(|| 20_000),
+            emit: Box::new(|_| {}),
+            poll: Duration::from_millis(20),
+        });
+        wait_for(|| entered.load(Ordering::SeqCst));
+        let t = Instant::now();
+        handle.stop();
+        assert!(t.elapsed() < Duration::from_secs(1), "stop took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_busy_pipeline_pauses_then_resumes_at_the_live_edge() {
+        let dir = tmp("pause");
+        tone_wav(&dir.join("z_them.wav"), 20);
+        let busy = Arc::new(AtomicBool::new(true));
+        let emitted = Arc::new(Mutex::new(Vec::<Emitted>::new()));
+        let (b, e) = (Arc::clone(&busy), Arc::clone(&emitted));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let l = Arc::clone(&loads);
+        let handle = spawn(Hooks {
+            me: dir.join("z_me.wav"),
+            them: dir.join("z_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |_| {
+                l.fetch_add(1, Ordering::SeqCst);
+                Ok(OneLine(Arc::new(AtomicUsize::new(0))))
+            }),
+            busy: Box::new(move || b.load(Ordering::SeqCst)),
+            now_ms: Box::new(|| 20_000),
+            emit: Box::new(move |ev| e.lock().unwrap().push(ev)),
+            poll: Duration::from_millis(20),
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "no model while the pipeline is busy");
+        busy.store(false, Ordering::SeqCst);
+        wait_for(|| loads.load(Ordering::SeqCst) == 1);
+        std::thread::sleep(Duration::from_millis(150));
+        let buf = handle.buffer();
+        handle.stop();
+        assert!(buf.all().is_empty(), "audio written before the resume is skipped");
+        assert!(emitted.lock().unwrap().iter().any(|e| matches!(e, Emitted::Paused(_))));
+    }
+}

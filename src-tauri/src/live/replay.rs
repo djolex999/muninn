@@ -111,7 +111,7 @@ fn live_replay() {
         let name = Path::new(model).file_stem().unwrap().to_string_lossy().into_owned();
         for mode in env("MUNINN_LIVE_WINDOWS").split(',') {
             let t = Instant::now();
-            let mut dec = LiveDecoder::load(Path::new(model), &vad, Language::Sr, &vocabulary).expect("load");
+            let mut dec = LiveDecoder::load(Path::new(model), &vad, Language::Sr, &vocabulary, std::sync::Arc::default()).expect("load");
             let load_s = t.elapsed().as_secs_f64();
             let prompt = build_prompt(Language::Sr, &vocabulary);
             let mut a = run_track(&mut dec, &me, Speaker::Me, mode, &prompt);

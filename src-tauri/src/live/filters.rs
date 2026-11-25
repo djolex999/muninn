@@ -107,6 +107,7 @@ pub struct RollingFilter {
 }
 
 impl RollingFilter {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }

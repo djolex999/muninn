@@ -22,7 +22,14 @@ pub struct LiveDecoder {
 }
 
 impl LiveDecoder {
-    pub fn load(model: &Path, vad: &Path, lang: Language, vocabulary: &[String]) -> Result<Self, AppError> {
+    /// `abort`: setting it makes a running `decode` return early (Stop must not wait for a window).
+    pub fn load(
+        model: &Path,
+        vad: &Path,
+        lang: Language,
+        vocabulary: &[String],
+        abort: Arc<AtomicBool>,
+    ) -> Result<Self, AppError> {
         let vad = vad
             .to_str()
             .ok_or_else(|| AppError::Transcribe { message: format!("VAD path is not valid UTF-8: {}", vad.display()) })?
@@ -35,7 +42,7 @@ impl LiveDecoder {
             lang,
             prompt: build_prompt(lang, vocabulary),
             pct: Arc::new(AtomicI32::new(-1)),
-            abort: Arc::new(AtomicBool::new(false)),
+            abort,
         })
     }
 
@@ -52,10 +59,5 @@ impl LiveDecoder {
             s.end_s += offset_s;
         }
         Ok(segs)
-    }
-
-    /// Set it to make a running `decode` return early (Stop must not wait for a window).
-    pub fn abort_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.abort)
     }
 }
