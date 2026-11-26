@@ -19,6 +19,7 @@ mod notepad;
 mod notes;
 mod notice;
 mod notify;
+mod people;
 mod pipeline;
 mod prompt;
 mod queries;
