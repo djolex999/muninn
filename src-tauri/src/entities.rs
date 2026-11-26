@@ -297,9 +297,16 @@ type Found = Vec<(EntityKind, String)>;
 
 /// Everything as one graph: every note, and every person, company, project and topic linked to
 /// the notes it came up in. People from calendar invites and renamed voices join those Huginn
-/// found; a lone first name joins the one full name it can belong to.
-pub fn graph_in(conn: &Connection) -> Result<Graph, AppError> {
+/// found; a lone first name joins the one full name it can belong to. The user (`me`, the name in
+/// Settings) is left out: they are in every meeting, so as a node they only tie everything together.
+pub fn graph_in(conn: &Connection, me: &str) -> Result<Graph, AppError> {
     ensure_tables(conn)?;
+    let me_key = crate::people::person_key(me);
+    let me_first = me_key.split(' ').next().unwrap_or_default().to_owned();
+    let is_me = |name: &str| {
+        let key = crate::people::person_key(name);
+        !me_key.is_empty() && (key == me_key || key.split(' ').next() == Some(me_first.as_str()))
+    };
     struct Meeting {
         path: String,
         title: String,
@@ -396,6 +403,9 @@ pub fn graph_in(conn: &Connection) -> Result<Graph, AppError> {
         });
         let mut linked = HashSet::new();
         for (kind, name) in &m.found {
+            if *kind == EntityKind::Person && is_me(name) {
+                continue;
+            }
             let id = format!("{}:{}", kind.as_str(), canon(*kind, name));
             if !linked.insert(id.clone()) {
                 continue;
@@ -507,7 +517,8 @@ pub fn start(app: &AppHandle) {
 #[tauri::command]
 #[specta::specta]
 pub async fn map_graph(app: AppHandle) -> Result<Graph, AppError> {
-    tauri::async_runtime::spawn_blocking(move || graph_in(&crate::queries::open_index(&app)?))
+    let me = app.state::<AppState>().settings_snapshot().user_name;
+    tauri::async_runtime::spawn_blocking(move || graph_in(&crate::queries::open_index(&app)?, &me))
         .await
         .map_err(|e| AppError::Internal { message: e.to_string() })?
 }
@@ -586,7 +597,7 @@ mod tests {
         std::fs::rename(&a, &renamed).unwrap();
         crate::index::reindex(&conn, &dir).unwrap();
         assert!(pending(&conn).unwrap().is_empty(), "a renamed note keeps its reading");
-        let g = graph_in(&conn).unwrap();
+        let g = graph_in(&conn, "").unwrap();
         assert_eq!(g.unread, 0);
         assert!(g.nodes.iter().any(|n| n.kind == NodeKind::Person && n.label == "Nevena Petrović"));
         assert!(g.nodes.iter().any(|n| n.kind == NodeKind::Meeting && n.path.as_deref().is_some_and(|p| p.ends_with("c.md"))));
@@ -594,7 +605,7 @@ mod tests {
         std::fs::write(&renamed, crate::index::tests::note_text("2026-11-20T10:00:00+01:00", "Prodaja", "meeting", &format!("{long} Novo."), "t")).unwrap();
         crate::index::reindex(&conn, &dir).unwrap();
         assert_eq!(pending(&conn).unwrap().len(), 1, "an edited note is read again");
-        assert_eq!(graph_in(&conn).unwrap().unread, 1);
+        assert_eq!(graph_in(&conn, "").unwrap().unread, 1);
     }
 
     #[test]
@@ -609,7 +620,7 @@ mod tests {
         assert_eq!(todo.len(), 2);
         store(&conn, &todo[0].hash, &[(EntityKind::Person, "Nevena Petrović".to_owned()), (EntityKind::Company, "Acme".to_owned())]).unwrap();
         store(&conn, &todo[1].hash, &[(EntityKind::Person, "Nevena".to_owned()), (EntityKind::Company, "acme".to_owned())]).unwrap();
-        let g = graph_in(&conn).unwrap();
+        let g = graph_in(&conn, "").unwrap();
         let people: Vec<&GraphNode> = g.nodes.iter().filter(|n| n.kind == NodeKind::Person).collect();
         assert_eq!(people.len(), 1, "Nevena joins Nevena Petrović");
         assert_eq!(people[0].label, "Nevena Petrović");
@@ -618,6 +629,10 @@ mod tests {
         assert_eq!(acme.len(), 1);
         assert_eq!(acme[0].weight, 2);
         assert_eq!(g.edges.len(), 4);
+        store(&conn, &todo[0].hash, &[(EntityKind::Person, "Djole".to_owned()), (EntityKind::Person, "Djole Marković".to_owned()), (EntityKind::Person, "Nevena Petrović".to_owned())]).unwrap();
+        let g = graph_in(&conn, "Djole").unwrap();
+        assert!(!g.nodes.iter().any(|n| n.label.starts_with("Djole")), "the user is not a node");
+        assert!(g.nodes.iter().any(|n| n.label == "Nevena Petrović"));
         assert_eq!(g.nodes.iter().filter(|n| n.kind == NodeKind::Meeting).count(), 2);
     }
 }
