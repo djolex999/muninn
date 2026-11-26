@@ -71,6 +71,19 @@
 - [ ] Reprocess the 2026-11-26 09:27 note (VAD + quiet-mic boost + bleed removal now in); watch the next call for changed timing/line splits
 - [ ] Deferred: no keyboard navigation in the SVG map; name matcher re-keys known names per action (fine at this scale)
 
+## Huginn window + whole map (built 2026-11-26 afternoon, installed 14:22)
+- [x] Huginn chat window (2fbe7c4): running conversation, last 10 min of transcript + notes + brief, popover "Ask Huginn" / notepad "Chat", on top while recording
+- [x] Small live transcript panel in the Huginn window (7c3e024)
+- [x] Auto: Huginn speaks up on his own every 90 s if >= 30 new words, else "NIŠTA" (c68a080)
+- [x] Map = explorable force graph of meetings, people, companies, projects, topics (a161c20); Huginn extraction cached by content hash, job every 10 min (6 notes/run); user left out (0035e1b). First real run: 6 notes, 91 things
+- [ ] Try the Huginn chat + Auto on a real call: count useful vs noise suggestions; tune the 90 s / 30 words / prompt from that
+- [ ] Look at the graph by eye (light/dark, 9 notes); check label clutter and the panel
+- [ ] Set Settings > Language to Serbian (Auto made Whisper write Japanese/Portuguese on music)
+- [ ] Extraction keeps Serbian case forms ("Elijeva"); consider asking for the nominative in the prompt (needs EXTRACT_VERSION bump = re-read, ~$0.01/note)
+- [ ] Live: drop windows Whisper detects as a non-sr/en language (music hallucinations)
+- [ ] Hook Vir / company brain into Huginn later: `live/ask.rs` gather() and `entities.rs` graph_in()
+- [ ] Minor: reopened Huginn window loses the "Thinking…" bubble of a message still being answered
+
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
 - [ ] Frontend test runner (needs a package approval)

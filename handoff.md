@@ -1,17 +1,17 @@
-# Handoff (2026-11-26, afternoon)
+# Handoff (2026-11-26, afternoon, 14:25)
 
 ## Where we left off
-Branch `claude/muninn-realtime-transcription-7f703d` (worktree) now holds everything: live colleague (local live transcript, ⌘⇧J Huginn, opt-in Speechmatics cloud with one local fallback), meeting map, Settings in the Meetings nav, notepad that stays on top during a Meeting/In-person recording (846fe7b), plus three merged branches: claude/reverent-swanson-fe38d5 (Huginn picks the template, 16000-token cap, language kept), claude/template-alignment-2e7ec2, claude/peaceful-cori-cb8247 (quiet-mic boost, speaker-bleed removal `drop_bleed`, VAD; merge b89dc8d). 673 tests, check.sh OK. Built signed and installed in /Applications at 13:54 (backup of the previous app: ~/Applications-backup/Muninn-20261126-1354.app). Nothing pushed or merged to main.
+Branch `claude/muninn-realtime-transcription-7f703d` (worktree) holds everything: live colleague, cloud live transcript, notepad on top, the three merged side branches (b89dc8d), and this afternoon's work. Huginn has his own chat window during a meeting (popover "Ask Huginn" / notepad "Chat"): a running conversation over the last 10 min of the live transcript, notes and brief, with a small live transcript panel and Auto (he speaks up on his own every 90 s when >= 30 new words came in, else stays quiet). Meetings > Map is now an explorable force graph of every meeting, person, company, project and topic; Huginn reads each note once (cached by content hash, survives reindex/rebuild/rename) in a background job every 10 min; the user is left out of the graph. 688 tests, check.sh OK, installed 14:22 (backup ~/Applications-backup/Muninn-20261126-1422.app). Nothing pushed or merged to main.
 
 ## In flight
-- Nothing half-built. Untested on a real call: notepad on top, cloud live transcript, the merged mic fixes.
-- Four `muninn-mcp` helpers from Claude sessions still run the old binary until those sessions restart (harmless).
-- Lessons renumbered in the merge: peaceful-cori's L18 is L24 here.
+- Nothing half-built. Not yet seen on a real call or by eye: Huginn chat + Auto, the graph UI.
+- First real extraction run read 6 of 9 notes (91 things); the next run (or "Read new notes now") does the rest.
+- No review agent has read 2fbe7c4..0035e1b (chat, Auto, graph, entities).
 
 ## Blockers
-- None. Djole to do: rotate the Speechmatics key (pasted in chat) and save the new one in Settings; add Google in macOS Internet Accounts (Calendars); confirm the Speechmatics price (code uses an unconfirmed $0.80/h).
+- None. Djole to do: Settings > Language to Serbian; rotate the Speechmatics key and save it in Settings; add Google in macOS Internet Accounts; confirm the Speechmatics price ($0.80/h unconfirmed).
 
 ## Next session: start here
-1. Ask how the 2026-11-27 interview went: live transcript lag, ⌘⇧J cards (useful vs wrong), did the notepad stay on top, note time after Stop. Read the note.
-2. Reprocess the 2026-11-26 09:27 note (VAD + quiet-mic boost + bleed removal) and compare with the old one.
-3. Look at the Map with real names once a calendar invite lands.
+1. Ask how Huginn chat and Auto did on a real call (useful vs noise), and how the graph looks; tune from that.
+2. Optional: a review pass over 2fbe7c4..0035e1b (entities.rs, live/ask.rs chat/nudge, GraphPane.tsx).
+3. Reprocess the 2026-11-26 09:27 note (VAD + quiet-mic boost + bleed removal).
