@@ -207,6 +207,7 @@ pub fn transcribe_track(
         return Ok(Vec::new());
     }
     if speaker == Speaker::Me {
+        boost_quiet(&mut audio);
         gate_quiet(&mut audio);
     }
     let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
@@ -349,6 +350,55 @@ const GATE_BELOW_DB: f32 = 25.0;
 /// With a loud level under this, there is too little speech to judge by: no gating.
 const GATE_MIN_REF_DB: f32 = -40.0;
 
+/// dBFS of each `GATE_WINDOW` window (RMS).
+fn window_dbs(audio: &[f32]) -> Vec<f32> {
+    audio
+        .chunks(GATE_WINDOW)
+        .map(|w| {
+            let rms = (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
+            20.0 * rms.max(1e-9).log10()
+        })
+        .collect()
+}
+
+/// The track's loud level: the 95th percentile of its window levels. `None` for no audio.
+fn loud_level_db(dbs: &[f32]) -> Option<f32> {
+    if dbs.is_empty() {
+        return None;
+    }
+    let mut sorted = dbs.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    Some(sorted[(sorted.len() - 1) * 95 / 100])
+}
+
+/// A mic track whose loud level is under this was recorded with the input turned far down.
+const BOOST_BELOW_DB: f32 = -30.0;
+/// Under this there is no speech to raise, only the noise floor: left alone.
+const BOOST_FLOOR_DB: f32 = -70.0;
+/// Where a quiet track's loud level is brought to (normal speech on this Mac sits near -17).
+const BOOST_TARGET_DB: f32 = -20.0;
+/// Never more gain than this.
+const BOOST_MAX_DB: f32 = 40.0;
+
+/// Raises a mic track that was recorded far too quietly, before the gate and VAD see it.
+///
+/// 2026-11-26 09:27 interview on the built-in mic (no AirPods): the whole input sat ~35 dB low
+/// (loud level -53 dBFS, the user's answers no louder than the speaker bleed), so Silero VAD
+/// dropped every answer. Measured on the WAV, see tasks/lessons.md. The gain is one constant for
+/// the whole track, so the gate after it still judges the track against itself.
+fn boost_quiet(audio: &mut [f32]) {
+    let Some(reference) = loud_level_db(&window_dbs(audio)) else {
+        return;
+    };
+    if !(BOOST_FLOOR_DB..BOOST_BELOW_DB).contains(&reference) {
+        return;
+    }
+    let gain = 10f32.powf((BOOST_TARGET_DB - reference).min(BOOST_MAX_DB) / 20.0);
+    for s in audio.iter_mut() {
+        *s = (*s * gain).clamp(-1.0, 1.0);
+    }
+}
+
 /// Mutes the quiet stretches of the mic track before Whisper sees them.
 ///
 /// 2026-11-23 19:57 call: while the others talked for 8 minutes, the mic held only -48 to -74 dBFS
@@ -357,19 +407,10 @@ const GATE_MIN_REF_DB: f32 = -40.0;
 /// relative to the track's own speech, so a quiet mic is judged against itself; one window either
 /// side of a loud one is kept so word endings survive.
 fn gate_quiet(audio: &mut [f32]) {
-    let dbs: Vec<f32> = audio
-        .chunks(GATE_WINDOW)
-        .map(|w| {
-            let rms = (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
-            20.0 * rms.max(1e-9).log10()
-        })
-        .collect();
-    if dbs.is_empty() {
+    let dbs = window_dbs(audio);
+    let Some(reference) = loud_level_db(&dbs) else {
         return;
-    }
-    let mut sorted = dbs.clone();
-    sorted.sort_by(f32::total_cmp);
-    let reference = sorted[(sorted.len() - 1) * 95 / 100];
+    };
     if reference < GATE_MIN_REF_DB {
         return;
     }
@@ -575,6 +616,55 @@ fn run_whisper(
     Ok(segments)
 }
 
+/// How far around a mic line the others' lines are searched for its source (s).
+const BLEED_PAD_S: f64 = 3.0;
+/// Mic lines with fewer words are never judged: "Makes sense." is a real reply as often as bleed.
+const BLEED_MIN_WORDS: usize = 3;
+/// Share of a mic line's word pairs found in the others' nearby lines that marks it as bleed.
+const BLEED_PAIR_SHARE: f64 = 0.5;
+
+/// Consecutive word pairs of a line, in `normalize` form.
+fn word_pairs(text: &str) -> Vec<String> {
+    let norm = normalize(text);
+    let words: Vec<&str> = norm.split(' ').filter(|w| !w.is_empty()).collect();
+    words.windows(2).map(|p| format!("{} {}", p[0], p[1])).collect()
+}
+
+/// Drops "Ja" lines that are the others leaking from the speakers into the mic (no headphones).
+///
+/// A mic line is bleed when most of its word pairs appear in an "Oni" line within `BLEED_PAD_S`
+/// of it. Word pairs, not words: a real answer right after a long question shares many single
+/// words with it ("I", "it's", "like") but few pairs. Seen on every call without headphones
+/// (2026-11-23 18:10; 2026-11-26 09:27, where the quiet-mic boost made it every Oni sentence).
+pub fn drop_bleed(tracks: Vec<Vec<Segment>>) -> Vec<Vec<Segment>> {
+    let others: Vec<(f64, f64, Vec<String>)> = tracks
+        .iter()
+        .flatten()
+        .filter(|s| s.speaker == Speaker::Others)
+        .map(|s| (s.start_s, s.end_s, word_pairs(&s.text)))
+        .collect();
+    if others.is_empty() {
+        return tracks;
+    }
+    let is_bleed = |seg: &Segment| {
+        let pairs = word_pairs(&seg.text);
+        if pairs.len() + 1 < BLEED_MIN_WORDS {
+            return false;
+        }
+        let near: std::collections::HashSet<&str> = others
+            .iter()
+            .filter(|(start, end, _)| *start <= seg.end_s + BLEED_PAD_S && *end >= seg.start_s - BLEED_PAD_S)
+            .flat_map(|(_, _, p)| p.iter().map(String::as_str))
+            .collect();
+        let found = pairs.iter().filter(|p| near.contains(p.as_str())).count();
+        found as f64 / pairs.len() as f64 >= BLEED_PAIR_SHARE
+    };
+    tracks
+        .into_iter()
+        .map(|track| track.into_iter().filter(|s| s.speaker != Speaker::Me || !is_bleed(s)).collect())
+        .collect()
+}
+
 /// meet.py `merge`: sort by start; same speaker and gap < 2 s becomes one line.
 pub fn merge(tracks: Vec<Vec<Segment>>) -> Vec<Segment> {
     let mut ordered: Vec<Segment> = tracks.into_iter().flatten().collect();
@@ -664,6 +754,107 @@ mod tests {
         assert!(win(6).iter().all(|s| *s == 0.0), "bleed is muted");
         assert!(win(12).iter().any(|s| *s != 0.0), "a soft word within 25 dB stays");
         assert!(win(24).iter().any(|s| *s != 0.0), "speech at the end stays");
+    }
+
+    /// Loud level (p95 of half-second windows) of a track, as `gate_quiet` and `boost_quiet` see it.
+    fn loud_db(audio: &[f32]) -> f32 {
+        loud_level_db(&window_dbs(audio)).expect("non-empty")
+    }
+
+    #[test]
+    fn a_quiet_mic_track_is_raised_to_speech_level() {
+        // The 2026-11-26 09:27 interview: speech and bleed both near -53 dBFS on the built-in mic.
+        let mut audio = [tone(30, 0.003), tone(10, 0.00003)].concat();
+        boost_quiet(&mut audio);
+        let db = loud_db(&audio);
+        assert!((db - BOOST_TARGET_DB).abs() < 1.0, "loud level {db}");
+    }
+
+    fn texts(segs: &[Segment]) -> Vec<&str> {
+        segs.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_mic_line_that_repeats_the_others_nearby_is_dropped_as_bleed() {
+        // 2026-11-26 09:27: the laptop speakers played the interviewer into the built-in mic.
+        let others = vec![seg(
+            1561.0,
+            1567.0,
+            Speaker::Others,
+            "And then, you know, as it grows, we are going to bring those tools to the market as well.",
+        )];
+        let me = vec![
+            seg(1561.5, 1566.0, Speaker::Me, "And then, you know, as it's growth, uh, we are going to bring those tools to the market as well."),
+            seg(1597.0, 1598.0, Speaker::Me, "I would like the details in the email also."),
+        ];
+        let out = drop_bleed(vec![me, others]);
+        assert_eq!(texts(&out[0]), vec!["I would like the details in the email also."]);
+        assert_eq!(out[1].len(), 1, "the others' line itself stays");
+    }
+
+    #[test]
+    fn a_real_answer_after_a_long_question_stays() {
+        // Shares many single words with the question ("I", "it's", "like", "that"), few word pairs.
+        let others = vec![seg(
+            680.0,
+            692.0,
+            Speaker::Others,
+            "So you like Adapty in particular, it's not that you are actively looking for new jobs? I mean, it's fine, like, I'm just asking.",
+        )];
+        let me = vec![seg(
+            693.0,
+            699.0,
+            Speaker::Me,
+            "Yeah, I mean, it's like we are doing similar things, I like that you explore that direction.",
+        )];
+        let out = drop_bleed(vec![me, others]);
+        assert_eq!(out[0].len(), 1);
+    }
+
+    #[test]
+    fn short_replies_and_far_away_repeats_stay() {
+        let others = vec![
+            seg(10.0, 11.0, Speaker::Others, "Okay, makes sense."),
+            seg(100.0, 104.0, Speaker::Others, "We are going to bring those tools to the market."),
+        ];
+        let me = vec![
+            // Two words are too few to judge: the user may well say "makes sense" too.
+            seg(10.2, 11.0, Speaker::Me, "Makes sense."),
+            // The same sentence a minute later is the user quoting it, not bleed.
+            seg(160.0, 164.0, Speaker::Me, "We are going to bring those tools to the market."),
+        ];
+        let out = drop_bleed(vec![me, others]);
+        assert_eq!(out[0].len(), 2);
+    }
+
+    #[test]
+    fn without_an_others_track_nothing_is_dropped() {
+        let me = vec![seg(0.0, 3.0, Speaker::Me, "We are going to bring those tools to the market.")];
+        assert_eq!(drop_bleed(vec![me.clone()]), vec![me]);
+    }
+
+    #[test]
+    fn a_normal_or_dead_mic_track_is_not_boosted() {
+        let normal = tone(20, 0.2);
+        let mut audio = normal.clone();
+        boost_quiet(&mut audio);
+        assert_eq!(audio, normal, "speech at -17 dBFS stays as it is");
+
+        let dead = tone(20, 0.00002);
+        let mut audio = dead.clone();
+        boost_quiet(&mut audio);
+        assert_eq!(audio, dead, "a noise floor near -97 dBFS is not turned into speech");
+    }
+
+    #[test]
+    fn the_boost_is_capped_and_never_clips_past_full_scale() {
+        // Loud level -63 dBFS would need 43 dB; it gets BOOST_MAX_DB. A click must not wrap.
+        let mut audio = tone(20, 0.001);
+        audio[100] = 0.5;
+        boost_quiet(&mut audio);
+        let db = loud_db(&audio);
+        assert!((db - (-63.0 + BOOST_MAX_DB)).abs() < 1.0, "loud level {db}");
+        assert!(audio.iter().all(|s| s.abs() <= 1.0));
     }
 
     #[test]
@@ -960,7 +1151,12 @@ mod tests {
             &models.join(crate::models::VAD.name),
             &wav,
             Speaker::Me,
-            Language::Sr,
+            // MUNINN_LANG=en|auto (default sr): the 2026-11-26 interview was English, app on Auto.
+            match std::env::var("MUNINN_LANG").as_deref() {
+                Ok("en") => Language::En,
+                Ok("auto") => Language::Auto,
+                _ => Language::Sr,
+            },
             &[],
             |_| {},
             &AtomicBool::new(false),
@@ -970,6 +1166,34 @@ mod tests {
             println!("[{:05.1}] {}", s.start_s, s.text);
         }
         println!("{} segments", segs.len());
+    }
+
+    /// Both tracks of a real call through bleed removal; prints every dropped and kept mic line.
+    /// `MUNINN_ME_WAV=<me> MUNINN_THEM_WAV=<them> MUNINN_LANG=auto cargo test --release --lib
+    /// real_bleed -- --ignored --nocapture` (2026-11-26: the 09:27 interview, built-in mic).
+    #[test]
+    #[ignore = "needs the real models and a recorded call"]
+    fn real_bleed_prints_dropped_and_kept_mic_lines() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let lang = match std::env::var("MUNINN_LANG").as_deref() {
+            Ok("en") => Language::En,
+            Ok("auto") => Language::Auto,
+            _ => Language::Sr,
+        };
+        let run = |var: &str, speaker| {
+            let wav = std::path::PathBuf::from(std::env::var(var).expect(var));
+            let (model, vad) = (models.join(crate::models::TURBO.name), models.join(crate::models::VAD.name));
+            transcribe_track(&model, &vad, &wav, speaker, lang, &[], |_| {}, &AtomicBool::new(false)).expect("transcribe")
+        };
+        let me = run("MUNINN_ME_WAV", Speaker::Me);
+        let them = run("MUNINN_THEM_WAV", Speaker::Others);
+        let kept = drop_bleed(vec![me.clone(), them]).remove(0);
+        for s in &me {
+            let tag = if kept.contains(s) { "KEEP" } else { "DROP" };
+            println!("{tag} [{}] {}", fmt_ts(s.start_s), s.text);
+        }
+        println!("{} mic lines, {} kept", me.len(), kept.len());
     }
 
     #[test]
