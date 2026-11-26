@@ -215,6 +215,8 @@ export function GraphPane({ onOpenNote, onFocusPerson }: Props) {
   useEffect(
     () => () => {
       if (raf.current !== null) cancelAnimationFrame(raf.current);
+      // StrictMode remounts: a stale id here would make `kick` think a loop still runs.
+      raf.current = null;
     },
     [],
   );

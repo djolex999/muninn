@@ -98,7 +98,8 @@ export function HuginnChat() {
     }
   };
 
-  const recording = rec?.active === true;
+  // Huginn listens to meetings only (an in-person recording has no live transcript for him).
+  const recording = rec?.active === true && rec.kind === "Meeting";
 
   const toggleTranscript = () => {
     const next = !showTranscript;

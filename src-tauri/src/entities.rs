@@ -302,11 +302,7 @@ type Found = Vec<(EntityKind, String)>;
 pub fn graph_in(conn: &Connection, me: &str) -> Result<Graph, AppError> {
     ensure_tables(conn)?;
     let me_key = crate::people::person_key(me);
-    let me_first = me_key.split(' ').next().unwrap_or_default().to_owned();
-    let is_me = |name: &str| {
-        let key = crate::people::person_key(name);
-        !me_key.is_empty() && (key == me_key || key.split(' ').next() == Some(me_first.as_str()))
-    };
+    let is_me = |name: &str| is_me_in(&me_key, &crate::people::person_key(name));
     struct Meeting {
         path: String,
         title: String,
@@ -437,12 +433,48 @@ pub fn graph_in(conn: &Connection, me: &str) -> Result<Graph, AppError> {
     Ok(Graph { nodes, edges, unread })
 }
 
+/// Whether a person (`key`) is the user (`me`, keyed). A one-word Settings name ("Djole") also
+/// matches full names that start with it ("Djole Marković"); a full Settings name matches only
+/// itself, so another person with the same first name stays on the map (review E3).
+fn is_me_in(me: &str, key: &str) -> bool {
+    if me.is_empty() {
+        return false;
+    }
+    key == me || (!me.contains(' ') && key.split(' ').next() == Some(me))
+}
+
+/// An extraction error that will come back on the next try with the same note (a 4xx other than
+/// 408/429, an empty reply, a reply that is not JSON): the note is marked read with nothing found,
+/// so it is not paid for every run and does not hold up the notes after it (review E1). Network
+/// errors, 408, 429 and 5xx are worth another try in the next run.
+fn repeats_on_this_note(e: &AppError) -> bool {
+    let AppError::Summarize { message } = e else { return false };
+    if message.contains("empty summary") || message.contains("not JSON") {
+        return true;
+    }
+    match message.split_once("returned HTTP ").and_then(|(_, rest)| rest.get(..3)).and_then(|c| c.parse::<u16>().ok()) {
+        Some(code) => (400..500).contains(&code) && code != 408 && code != 429,
+        None => false,
+    }
+}
+
+/// True while a run is in progress: the 10-minute job and "Read new notes now" never run at once
+/// and pay for the same notes twice (review E2).
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn busy(state: &AppState) -> bool {
+    state.pipeline.is_busy() || state.recording.lock().map(|r| r.is_some()).unwrap_or(true)
+}
+
 // ---------- the background job ----------
 
 /// Brings the index up to date, then lets Huginn read up to `PER_RUN` unread notes. Skips the
 /// model while a recording or a note is in progress, and when no engine is set up (no key).
 /// Returns how many notes were read.
 pub async fn run_once(app: &AppHandle) -> Result<u32, AppError> {
+    let Some(_running) = crate::live::ask::InFlight::begin(&RUNNING) else {
+        return Ok(0);
+    };
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
     let folder = settings.notes_dir()?;
@@ -454,20 +486,31 @@ pub async fn run_once(app: &AppHandle) -> Result<u32, AppError> {
     })
     .await
     .map_err(|e| AppError::Internal { message: e.to_string() })??;
-    let busy = state.pipeline.is_busy() || state.recording.lock().map(|r| r.is_some()).unwrap_or(true);
-    if todo.is_empty() || busy || !engine_ready(&settings) {
+    if todo.is_empty() || busy(&state) || !engine_ready(&settings) {
         return Ok(0);
     }
     let mut read = 0u32;
     for p in todo.into_iter().take(PER_RUN) {
-        let reply = huginn::complete(&settings, &keychain::get_key, ENTITY_SYSTEM_PROMPT, &p.text).await?;
-        let found = match parse_entities(&reply) {
-            Ok(f) => f,
-            Err(e) => {
+        // A recording or a note that starts mid-run gets the machine and the engine (review E4).
+        if busy(&state) {
+            break;
+        }
+        let reply = match huginn::complete(&settings, &keychain::get_key, ENTITY_SYSTEM_PROMPT, &p.text).await {
+            Ok(r) => Some(r),
+            Err(e) if repeats_on_this_note(&e) => {
+                eprintln!("map: {} not read: {e}", p.path);
+                None
+            }
+            Err(e) => return if read > 0 { Ok(read) } else { Err(e) },
+        };
+        let found = match reply.as_deref().map(parse_entities) {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => {
                 // A reply that is not JSON should not be retried every run forever.
                 eprintln!("map: {} not read: {e}", p.path);
                 Vec::new()
             }
+            None => Vec::new(),
         };
         let db = crate::index::db_path(app)?;
         tauri::async_runtime::spawn_blocking(move || store(&crate::index::open(&db)?, &p.hash, &found))
@@ -562,6 +605,30 @@ mod tests {
         let many = format!(r#"{{"topics": [{}]}}"#, (0..30).map(|i| format!("\"t{i}\"")).collect::<Vec<_>>().join(","));
         assert_eq!(parse_entities(&many).unwrap().len(), MAX_EACH);
         assert!(parse_entities("no json here").is_err());
+    }
+
+    #[test]
+    fn the_user_is_matched_by_full_name_or_by_a_one_word_settings_name() {
+        assert!(is_me_in("djole", "djole"));
+        assert!(is_me_in("djole", "djole markovic"), "a one-word name covers its full forms");
+        assert!(!is_me_in("djole", "djordje petrovic"));
+        assert!(is_me_in("djordje markovic", "djordje markovic"));
+        assert!(!is_me_in("djordje markovic", "djordje petrovic"), "same first name, another person");
+        assert!(!is_me_in("djordje markovic", "djordje"), "a lone first name is not enough for a full Settings name");
+        assert!(!is_me_in("", "anyone"));
+    }
+
+    #[test]
+    fn errors_that_repeat_on_a_note_mark_it_read_and_others_retry() {
+        let s = |m: &str| AppError::Summarize { message: m.to_owned() };
+        assert!(repeats_on_this_note(&s("Claude returned an empty summary")));
+        assert!(repeats_on_this_note(&s("Claude sent a reply that is not JSON: x")));
+        assert!(repeats_on_this_note(&s("Claude returned HTTP 400: prompt is too long")));
+        assert!(!repeats_on_this_note(&s("Claude returned HTTP 429: rate limited")));
+        assert!(!repeats_on_this_note(&s("Claude returned HTTP 529: overloaded")));
+        assert!(!repeats_on_this_note(&s("Claude returned HTTP 408: timeout")));
+        assert!(!repeats_on_this_note(&s("could not reach Claude: timed out")));
+        assert!(!repeats_on_this_note(&AppError::Busy));
     }
 
     #[test]

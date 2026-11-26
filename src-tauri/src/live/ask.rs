@@ -66,6 +66,8 @@ struct Kept {
     chat: Vec<ChatTurn>,
     /// Start of the newest live line Huginn has already looked at on his own.
     nudged_until_ms: u32,
+    /// Bumped per recording: an answer still in flight from the last one is dropped (review C2).
+    generation: u64,
     presses: u32,
     input_tokens: u64,
     output_tokens: u64,
@@ -77,6 +79,9 @@ struct Kept {
 pub struct LiveAsk {
     in_flight: AtomicBool,
     chat_in_flight: AtomicBool,
+    /// Auto has its own flag, so a message typed while Huginn looks on his own is not refused
+    /// (review C1).
+    nudge_in_flight: AtomicBool,
     kept: Mutex<Kept>,
 }
 
@@ -87,7 +92,14 @@ impl LiveAsk {
 
     /// A new meeting recording starts with no answers and no cost.
     pub fn reset(&self) {
-        *self.kept() = Kept::default();
+        let mut k = self.kept();
+        let generation = k.generation.wrapping_add(1);
+        *k = Kept { generation, ..Kept::default() };
+    }
+
+    /// The recording this state belongs to now; pass it back to `record_*`.
+    pub fn generation(&self) -> u64 {
+        self.kept().generation
     }
 
     /// Counts one answered press and keeps its items, newest first.
@@ -104,8 +116,11 @@ impl LiveAsk {
     }
 
     /// Keeps one answered chat exchange and its cost.
-    pub fn record_chat(&self, question: ChatTurn, answer: ChatTurn, input_tokens: u32, output_tokens: u32) {
+    pub fn record_chat(&self, generation: u64, question: ChatTurn, answer: ChatTurn, input_tokens: u32, output_tokens: u32) {
         let mut k = self.kept();
+        if k.generation != generation {
+            return;
+        }
         k.input_tokens += u64::from(input_tokens);
         k.output_tokens += u64::from(output_tokens);
         k.chat.push(question);
@@ -115,8 +130,11 @@ impl LiveAsk {
     }
 
     /// Keeps what Huginn said on his own (`None`: he stayed quiet) and its cost.
-    fn record_nudge(&self, said: Option<ChatTurn>, input_tokens: u32, output_tokens: u32, looked_until_ms: u32) {
+    fn record_nudge(&self, generation: u64, said: Option<ChatTurn>, input_tokens: u32, output_tokens: u32, looked_until_ms: u32) {
         let mut k = self.kept();
+        if k.generation != generation {
+            return;
+        }
         k.input_tokens += u64::from(input_tokens);
         k.output_tokens += u64::from(output_tokens);
         k.nudged_until_ms = k.nudged_until_ms.max(looked_until_ms);
@@ -280,6 +298,7 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
         }
     };
     let question = question.trim().to_owned();
+    let generation = state.live_ask.generation();
     emit(Some(question.clone()), None);
     let gather_app = app.clone();
     let gathered = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, CHAT_MINUTES))
@@ -293,7 +312,7 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
             huginn::live_chat(&settings, &keychain::get_key, &ctx, &history, &question).await.map(|r| {
                 let asked = ChatTurn { role: ChatRole::User, text: question.clone(), at_ms: ctx.elapsed_ms, proactive: false };
                 let answer = ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: false };
-                state.live_ask.record_chat(asked, answer.clone(), r.input_tokens, r.output_tokens);
+                state.live_ask.record_chat(generation, asked, answer.clone(), r.input_tokens, r.output_tokens);
                 answer
             })
         }
@@ -319,9 +338,14 @@ pub fn new_talk(lines: &[crate::live::worker::LiveLine], after_ms: u32) -> (usiz
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
-    let Some(_guard) = InFlight::begin(&state.live_ask.chat_in_flight) else {
+    let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
         return Ok(false);
     };
+    // The user's own message comes first: no look on his own while one is being answered.
+    if state.live_ask.chat_in_flight.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    let generation = state.live_ask.generation();
     let gather_app = app.clone();
     let ctx = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, LAST_MINUTES))
         .await
@@ -341,7 +365,7 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
     let said = (!r.text.is_empty())
         .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
     let spoke = said.is_some();
-    state.live_ask.record_nudge(said, r.input_tokens, r.output_tokens, until);
+    state.live_ask.record_nudge(generation, said, r.input_tokens, r.output_tokens, until);
     if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(&app) {
         eprintln!("live chat event: {e}");
     }
@@ -400,7 +424,7 @@ mod tests {
         let ask = LiveAsk::default();
         let t = |role, text: &str| ChatTurn { role, text: text.to_owned(), at_ms: 0, proactive: false };
         for i in 0..40 {
-            ask.record_chat(t(ChatRole::User, &format!("q{i}")), t(ChatRole::Huginn, &format!("a{i}")), 1_000, 100);
+            ask.record_chat(0, t(ChatRole::User, &format!("q{i}")), t(ChatRole::Huginn, &format!("a{i}")), 1_000, 100);
         }
         let st = ask.chat_state("claude-sonnet-5-5", None, None);
         assert_eq!(st.turns.len(), KEEP_CHAT);
@@ -425,11 +449,26 @@ mod tests {
         assert_eq!(new_talk(&lines, 5_000), (1, 9_000));
         assert_eq!(new_talk(&lines, 9_000), (0, 9_000), "nothing new");
         let ask = LiveAsk::default();
-        ask.record_nudge(None, 500, 3, 9_000);
+        ask.record_nudge(0, None, 500, 3, 9_000);
         assert_eq!(ask.nudged_until_ms(), 9_000);
         assert!(ask.chat_history().is_empty(), "staying quiet adds no turn");
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "but it is counted");
         ask.reset();
         assert_eq!(ask.nudged_until_ms(), 0);
+    }
+
+    #[test]
+    fn an_answer_from_the_last_recording_is_dropped() {
+        let ask = LiveAsk::default();
+        let old = ask.generation();
+        ask.reset();
+        let t = |role, text: &str| ChatTurn { role, text: text.to_owned(), at_ms: 3_600_000, proactive: true };
+        ask.record_chat(old, t(ChatRole::User, "q"), t(ChatRole::Huginn, "a"), 1_000, 100);
+        ask.record_nudge(old, Some(t(ChatRole::Huginn, "late")), 1_000, 100, 3_600_000);
+        assert!(ask.chat_history().is_empty());
+        assert_eq!(ask.nudged_until_ms(), 0, "a late look does not silence Auto in the new call");
+        assert!(ask.snapshot("claude-sonnet-5-5").cost_usd.abs() < f64::EPSILON);
+        ask.record_chat(ask.generation(), t(ChatRole::User, "q"), t(ChatRole::Huginn, "a"), 1_000, 100);
+        assert_eq!(ask.chat_history().len(), 2);
     }
 }
