@@ -292,6 +292,32 @@
   cursor: pointer;
 }
 
+/* The small transcript in the Huginn window: fills its panel, no floating card look. */
+.np-live--compact {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: none;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.np-live--compact .np-live__lines {
+  flex: 1;
+  max-height: none;
+  padding: 8px 10px 4px;
+  gap: 4px;
+}
+
+.np-live--compact .np-live__line {
+  font-size: 12px;
+}
+
+.np-live--compact .np-live__foot {
+  padding: 5px 10px 6px;
+  font-size: 11px;
+}
+
 .np-pill {
   display: flex;
   align-items: center;

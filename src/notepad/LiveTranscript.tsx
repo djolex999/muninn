@@ -28,7 +28,8 @@ const FOLLOW_SLACK = 24;
  * The live draft transcript (spec 2026-11-24): rolling Ja/Oni lines from Rust, RAM only. The
  * note after Stop is made from the full recording, not from these lines.
  */
-export function LiveTranscript() {
+/** `compact`: the small panel in the Huginn window (no card shadow, shorter footer). */
+export function LiveTranscript({ compact = false }: { compact?: boolean } = {}) {
   const [rows, setRows] = useState<Row[]>([]);
   const [on, setOn] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +127,7 @@ export function LiveTranscript() {
   };
 
   return (
-    <section className="np-live" aria-label="Live transcript">
+    <section className={compact ? "np-live np-live--compact" : "np-live"} aria-label="Live transcript">
       <div className="np-live__lines" ref={box} onScroll={onScroll} lang="sr">
         {on === false && <p className="np-live__empty">Live transcript is off.</p>}
         {on !== false && rows.length === 0 && (
@@ -161,8 +162,10 @@ export function LiveTranscript() {
       <div className="np-live__foot">
         <span className="np-live__note">
           {status?.source === "cloud"
-            ? `Cloud (Speechmatics) · ~${"$"}${(status.cost_usd ?? 0).toFixed(2)} so far. The note is made from the full recording after Stop.`
-            : "Draft. The note is made from the full recording after Stop."}
+            ? `Cloud (Speechmatics) · ~${"$"}${(status.cost_usd ?? 0).toFixed(2)} so far.${compact ? "" : " The note is made from the full recording after Stop."}`
+            : compact
+              ? "Draft"
+              : "Draft. The note is made from the full recording after Stop."}
         </span>
         <label className="np-live__toggle">
           <input type="checkbox" checked={on === true} disabled={on === null} onChange={toggle} />

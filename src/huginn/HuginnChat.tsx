@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { commands, events, type ChatTurn, type LiveChat } from "../bindings";
 import { formatClock, useEvent, useRecordingNow } from "../notepad/hooks";
+import { LiveTranscript } from "../notepad/LiveTranscript";
+import "../notepad/notepad.css";
 import { describeError } from "../popover/useRecorder";
 import "./huginn.css";
 
@@ -9,7 +11,18 @@ import "./huginn.css";
  * with fresh context (the last minutes of the live transcript, your notes, the brief) plus the
  * conversation so far. RAM only, for the recording that runs now.
  */
+const SHOW_KEY = "huginn.showTranscript";
+
+function readShow(): boolean {
+  try {
+    return window.localStorage.getItem(SHOW_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 export function HuginnChat() {
+  const [showTranscript, setShowTranscript] = useState(readShow);
   const rec = useRecordingNow();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pending, setPending] = useState<string | null>(null);
@@ -74,12 +87,33 @@ export function HuginnChat() {
 
   const recording = rec?.active === true;
 
+  const toggleTranscript = () => {
+    const next = !showTranscript;
+    setShowTranscript(next);
+    try {
+      window.localStorage.setItem(SHOW_KEY, next ? "1" : "0");
+    } catch {
+      // Only a convenience: the panel just opens again next time.
+    }
+  };
+
   return (
     <div className="hg">
       <header className="hg-head">
         <span className="hg-title">Huginn</span>
         <span className="hg-cost">{cost > 0 ? `~$${cost.toFixed(2)} this call` : recording ? "Listening" : ""}</span>
+        {recording && (
+          <button className="hg-toggle" aria-pressed={showTranscript} onClick={toggleTranscript}>
+            {showTranscript ? "Hide transcript" : "Transcript"}
+          </button>
+        )}
       </header>
+
+      {recording && showTranscript && (
+        <div className="hg-transcript">
+          <LiveTranscript compact />
+        </div>
+      )}
 
       <div className="hg-turns" ref={box} lang="sr">
         {turns.length === 0 && pending === null && (
