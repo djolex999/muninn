@@ -20,6 +20,7 @@ mod notes;
 mod notice;
 mod notify;
 mod people;
+mod map;
 mod pipeline;
 mod prompt;
 mod queries;
