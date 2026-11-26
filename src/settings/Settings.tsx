@@ -951,6 +951,12 @@ export function Settings() {
             <option value="Cloud">Speechmatics cloud</option>
           </select>
         </Row>
+        {s.live_source === "Cloud" && s.recording_notice_text.toLowerCase().includes("stays on my mac") && (
+          <p className="st-row__error">
+            Your recording notice says audio stays on your Mac, but with the cloud live transcript call audio goes to
+            Speechmatics (EU). Change the notice text so people are told the truth.
+          </p>
+        )}
         <SpeechmaticsKeyRow />
         <ShortcutField
           label="Ask Huginn shortcut"

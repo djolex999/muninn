@@ -587,6 +587,8 @@ export type LiveStatus = {
 	/**  "local" or "cloud". */
 	source: string,
 	cost_usd: number | null,
+	/**  Notices so far (oldest first), for a drawer opened after they were sent. */
+	notices: string[],
 };
 
 export type ModelsStatus = {

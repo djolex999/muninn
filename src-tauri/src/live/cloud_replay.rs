@@ -90,6 +90,7 @@ fn cloud_replay() {
             }
         }),
         on_fail: Box::new(move |reason| *fl.lock().unwrap() = Some(reason)),
+        buffer: None,
     });
     let a = grow(dir.join("r_me.wav"), me, t0);
     let b = grow(dir.join("r_them.wav"), them, t0);

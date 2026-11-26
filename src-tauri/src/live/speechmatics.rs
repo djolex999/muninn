@@ -10,6 +10,11 @@ use crate::transcribe::Language;
 pub const URL: &str = "wss://eu.rt.speechmatics.com/v2";
 /// A final that starts within this many seconds of the line's end extends the line.
 pub const JOIN_GAP_S: f64 = 1.5;
+/// A line never runs longer than this: a monologue without pauses still gets timestamps every
+/// ~20 s, and Huginn's "last 5 minutes" is never one huge line (review I1, 2026-11-26).
+pub const MAX_LINE_S: f64 = 20.0;
+/// Past this length, a sentence end closes the line.
+const SENTENCE_LINE_S: f64 = 10.0;
 
 /// The `StartRecognition` message, with the settings measured on 2026-11-25
 /// (`research_notes/cloud_stt/README.md`). `None` for Auto: the cloud needs a language.
@@ -115,7 +120,10 @@ impl LineJoiner {
             return None;
         }
         if let Some(line) = self.current.as_mut() {
-            if start_s * 1000.0 - f64::from(line.end_ms) <= JOIN_GAP_S * 1000.0 {
+            let length_s = f64::from(line.end_ms.saturating_sub(line.start_ms)) / 1000.0;
+            let sentence_done = length_s >= SENTENCE_LINE_S && line.text.ends_with(['.', '?', '!', '…']);
+            let room = length_s < MAX_LINE_S && !sentence_done;
+            if room && start_s * 1000.0 - f64::from(line.end_ms) <= JOIN_GAP_S * 1000.0 {
                 let attach = text.starts_with(|c: char| ".,?!:;…".contains(c));
                 if !attach {
                     line.text.push(' ');
@@ -188,6 +196,29 @@ mod tests {
             other => panic!("expected a new line, got {other:?}"),
         }
         assert!(j.push(4.6, 4.7, "   ").is_none(), "empty text is nothing");
+    }
+
+    #[test]
+    fn a_long_monologue_is_cut_into_lines() {
+        let mut j = LineJoiner::new("Oni");
+        let mut news = 0;
+        // 60 s of speech, a final every second, never a 1.5 s pause, no punctuation.
+        for i in 0..60 {
+            if let Some(Joined::New(_)) = j.push(f64::from(i), f64::from(i) + 0.9, "reč") {
+                news += 1;
+            }
+        }
+        assert!(news >= 3, "a line never runs past {MAX_LINE_S} s: got {news} lines");
+    }
+
+    #[test]
+    fn a_line_ends_at_a_sentence_once_it_is_long_enough() {
+        let mut j = LineJoiner::new("Ja");
+        for i in 0..11 {
+            j.push(f64::from(i), f64::from(i) + 0.9, "reč");
+        }
+        j.push(11.0, 11.5, "kraj.");
+        assert!(matches!(j.push(12.0, 12.5, "Novo"), Some(Joined::New(_))), "after 10 s, a sentence end closes the line");
     }
 
     #[test]

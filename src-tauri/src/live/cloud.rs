@@ -26,6 +26,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const END_WAIT: Duration = Duration::from_secs(2);
 /// Stop is checked this often while waiting on the network.
 const STOP_POLL: Duration = Duration::from_millis(20);
+/// Speechmatics acknowledges every audio frame (`AudioAdded`). Nothing at all from it for this
+/// long while audio is being sent means the network died silently (no FIN/RST): fall back.
+const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+/// One audio frame (about 100 ms) must be handed to the socket within this.
+const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// `EndOfStream` and the close handshake get this long each.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const RATE: f64 = 16_000.0;
 
 /// Everything a cloud run needs from the outside. `key` is called on the cloud thread, never on
@@ -39,6 +46,8 @@ pub struct CloudHooks {
     pub emit: Arc<dyn Fn(Emitted) + Send + Sync>,
     /// Called at most once, with a reason that never contains the key.
     pub on_fail: Box<dyn FnOnce(String) + Send>,
+    /// Lines already shown (after a switch), kept in place; `None` starts empty.
+    pub buffer: Option<LiveBuffer>,
 }
 
 pub struct CloudHandle {
@@ -93,23 +102,44 @@ pub fn ensure_tls() {
     });
 }
 
-pub fn spawn_cloud(hooks: CloudHooks) -> CloudHandle {
+/// `on_fail`, callable once from wherever the failure is seen (the thread, its spawn, a panic).
+type FailOnce = Arc<std::sync::Mutex<Option<Box<dyn FnOnce(String) + Send>>>>;
+
+fn fire(fail: &FailOnce, reason: String) {
+    let f = fail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(f) = f {
+        f(reason);
+    }
+}
+
+pub fn spawn_cloud(mut hooks: CloudHooks) -> CloudHandle {
     ensure_tls();
+    // `on_fail` lives outside the thread, so a thread that cannot start still reports.
+    let on_fail = std::mem::replace(&mut hooks.on_fail, Box::new(|_| {}));
     let stop = Arc::new(AtomicBool::new(false));
-    let buffer = LiveBuffer::default();
+    let buffer = hooks.buffer.clone().unwrap_or_default();
     let streamed_ms = Arc::new(AtomicU64::new(0));
-    let (s, b, ms) = (Arc::clone(&stop), buffer.clone(), Arc::clone(&streamed_ms));
-    let thread = std::thread::Builder::new()
-        .name("live-cloud".to_owned())
-        .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(e) => return (hooks.on_fail)(format!("could not start the cloud runtime: {e}")),
-            };
-            rt.block_on(run(hooks, s, b, ms));
-        })
-        .map_err(|e| eprintln!("cloud live transcript not started: {e}"))
-        .ok();
+    let fail: FailOnce = Arc::new(std::sync::Mutex::new(Some(on_fail)));
+    let (s, b, ms, f) = (Arc::clone(&stop), buffer.clone(), Arc::clone(&streamed_ms), Arc::clone(&fail));
+    let spawned = std::thread::Builder::new().name("live-cloud".to_owned()).spawn(move || {
+        let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) => rt,
+            Err(e) => return fire(&f, format!("could not start the cloud runtime: {e}")),
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(run(hooks, s, b, ms, Arc::clone(&f)))));
+        // A name lookup or other blocking task stuck on a dead network must not hold the thread.
+        rt.shutdown_background();
+        if outcome.is_err() {
+            fire(&f, "the cloud transcript crashed".to_owned());
+        }
+    });
+    let thread = match spawned {
+        Ok(t) => Some(t),
+        Err(e) => {
+            fire(&fail, format!("could not start the cloud transcript thread: {e}"));
+            None
+        }
+    };
     CloudHandle { stop, buffer, streamed_ms, thread }
 }
 
@@ -128,14 +158,14 @@ impl Shared {
     }
 }
 
-async fn run(h: CloudHooks, stop: Arc<AtomicBool>, buffer: LiveBuffer, streamed_ms: Arc<AtomicU64>) {
+async fn run(h: CloudHooks, stop: Arc<AtomicBool>, buffer: LiveBuffer, streamed_ms: Arc<AtomicU64>, fail: FailOnce) {
     let key = match (h.key)() {
         Ok(Some(k)) if !k.trim().is_empty() => k.trim().to_owned(),
-        Ok(_) => return (h.on_fail)("no Speechmatics key in Settings".to_owned()),
-        Err(e) => return (h.on_fail)(format!("the Speechmatics key could not be read: {e}")),
+        Ok(_) => return fire(&fail, "no Speechmatics key in Settings".to_owned()),
+        Err(e) => return fire(&fail, format!("the Speechmatics key could not be read: {e}")),
     };
     let Some(start) = start_message(h.lang) else {
-        return (h.on_fail)("Cloud needs Serbian or English in Settings".to_owned());
+        return fire(&fail, "Cloud needs Serbian or English in Settings".to_owned());
     };
     let shared = Shared { stop, failed: AtomicBool::new(false), buffer, streamed_ms, emit: h.emit };
     let (a, b) = tokio::join!(
@@ -143,7 +173,7 @@ async fn run(h: CloudHooks, stop: Arc<AtomicBool>, buffer: LiveBuffer, streamed_
         session(&h.url, &key, &start, "Oni", &h.them, &shared),
     );
     if let Some(reason) = a.err().or(b.err()) {
-        (h.on_fail)(reason);
+        fire(&fail, reason);
     }
 }
 
@@ -206,10 +236,12 @@ async fn session_inner(url: &str, key: &str, start: &str, speaker: &str, wav: &P
 
     let mut joiner = LineJoiner::new(speaker);
     let mut frames: u64 = 0;
+    let mut last_heard = tokio::time::Instant::now();
     let mut tick = tokio::time::interval(SEND_EVERY);
     let handle = |raw: &str, joiner: &mut LineJoiner| -> Result<bool, String> {
         match parse(raw) {
-            Msg::Partial { start_s, text, .. } if !text.is_empty() => {
+            // An empty partial is sent on too: it clears the grey row in the drawer.
+            Msg::Partial { start_s, text, .. } => {
                 (shared.emit)(Emitted::Partial(LivePartial { speaker: speaker.to_owned(), start_ms: ms(offset_s + start_s), text }));
             }
             Msg::Final { start_s, end_s, text } => match joiner.push(offset_s + start_s, offset_s + end_s, &text) {
@@ -233,23 +265,36 @@ async fn session_inner(url: &str, key: &str, start: &str, speaker: &str, wav: &P
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                if shared.done() {
+                let stopping = shared.done();
+                if frames > 0 && last_heard.elapsed() > SILENCE_LIMIT && !stopping {
+                    return Err("Speechmatics stopped answering".to_owned());
+                }
+                // On Stop, the audio written since the last tick still goes out once.
+                let samples = tail.read_new().map_err(|e| e.to_string())?;
+                if !samples.is_empty() && !shared.failed.load(Ordering::SeqCst) {
+                    let bytes: Vec<u8> = samples
+                        .iter()
+                        .flat_map(|s| ((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
+                        .collect();
+                    let sent = tokio::select! {
+                        r = tokio::time::timeout(SEND_TIMEOUT, write.send(Message::binary(bytes))) => r,
+                        () = ended(shared), if !stopping => break,
+                    };
+                    match sent {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => return Err(format!("Speechmatics: {e}")),
+                        Err(_) => return Err("Speechmatics stopped answering".to_owned()),
+                    }
+                    frames += 1;
+                    shared.streamed_ms.fetch_add((samples.len() as f64 / RATE * 1000.0) as u64, Ordering::SeqCst);
+                }
+                if stopping {
                     break;
                 }
-                let samples = tail.read_new().map_err(|e| e.to_string())?;
-                if samples.is_empty() {
-                    continue;
-                }
-                let bytes: Vec<u8> = samples
-                    .iter()
-                    .flat_map(|s| ((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
-                    .collect();
-                write.send(Message::binary(bytes)).await.map_err(|e| format!("Speechmatics: {e}"))?;
-                frames += 1;
-                shared.streamed_ms.fetch_add((samples.len() as f64 / RATE * 1000.0) as u64, Ordering::SeqCst);
             }
             m = read.next() => match m {
                 Some(Ok(Message::Text(t))) => {
+                    last_heard = tokio::time::Instant::now();
                     handle(&t, &mut joiner)?;
                 }
                 Some(Ok(Message::Close(_))) | None => return Err("Speechmatics closed the connection".to_owned()),
@@ -261,8 +306,8 @@ async fn session_inner(url: &str, key: &str, start: &str, speaker: &str, wav: &P
     if shared.failed.load(Ordering::SeqCst) {
         return Ok(());
     }
-    // A clean end: tell Speechmatics, take the last finals, then close.
-    let _ = write.send(Message::text(end_message(frames))).await;
+    // A clean end: tell Speechmatics, take the last finals, then close. Every step is bounded.
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, write.send(Message::text(end_message(frames)))).await;
     let drain = async {
         while let Some(Ok(m)) = read.next().await {
             if let Message::Text(t) = m {
@@ -273,7 +318,7 @@ async fn session_inner(url: &str, key: &str, start: &str, speaker: &str, wav: &P
         }
     };
     let _ = tokio::time::timeout(END_WAIT, drain).await;
-    let _ = write.close().await;
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, write.close()).await;
     Ok(())
 }
 
@@ -317,6 +362,8 @@ mod tests {
         CloseAfterStart,
         BadKey,
         Hang,
+        /// Starts, then neither reads nor answers: a dead network that sent no FIN/RST.
+        Silent,
     }
 
     #[derive(Debug, Default)]
@@ -367,6 +414,12 @@ mod tests {
                                 let _ = tx.send(seen);
                                 return;
                             }
+                            Behaviour::Silent => {
+                                let _ = ws.send(Message::text(r#"{"message":"RecognitionStarted"}"#)).await;
+                                let _ = tx.send(seen);
+                                tokio::time::sleep(Duration::from_secs(60)).await;
+                                return;
+                            }
                             Behaviour::CloseAfterStart => {
                                 let _ = ws.send(Message::text(r#"{"message":"RecognitionStarted"}"#)).await;
                                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -381,6 +434,8 @@ mod tests {
                             match m {
                                 Message::Binary(_) => {
                                     seen.binaries += 1;
+                                    let ack = format!(r#"{{"message":"AudioAdded","seq_no":{}}}"#, seen.binaries);
+                                    let _ = ws.send(Message::text(ack)).await;
                                     if seen.binaries == 1 {
                                         let _ = ws.send(Message::text(r#"{"message":"AddPartialTranscript","metadata":{"transcript":"Dobar","start_time":0.1,"end_time":0.4}}"#)).await;
                                         let _ = ws.send(Message::text(r#"{"message":"AddTranscript","metadata":{"transcript":"Dobar dan.","start_time":0.1,"end_time":0.6}}"#)).await;
@@ -428,6 +483,7 @@ mod tests {
             on_fail: Box::new(move |reason| {
                 let _ = ftx.send(reason);
             }),
+            buffer: None,
         });
         Run { handle, fails, emitted }
     }
@@ -522,6 +578,35 @@ mod tests {
         let (url, _seen) = fake_server(Behaviour::Hang);
         let r = run(url, &dir, Some("test-key"));
         std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        r.handle.stop();
+        assert!(t.elapsed() < Duration::from_millis(2_500), "stop took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_silent_server_fails_over_and_stop_stays_quick() {
+        let dir = tmp("silent");
+        growing_wav(&dir.join("x_me.wav"), 12);
+        growing_wav(&dir.join("x_them.wav"), 12);
+        let (url, _seen) = fake_server(Behaviour::Silent);
+        let r = run(url, &dir, Some("test-key"));
+        let t = Instant::now();
+        let reason = r.fails.recv_timeout(Duration::from_secs(9)).expect("a stall is a failure");
+        assert!(reason.contains("stopped answering"), "{reason}");
+        assert!(t.elapsed() < Duration::from_secs(8), "noticed after {:?}", t.elapsed());
+        let t = Instant::now();
+        r.handle.stop();
+        assert!(t.elapsed() < Duration::from_millis(2_500), "stop took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn stop_is_quick_while_the_server_is_silent() {
+        let dir = tmp("silent-stop");
+        growing_wav(&dir.join("x_me.wav"), 12);
+        growing_wav(&dir.join("x_them.wav"), 12);
+        let (url, _seen) = fake_server(Behaviour::Silent);
+        let r = run(url, &dir, Some("test-key"));
+        std::thread::sleep(Duration::from_secs(2));
         let t = Instant::now();
         r.handle.stop();
         assert!(t.elapsed() < Duration::from_millis(2_500), "stop took {:?}", t.elapsed());

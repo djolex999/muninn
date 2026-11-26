@@ -79,13 +79,26 @@ pub enum Emitted {
     Notice(LiveNotice),
 }
 
-/// The session's live lines, shared with commands (RAM only).
+/// The session's live lines and drawer notices, shared with commands (RAM only). A fallback from
+/// cloud to local keeps the same buffer, so nothing already shown is lost.
 #[derive(Debug, Clone, Default)]
-pub struct LiveBuffer(Arc<Mutex<Vec<LiveLine>>>);
+pub struct LiveBuffer {
+    lines: Arc<Mutex<Vec<LiveLine>>>,
+    notices: Arc<Mutex<Vec<String>>>,
+}
 
 impl LiveBuffer {
     fn lines(&self) -> std::sync::MutexGuard<'_, Vec<LiveLine>> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.lines.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps a drawer notice ("Cloud transcript stopped …"), so a drawer opened later shows it.
+    pub fn push_notice(&self, text: &str) {
+        self.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(text.to_owned());
+    }
+
+    pub fn notices(&self) -> Vec<String> {
+        self.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     pub fn push(&self, line: LiveLine) {
@@ -94,7 +107,7 @@ impl LiveBuffer {
 
     /// The line of `speaker` that starts at `start_ms` now reads `text` and ends at `end_ms`.
     /// Unknown lines are left alone.
-        pub fn extend(&self, speaker: &str, start_ms: u32, end_ms: u32, text: &str) {
+    pub fn extend(&self, speaker: &str, start_ms: u32, end_ms: u32, text: &str) {
         if let Some(line) = self.lines().iter_mut().rev().find(|l| l.speaker == speaker && l.start_ms == start_ms) {
             line.text = text.to_owned();
             line.end_ms = end_ms;
@@ -105,10 +118,11 @@ impl LiveBuffer {
         self.lines().clone()
     }
 
-    /// Lines that started within the last `minutes` before `now_ms`.
+    /// Lines that were still being spoken within the last `minutes` before `now_ms` (by their
+    /// end, so a long line that is still going counts).
     pub fn last_minutes(&self, now_ms: u32, minutes: u32) -> Vec<LiveLine> {
         let from = now_ms.saturating_sub(minutes * 60_000);
-        self.lines().iter().filter(|l| l.start_ms >= from).cloned().collect()
+        self.lines().iter().filter(|l| l.end_ms >= from).cloned().collect()
     }
 }
 
@@ -154,6 +168,8 @@ pub struct Hooks<D: Decode> {
     pub now_ms: Box<dyn Fn() -> u32 + Send>,
     pub emit: Box<dyn Fn(Emitted) + Send>,
     pub poll: Duration,
+    /// Lines already shown (a fallback from cloud), kept in place; `None` starts empty.
+    pub buffer: Option<LiveBuffer>,
 }
 
 struct Track {
@@ -249,7 +265,7 @@ impl Drop for LiveHandle {
 pub fn spawn<D: Decode + 'static>(hooks: Hooks<D>) -> LiveHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let abort = Arc::new(AtomicBool::new(false));
-    let buffer = LiveBuffer::default();
+    let buffer = hooks.buffer.clone().unwrap_or_default();
     let (s, a, b) = (Arc::clone(&stop), Arc::clone(&abort), buffer.clone());
     let thread = std::thread::Builder::new()
         .name("live".to_owned())
@@ -422,6 +438,46 @@ mod tests {
     }
 
     #[test]
+    fn last_minutes_keeps_a_long_line_that_is_still_going() {
+        let buf = LiveBuffer::default();
+        buf.push(LiveLine { speaker: "Oni".into(), start_ms: 2 * 60_000, end_ms: 8 * 60_000, text: "dugo".into() });
+        assert_eq!(buf.last_minutes(9 * 60_000, 5).len(), 1, "it ended 1 minute ago");
+    }
+
+    #[test]
+    fn a_local_run_continues_in_the_buffer_it_is_given() {
+        let dir = tmp("keep");
+        tone_wav(&dir.join("k_them.wav"), 20);
+        let earlier = LiveBuffer::default();
+        earlier.push(line(1_000));
+        earlier.push_notice("Cloud transcript stopped (test); switching to local");
+        let handle = spawn(Hooks {
+            me: dir.join("k_me.wav"),
+            them: dir.join("k_them.wav"),
+            prompt: String::new(),
+            load: Box::new(move |_| Ok(OneLine(Arc::new(AtomicUsize::new(0))))),
+            busy: Arc::new(|| false),
+            now_ms: Box::new(|| 0),
+            emit: Box::new(|_| {}),
+            poll: Duration::from_millis(20),
+            buffer: Some(earlier.clone()),
+        });
+        let buf = handle.buffer();
+        wait_for(|| buf.all().len() >= 2);
+        handle.stop();
+        assert_eq!(buf.all()[0].start_ms, 1_000, "the cloud's lines are still there");
+        assert_eq!(earlier.notices().len(), 1, "same buffer, notices included");
+    }
+
+    #[test]
+    fn notices_are_kept_in_order() {
+        let buf = LiveBuffer::default();
+        buf.push_notice("a");
+        buf.push_notice("b");
+        assert_eq!(buf.notices(), ["a", "b"]);
+    }
+
+    #[test]
     fn decide_covers_all_four_cases() {
         assert_eq!(decide(true, true), Step::Unload);
         assert_eq!(decide(true, false), Step::Wait);
@@ -490,6 +546,7 @@ mod tests {
             now_ms: Box::new(|| 0),
             emit: Box::new(move |ev| e.lock().unwrap().push(ev)),
             poll: Duration::from_millis(20),
+            buffer: None,
         });
         let buf = handle.buffer();
         wait_for(|| !buf.all().is_empty());
@@ -515,6 +572,7 @@ mod tests {
             now_ms: Box::new(|| 0),
             emit: Box::new(|_| {}),
             poll: Duration::from_millis(20),
+            buffer: None,
         });
         wait_for(|| entered.load(Ordering::SeqCst));
         let t = Instant::now();
@@ -543,6 +601,7 @@ mod tests {
             now_ms: Box::new(|| 20_000),
             emit: Box::new(move |ev| e.lock().unwrap().push(ev)),
             poll: Duration::from_millis(20),
+            buffer: None,
         });
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(loads.load(Ordering::SeqCst), 0, "no model while the pipeline is busy");
@@ -573,6 +632,7 @@ mod tests {
             now_ms: Box::new(|| 40 * 60_000),
             emit: Box::new(|_| {}),
             poll: Duration::from_millis(20),
+            buffer: None,
         });
         wait_for(|| loaded.load(Ordering::SeqCst));
         std::thread::sleep(Duration::from_millis(150));
@@ -597,6 +657,7 @@ mod tests {
             now_ms: Box::new(|| 0),
             emit: Box::new(|_| {}),
             poll: Duration::from_secs(2),
+            buffer: None,
         });
         wait_for(|| entered.load(Ordering::SeqCst));
         let t = Instant::now();
@@ -621,6 +682,7 @@ mod tests {
             now_ms: Box::new(|| 0),
             emit: Box::new(|_| {}),
             poll: Duration::from_millis(20),
+            buffer: None,
         });
         wait_for(|| entered.load(Ordering::SeqCst));
         drop(handle);
@@ -642,6 +704,7 @@ mod tests {
             now_ms: Box::new(|| 0),
             emit: Box::new(|_| {}),
             poll: Duration::from_millis(20),
+            buffer: None,
         });
         wait_for(|| entered.load(Ordering::SeqCst));
         handle.signal();

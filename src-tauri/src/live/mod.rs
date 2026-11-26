@@ -2,6 +2,13 @@
 //! Reads the growing WAVs the recorder writes; never touches `capture/`.
 
 pub mod filters;
+pub mod ask;
+pub mod cloud;
+pub mod speechmatics;
+#[cfg(test)]
+mod cloud_replay;
+#[cfg(test)]
+mod stream_replay;
 pub mod tail;
 pub mod decoder;
 #[cfg(test)]
@@ -54,7 +61,13 @@ use worker::{them_path, Emitted, Hooks, LiveBuffer, LiveHandle, LiveNotice, POLL
 
 /// Starts the LOCAL live transcript of a meeting whose `_me.wav` is `me`. The model loads on the
 /// live thread, so this returns at once. Errors only when a model file is missing.
-fn start_local(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings: &Settings) -> Result<LiveHandle, AppError> {
+fn start_local(
+    app: &AppHandle,
+    me: PathBuf,
+    clock: Arc<SessionClock>,
+    settings: &Settings,
+    buffer: Option<LiveBuffer>,
+) -> Result<LiveHandle, AppError> {
     let dir = models::models_dir(app)?;
     for spec in [LIVE_MODEL, &models::VAD] {
         if !models::is_present(&dir, spec) {
@@ -73,6 +86,7 @@ fn start_local(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings:
         now_ms: Box::new(move || clock.elapsed_ms()),
         emit: Box::new(move |e| send(&emit_app, e)),
         poll: POLL,
+        buffer,
     }))
 }
 /// Sends a live event to the windows.
@@ -145,9 +159,12 @@ impl LiveRun {
     }
 
     pub fn status(&self) -> LiveStatus {
+        let notices = self.buffer().notices();
         match self {
-            Self::Local(_) => LiveStatus { source: "local".to_owned(), cost_usd: 0.0 },
-            Self::Cloud { handle, .. } => LiveStatus { source: "cloud".to_owned(), cost_usd: cloud_cost_usd(handle.streamed_seconds()) },
+            Self::Local(_) => LiveStatus { source: "local".to_owned(), cost_usd: 0.0, notices },
+            Self::Cloud { handle, .. } => {
+                LiveStatus { source: "cloud".to_owned(), cost_usd: cloud_cost_usd(handle.streamed_seconds()), notices }
+            }
         }
     }
 }
@@ -158,16 +175,20 @@ pub struct LiveStatus {
     /// "local" or "cloud".
     pub source: String,
     pub cost_usd: f64,
+    /// Notices so far (oldest first), for a drawer opened after they were sent.
+    pub notices: Vec<String>,
 }
 
 /// Starts the live transcript of the meeting whose `_me.wav` is `me`, local or cloud as Settings
 /// say. Returns at once: models load and sockets open on their own threads.
 pub fn start(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings: &Settings) -> Result<LiveRun, AppError> {
     match choose_source(settings.live_source, settings.language) {
-        Source::Local => start_local(app, me, clock, settings).map(LiveRun::Local),
+        Source::Local => start_local(app, me, clock, settings, None).map(LiveRun::Local),
         Source::LocalBecause(reason) => {
+            let run = start_local(app, me, clock, settings, None)?;
+            run.buffer().push_notice(reason);
             send(app, Emitted::Notice(LiveNotice { text: reason.to_owned() }));
-            start_local(app, me, clock, settings).map(LiveRun::Local)
+            Ok(LiveRun::Local(run))
         }
         Source::Cloud => Ok(start_cloud(app, me, clock, settings)),
     }
@@ -185,6 +206,7 @@ fn start_cloud(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings:
         lang: settings.language,
         emit: Arc::new(move |e| send(&emit_app, e)),
         on_fail: Box::new(move |reason| fall_back(fail_app, id, reason, fail_me, clock, fail_settings)),
+        buffer: None,
     });
     LiveRun::Cloud { id, handle }
 }
@@ -198,7 +220,10 @@ fn fall_back(app: AppHandle, id: u64, reason: String, me: PathBuf, clock: Arc<Se
         if !matches!(slot.as_ref(), Some(LiveRun::Cloud { id: running, .. }) if *running == id) {
             return; // the recording ended or live was switched: nothing to replace
         }
-        let text = match start_local(&app, me, clock, &settings) {
+        eprintln!("cloud live transcript failed, falling back to local: {reason}");
+        // The local run continues in the same buffer: lines already shown stay (review I2).
+        let buffer = slot.as_ref().map(LiveRun::buffer).unwrap_or_default();
+        let text = match start_local(&app, me, clock, &settings, Some(buffer.clone())) {
             Ok(local) => {
                 *slot = Some(LiveRun::Local(local));
                 format!("Cloud transcript stopped ({reason}); switching to local")
@@ -209,15 +234,10 @@ fn fall_back(app: AppHandle, id: u64, reason: String, me: PathBuf, clock: Arc<Se
             }
         };
         drop(slot);
+        buffer.push_notice(&text);
         send(&app, Emitted::Notice(LiveNotice { text }));
     });
 }
-
-pub mod ask;
-#[cfg(test)]
-mod stream_replay;
-pub mod speechmatics;
-pub mod cloud;
 
 #[cfg(test)]
 mod tests {
@@ -240,5 +260,3 @@ mod tests {
         assert_eq!(cloud_cost_usd(0.0), 0.0);
     }
 }
-#[cfg(test)]
-mod cloud_replay;

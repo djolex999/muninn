@@ -5,8 +5,7 @@ import { formatClock, useEvent } from "./hooks";
 
 type Row =
   | { kind: "line"; key: string; line: LiveLine }
-  | { kind: "paused"; key: string; fromMs: number; toMs: number }
-  | { kind: "notice"; key: string; text: string };
+  | { kind: "paused"; key: string; fromMs: number; toMs: number };
 
 /** Words still being heard, newest per speaker (cloud only; never stored). */
 interface Heard {
@@ -70,6 +69,7 @@ export function LiveTranscript() {
   });
 
   useEvent(events.liveLineExtended, (x) => {
+    refreshStatus();
     const key = `${x.speaker}-${x.start_ms}`;
     setRows((prev) =>
       prev.map((r) => (r.kind === "line" && r.key === key ? { ...r, line: { ...r.line, text: x.text, end_ms: x.end_ms } } : r)),
@@ -82,11 +82,19 @@ export function LiveTranscript() {
   });
 
   useEvent(events.livePartial, (p) => {
-    setPartials((prev) => ({ ...prev, [p.speaker]: { startMs: p.start_ms, text: p.text } }));
+    setPartials((prev) => {
+      const next = { ...prev };
+      // An empty partial means nothing is being heard from that speaker any more.
+      if (p.text === "") delete next[p.speaker];
+      else next[p.speaker] = { startMs: p.start_ms, text: p.text };
+      return next;
+    });
   });
 
-  useEvent(events.liveNotice, (n) => {
-    setRows((prev) => [...prev, { kind: "notice", key: `n-${prev.length}`, text: n.text }]);
+  // A notice is kept in Rust; re-read the status so the drawer shows it (and drop stale partials:
+  // the run that produced them is gone).
+  useEvent(events.liveNotice, () => {
+    setPartials({});
     refreshStatus();
   });
 
@@ -112,6 +120,7 @@ export function LiveTranscript() {
     commands.setLiveTranscript(next).then(() => {
       setOn(next);
       setError(null);
+      setPartials({});
       if (next) load();
     }, fail);
   };
@@ -123,12 +132,13 @@ export function LiveTranscript() {
         {on !== false && rows.length === 0 && (
           <p className="np-live__empty">Listening. Lines appear here a few seconds after they are said.</p>
         )}
+        {(status?.notices ?? []).map((text, i) => (
+          <p key={`notice-${i}`} className="np-live__paused">
+            {text}
+          </p>
+        ))}
         {rows.map((r) =>
-          r.kind === "notice" ? (
-            <p key={r.key} className="np-live__paused">
-              {r.text}
-            </p>
-          ) : r.kind === "paused" ? (
+          r.kind === "paused" ? (
             <p key={r.key} className="np-live__paused">
               Live paused {formatClock(r.fromMs / 1000)} to {formatClock(r.toMs / 1000)} (making the previous note)
             </p>
