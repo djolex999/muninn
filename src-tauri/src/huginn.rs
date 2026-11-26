@@ -204,11 +204,15 @@ impl Template {
     }
 }
 
+/// Closes the pick block. The block is long and in Serbian; without this line an English call
+/// came back summarized in Serbian (2026-11-26, Adapty interview).
+const PICK_LANGUAGE_LINE: &str = "Vrsta sastanka ne menja jezik: sažetak i sve sekcije piši na jeziku kojim se na sastanku govorilo (ako je razgovor bio na engleskom, piši na engleskom).";
+
 /// The block that lets Huginn pick the template itself (a new or reprocessed meeting whose
 /// template nobody chose): one `Vrsta:` line first, then only that template's paragraph applies.
 fn pick_template_block() -> String {
     format!(
-        "Vrstu sastanka odredi sam, iz naslova i transkripta. Prva linija tvog odgovora je tačno \"Vrsta: X\", gde je X jedno od: interview, one_on_one, sales, general. Posle nje prazan red, pa Markdown sa sekcijama. Izaberi general kad nijedna druga vrsta jasno ne odgovara. Za izabranu vrstu primeni samo njeno pravilo (general nema dodatno pravilo):\n- interview: {INTERVIEW_PARAGRAPH}\n- one_on_one: {ONE_ON_ONE_PARAGRAPH}\n- sales: {SALES_PARAGRAPH}"
+        "Vrstu sastanka odredi sam, iz naslova i transkripta. Prva linija tvog odgovora je tačno \"Vrsta: X\", gde je X jedno od: interview, one_on_one, sales, general. Posle nje prazan red, pa Markdown sa sekcijama. Izaberi general kad nijedna druga vrsta jasno ne odgovara. Za izabranu vrstu primeni samo njeno pravilo (general nema dodatno pravilo):\n- interview: {INTERVIEW_PARAGRAPH}\n- one_on_one: {ONE_ON_ONE_PARAGRAPH}\n- sales: {SALES_PARAGRAPH}\n{PICK_LANGUAGE_LINE}"
     )
 }
 
@@ -2332,6 +2336,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         }
         assert!(auto.contains("\"Vrsta: X\"") && auto.contains("interview, one_on_one, sales, general"));
         assert!(!pick_template_block().contains('\u{2014}'), "no em dash in prompts");
+        assert!(pick_template_block().ends_with(PICK_LANGUAGE_LINE), "the language rule closes the block");
     }
 
     #[test]
