@@ -1,14 +1,15 @@
-# Handoff (2026-11-23, late evening, after the 19:57 call)
+# Handoff (2026-11-26, night, after the cloud live transcript shipped)
 
 ## Where we left off
-Muninn M0-M18 are on `build/m2-m7` (main is still the M1 baseline, nothing pushed); the signed release with everything (41d1602) is installed in /Applications, 467 tests, check.sh OK. Tonight added: M14 Huginn suggests for filled sections + hints, M15 voice split (sherpa-onnx, threshold 0.55, 5 voices on the 19:57 call), M16 rename, M17 English recording notice on the clipboard, M18 Reprocess + Export PDF (summary-first, no Odluke/Akcije). The 19:57 "Sastanak" whisper loop ("Taka igrađa" x374) was traced to speaker bleed on the mic passing VAD and fixed at the cause with a relative mic gate (verified on the real WAV). The 19:57 note was reprocessed, cleaned and renamed by the user ("Game Jam Sastanak").
+Branch `claude/muninn-realtime-transcription-7f703d` (worktree) adds the "live colleague": a local live transcript drawer (P1), ⌘⇧J Huginn on demand with the brief and Add to notes (P2), and an opt-in Speechmatics cloud live transcript (about 1.3 s behind instead of 7-12 s) with one fallback to local. Local real-time streaming was measured and ruled out on this M1 Pro. Everything is committed, reviewed (Fable final reviews, all findings fixed), and the signed build is installed in /Applications (backup in ~/Applications-backup/Muninn-20261126-0222.app). 636 tests, check.sh OK. Nothing pushed or merged.
 
 ## In flight
-- Nothing running. Recording notice (M17) and the mic gate are untried on a live call.
+- First real use: Djole's interview on 2026-11-27 morning. Nothing has been tried on a real call yet (P1, P2 or cloud).
+- Speechmatics price in code is $0.80/h, unconfirmed.
 
 ## Blockers
-- None. Open decisions: cloud transcription option (compare services first), M10-style voice matching across calls, Vir auto-enable, frontend test runner.
+- None. Djole to do: rotate the Speechmatics key (it was pasted in chat), save the new one in Settings, pick the live source, fix the recording notice text if cloud is on.
 
 ## Next session: start here
-1. After the next real call: check the note for loops/junk (gate), voice count, how long the note took after Stop, and that ⌘V pastes the English notice.
-2. Then tasks/todo.md: voice-model download button, Reprocess keeping hand-added lines, narrow Opus /klin:verify, merge build/m2-m7 into main, rotate the API key.
+1. Ask how the interview went: drawer lag, ⌘⇧J cards (useful vs wrong, latency), any fallback notice, note ready time after Stop. Read the note.
+2. Then tasks/todo.md "Live colleague + cloud": price confirmation, key rotation, event-triggered Huginn spec (only if ⌘⇧J proved useful), merge decision for this branch.

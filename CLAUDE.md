@@ -5,6 +5,7 @@ macOS menu bar app for meeting notes (Tauri v2, React + TypeScript strict, Rust)
 ## Rules
 - Follow the milestones in BRIEF.md (M0 to M5) and BRIEF2.md (M6 to M12); M13 to M18 (Huginn suggests, voice split, rename, recording notice, Reprocess + PDF) were added on request 2026-11-23 with specs in tasks/jobs/. All are on branch build/m2-m7; real calls ran 2026-11-23. Stop after each milestone and report what you verified and how.
 - Voice split (M15) is local: sherpa-onnx (=2.0.3, static) in `src-tauri/src/voices.rs`, models downloaded like Whisper; `CLUSTER_THRESHOLD` is tuned on real calls (see L16), never guessed.
+- Live transcript (2026-11-24..26, `src-tauri/src/live/`): local Whisper by default; opt-in Speechmatics cloud (EU, `hr`), one fallback to local. The note after Stop is always the full local pass. Local streaming was measured and ruled out (L18); call `live::cloud::ensure_tls()` before any default-builder rustls client (L20).
 - Unattended builds run as headless API jobs via tasks/jobs/run.sh and chain.sh (rules: tasks/jobs/_rules.md; lessons L5 to L8). Jobs never edit scripts, manifests or .git; the runner installs approved dependencies.
 - Structure approved 2026-11-18. System audio is our own global Core Audio tap (`capture/tap.rs`, objc2-core-audio); cpal's loopback is not used (device-bound, treats headsets as mics). The mic stays on cpal. Test from the signed bundle (tasks/lessons.md). See handoff.md.
 - pnpm, TypeScript strict (no `any`). Verify current crate APIs before using them.

@@ -65,3 +65,19 @@ sherpa-onnx clustering is steep: on one 41-min call 0.5 gave 9 voices, 0.55 gave
 
 ## L17: pbcopy from a Finder-launched app needs LANG (2026-11-23)
 An app started from Finder has no LANG, so `/usr/bin/pbcopy` reads stdin as MacRoman and "🔴 čćž" becomes "üî¥ ƒçƒá≈æ". Pass `.env("LANG", "en_US.UTF-8")` on the Command. A shell test passes by accident because the shell has LANG; test with `env -i`.
+
+## L18: Local Whisper can't stream here: every call costs ~1.2 s, whatever the model or audio length (2026-11-25)
+On the M1 Pro, re-decoding every 1-2 s gave GPU load 1.2-2.0 for turbo and medium alike (load > 1.0 falls behind the call); a smaller encoder (audio_ctx 768) made text worse, VAD off was slower. Measure decode time / audio time with a replay harness (`live/stream_replay.rs`) before building any streaming path. The shipped live transcript (pause-cut 5-15 s windows, ~7-12 s behind) is near the local limit; real time needs a cloud service.
+Applies when: whisper-rs on this Mac. Revisit if: a newer Mac, a streaming-native local model with Serbian, or whisper.cpp encoder changes.
+
+## L19: Short Whisper windows echo the initial prompt (2026-11-24)
+With 5-15 s windows, Whisper wrote its own prompt back as speech ("Top 10. js, Supabase, deploy, klijent, rok" from "Next.js, Supabase, deploy, klijent, rok") 13 times in 20 min. A filter that drops lines of 4+ words that are 70%+ prompt words cut it to 2. Check live/short-window output for prompt echoes whenever the prompt or vocabulary changes.
+Applies when: live/filters.rs RollingFilter. Revisit if: the Whisper prompt changes.
+
+## L20: Two rustls crypto backends compiled in = panic on the first wss:// (2026-11-26)
+Muninn's dependencies enable both aws-lc-rs and ring; tokio-tungstenite calls `ClientConfig::builder()`, which panics when no process default provider is installed. Call `live::cloud::ensure_tls()` (installs aws-lc-rs once) before any TLS client that uses the default builder. Fake `ws://` test servers never catch this: keep the ignored real-TLS test (`tls_reaches_speechmatics`).
+Applies when: adding any rustls-based client. Revisit if: the dependency tree drops to one backend.
+
+## L21: Test streaming clients against a silent server, not only a closing one (2026-11-26)
+A dead network often sends no FIN/RST: sends keep succeeding into the kernel buffer, reads pend, and an unbounded `send().await` can hang Stop for minutes. Every network await needs a timeout or a stop-aware select, a liveness rule (Speechmatics acks each frame; 5 s of silence = failure), and a runtime that shuts down without waiting (`shutdown_background`). Keep a fake server that starts and then goes quiet.
+Applies when: live/cloud.rs or any long-lived socket. Revisit if: the transport changes.

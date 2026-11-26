@@ -47,6 +47,20 @@
 - [ ] Commitments: actions owned by "Osoba N" / "Ime (Osoba N)" index as owner "other" with the whole line as text
 - [ ] Cloud transcription option (opt-in): first compare 1-2 services on the 19:57 WAVs (Serbian quality, 5 voices, ijekavian) before building
 
+## Live colleague + cloud transcript (built 2026-11-24..26, installed, signed release)
+- [x] P0 replay: turbo, pause-cut 5-15 s windows, prompt-echo filter (table in live/mod.rs)
+- [x] P1 live transcript drawer (local Whisper, RAM only, pauses while a note is made)
+- [x] P2 Huginn on demand: ⌘⇧J / buttons, brief row, Add to notes, per-call cost; review fixes I1-I5
+- [x] Local streaming ruled out (GPU load 1.2-2.0); Speechmatics chosen (research_notes/cloud_stt/README.md)
+- [x] Opt-in cloud live transcript (Speechmatics hr, EU), one fallback to local, review fixes C1/I1-I4; replay p50 1.32 s
+- [ ] First real call with cloud on (interview 2026-11-27 morning): lag ~1 s, ⌘⇧J usefulness (count useful/wrong), Wi-Fi off 20 s → notice + local, note time after Stop
+- [ ] Rotate the Speechmatics key (pasted in chat 2026-11-25); save the new one in Settings; delete Keychain item `muninn-speechmatics`
+- [ ] Confirm Speechmatics real-time price from the account; replace the unconfirmed $0.80/h in live/mod.rs
+- [ ] Event-triggered Huginn (card after each finished sentence), only if ⌘⇧J cards prove useful; needs its own spec
+- [ ] Optional: compare Soniox / Deepgram on the same clip (`research_notes/cloud_stt/compare.py` is ready)
+- [ ] Delete unused ggml-medium-q5_0.bin (540 MB) from the models folder if not needed
+- [ ] Deferred minors: cost of the cloud part lost after a fallback; "Live paused" rows not restored on reopen; failed-but-billed Huginn presses not counted
+
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
 - [ ] Frontend test runner (needs a package approval)
