@@ -46,7 +46,7 @@ The logo is in two places: src-tauri/icons (app icon set + tray-idle.png, a 44x4
 Applies when: changing icons, colours or the theme. Revisit if: the theme moves into Rust settings or native title bars get setTheme.
 
 ## L12: Whisper hallucinates on digital silence (2026-11-22)
-An all-zero track (Oni with nobody else on the call, or a 1 s auto-detect blip) gives "Thank you", "Sampai jumpa" and "Hvala što pratite kanal"; VAD alone did not stop it. Gate each track on its peak (< 0.003, about -50 dBFS → no segments) before Whisper, and drop repeated sentences afterwards.
+An all-zero track (Oni with nobody else on the call, or a 1 s auto-detect blip) gives "Thank you", "Sampai jumpa" and "Hvala što pratite kanal"; VAD alone did not stop it. Gate each track on its peak (< 0.003, about -50 dBFS → no segments) before Whisper, and drop repeated sentences afterwards. (2026-11-26: VAD never actually ran then, see L18.)
 Applies when: transcribe.rs, whisper-rs with VAD. Revisit if: the Whisper model or VAD settings change.
 
 ## L13: macOS sed has no \b; use perl for word-boundary renames (2026-11-23)
@@ -58,7 +58,7 @@ On real calls large-v3-turbo wrote "Hvala što pratite kanal", "Reklame. Reklame
 Applies when: transcribe.rs filters (drop_hallucinations). Revisit if: the model or VAD settings change.
 
 ## L15: Whisper loops come from speech-like murmur, not silence: measure, then gate relative to the track (2026-11-23)
-The 19:57 "Taka igrađa" x374 loop was not a muted mic: the mic held -48..-74 dBFS of speaker bleed and room noise while others talked, Silero VAD passed it, and Whisper looped. Measure per-window dBFS of the raw WAV before guessing; fix with a gate relative to the track's own speech level (p95 minus 25 dB, keep neighbour windows, off when there is too little speech), and verify on the real WAV with an ignored env-driven test. Text filters are the second layer, not the fix.
+The 19:57 "Taka igrađa" x374 loop was not a muted mic: the mic held -48..-74 dBFS of speaker bleed and room noise while others talked, Silero VAD passed it (in fact VAD was off, see L18), and Whisper looped. Measure per-window dBFS of the raw WAV before guessing; fix with a gate relative to the track's own speech level (p95 minus 25 dB, keep neighbour windows, off when there is too little speech), and verify on the real WAV with an ignored env-driven test. Text filters are the second layer, not the fix.
 
 ## L16: Tune ML thresholds on a real recording, in small steps (2026-11-23)
 sherpa-onnx clustering is steep: on one 41-min call 0.5 gave 9 voices, 0.55 gave 5 (correct), 0.6 gave 4, 0.7 gave 3. Keep an `#[ignore]` test that takes the WAV and a threshold list from env vars, try a 20-min excerpt first, then the full file, and write the measured table into the constant's doc comment.
@@ -89,3 +89,7 @@ Applies when: transcribe.rs, live/decoder.rs, whisper-rs 0.16. Revisit if: whisp
 ## L23: Index tests: stored paths are resolved, and rebuild drops tables by a fixed list (2026-11-26)
 The index stores the canonical path (a temp dir is `/private/var/...`, not `/var/...`), so a test that looks rows up or calls `reindex_file` with the unresolved path finds nothing or duplicates the note; canonicalize first, or match by file name. `index::rebuild` drops tables by a hard-coded list: a new table must be added there too, or the rebuild fails with "table already exists" (caught by `rebuild_equals_incremental_result`).
 Applies when: adding index tables or index tests. Revisit if: rebuild switches to deleting the database file.
+
+## L24: whisper-rs `state.full()` skips VAD; run it yourself (the original finding; L22 is the realtime branch's port) (2026-11-26)
+whisper.cpp 1.8 applies VAD only inside `whisper_full()` (the context's own state); whisper-rs 0.16 `WhisperState::full` calls `whisper_full_with_state()`, so `enable_vad(true)` is a silent no-op (no "VAD is enabled" log line). On the 09:27 call, 4.5 min of digital zeros at the start of the Oni track reached the decoder; Whisper wrote "Thank you." per window and `no_context` did not stop it rolling into the next window (it only clears context at the start), so 04:30-05:58 of real speech came out as "Thank you." and was filtered. Fix: `speech_only` runs `WhisperVadContext` and splices the speech (0.1 s gaps), `to_original` maps times back. Check whisper's log for the line a feature should print before trusting a flag.
+Applies when: whisper-rs 0.16 / whisper.cpp 1.8, any path that calls `state.full` (post-Stop pass, live decoder). Revisit if: whisper-rs runs VAD in `full_with_state` or we switch to the context's `full`.

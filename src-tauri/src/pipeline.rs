@@ -137,7 +137,7 @@ fn transcribe_tracks(
         report(0);
         per_track.push(transcribe(speaker, path, &mut report)?);
     }
-    Ok(transcribe::merge(per_track))
+    Ok(transcribe::merge(transcribe::drop_bleed(per_track)))
 }
 
 fn no_speech() -> AppError {

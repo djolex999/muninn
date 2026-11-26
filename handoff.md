@@ -14,3 +14,9 @@ Branch `claude/muninn-realtime-transcription-7f703d` (worktree) now has the live
 ## Next session: start here
 1. Build the notepad-on-top change, then rebuild and install (that build also brings f5f2476).
 2. Ask how the 2026-11-26 calls went: live transcript lag, ⌘⇧J cards (useful vs wrong), the Map with real names; read the notes.
+3. From the peaceful-cori line (merged 2026-11-26): Reprocess the 2026-11-26 09:27 note now that VAD runs and the quiet-mic boost and bleed removal are in; watch the next call for changed timing or line splits (VAD now on for every track). The live decoder already uses the real VAD (f5f2476).
+
+## 2026-11-26: merged into this branch
+- claude/reverent-swanson-fe38d5 (Huginn picks the template from the transcript, summary cap 16000 tokens, template block keeps the meeting's language)
+- claude/template-alignment-2e7ec2 (Template selector aligned with the note buttons)
+- claude/peaceful-cori-cb8247 (2f88ea1 quiet-mic boost + speaker-bleed removal; 47eb980 VAD, already ported as f5f2476; lessons renumbered: their L18 is L24 here)
