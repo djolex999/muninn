@@ -1,7 +1,7 @@
 //! Speechmatics real-time protocol, pure (spec 2026-11-25): the start and end messages, reading
 //! replies, and joining the few-word finals Speechmatics sends into lines that grow.
 // Wired in by plan Task 4-5 (2026-11-26 cloud plan); remove this then.
-#![cfg_attr(not(test), allow(dead_code))]
+#![allow(dead_code)]
 
 use serde_json::{json, Value};
 
