@@ -12,6 +12,7 @@ import { Digest } from "../digest/Digest";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
 import { BriefPane } from "./BriefPane";
+import { GraphPane } from "./GraphPane";
 import { MapPane } from "./MapPane";
 import { NoteViewPane } from "./NoteViewPane";
 import "./meetings.css";
@@ -57,6 +58,8 @@ export function Meetings() {
   const [section, setSection] = useState<Section>("meetings");
   // The map's center survives opening a note and coming back (review M7).
   const [mapCenter, setMapCenter] = useState<MapCenter | null>(null);
+  // The whole graph by default; one person's meetings and open items when picked from it.
+  const [mapMode, setMapMode] = useState<"graph" | "person">("graph");
   const searchRef = useRef<HTMLInputElement>(null);
   // The calendar event the Brief pane shows; null is the next upcoming call.
   const [briefEvent, setBriefEvent] = useState<string | null>(null);
@@ -168,8 +171,18 @@ export function Meetings() {
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
       )}
       {section === "ask" && <AskPane onOpenNote={openNote} />}
-      {section === "map" && (
+      {section === "map" && mapMode === "graph" && (
+        <GraphPane
+          onOpenNote={openNote}
+          onFocusPerson={(name) => {
+            setMapCenter({ kind: "Person", name, meetings: 0 });
+            setMapMode("person");
+          }}
+        />
+      )}
+      {section === "map" && mapMode === "person" && (
         <MapPane
+          onBack={() => setMapMode("graph")}
           center={mapCenter}
           onCenter={setMapCenter}
           onOpenNote={openNote}

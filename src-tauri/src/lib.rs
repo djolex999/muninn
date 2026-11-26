@@ -6,6 +6,7 @@ mod commands;
 mod consent;
 mod controller;
 mod detect;
+mod entities;
 mod error;
 mod index;
 mod keychain;
@@ -63,6 +64,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::live_status,
             map::map_centers,
             map::map_for,
+            entities::map_graph,
+            entities::map_read_now,
             commands::set_live_transcript,
             commands::huginn_live,
             commands::current_brief,
@@ -140,6 +143,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             consent::ConsentChanged,
             live::ask::LiveHuginn,
             live::ask::LiveChat,
+            entities::MapUpdated,
             live::worker::LiveLine,
             live::worker::LivePaused,
             live::worker::LiveLineExtended,
@@ -190,6 +194,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;
             index::reindex_in_background(app.handle());
+            entities::start(app.handle());
             // A shortcut that cannot be registered (taken, malformed) must not stop the app.
             if let Err(e) = shortcut::register(app.handle(), &shortcut) {
                 eprintln!("global shortcut not registered: {e}");

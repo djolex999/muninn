@@ -12,6 +12,8 @@ interface Props {
   onOpenCommitments: () => void;
   /** "+N more" meetings: the Meetings list, searched for this name (a text match). */
   onSearchMeetings: (text: string) => void;
+  /** Back to the whole map. */
+  onBack: () => void;
 }
 
 const W = 760;
@@ -66,7 +68,7 @@ function useDebounced(value: string, ms: number): string {
  * The meeting map (spec 2026-11-26): one person or hand-set project in the middle, their newest
  * meetings on the left, what is still open with them on the right. Built from the index only.
  */
-export function MapPane({ center, onCenter, onOpenNote, onOpenCommitments, onSearchMeetings }: Props) {
+export function MapPane({ center, onCenter, onOpenNote, onOpenCommitments, onSearchMeetings, onBack }: Props) {
   const client = useQueryClient();
   const indexError = useIndexRefresh();
   const [query, setQuery] = useState("");
@@ -116,6 +118,9 @@ export function MapPane({ center, onCenter, onOpenNote, onOpenCommitments, onSea
   return (
     <main className="mt-map">
       <header className="mt-map__head">
+        <button className="mt-map__link" onClick={onBack}>
+          ← Whole map
+        </button>
         <h1 className="mt-map__title">Map</h1>
         <input
           className="mt-map__search"

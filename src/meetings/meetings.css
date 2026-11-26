@@ -1098,3 +1098,258 @@ text.mt-map__muted,
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* ---------- the whole map: an explorable graph (2026-11-26) ---------- */
+.mt-graph {
+  --g-meeting: #8e8e93;
+  --g-person: #4f86e8;
+  --g-company: #e07a4f;
+  --g-project: #2f9e6e;
+  --g-topic: #a874d6;
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 24px 28px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.mt-graph__head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.mt-graph__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mt-graph__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-graph__chip[aria-pressed="false"] {
+  opacity: 0.45;
+}
+
+.mt-graph__dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--g-dot, var(--ink-3));
+}
+
+.mt-graph__chip--meeting { --g-dot: var(--g-meeting); }
+.mt-graph__chip--person { --g-dot: var(--g-person); }
+.mt-graph__chip--company { --g-dot: var(--g-company); }
+.mt-graph__chip--project { --g-dot: var(--g-project); }
+.mt-graph__chip--topic { --g-dot: var(--g-topic); }
+
+.mt-graph__status {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.mt-graph__stage {
+  position: relative;
+  flex: 1;
+  min-height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.mt-graph__empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mt-graph__svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.mt-graph__svg:active {
+  cursor: grabbing;
+}
+
+.mt-graph__edge {
+  stroke: var(--line-2);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.mt-graph__edge--on {
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+}
+
+.mt-graph__node {
+  cursor: pointer;
+}
+
+.mt-graph__node circle,
+.mt-graph__node rect {
+  fill: var(--g-fill);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.mt-graph__node--meeting { --g-fill: var(--g-meeting); }
+.mt-graph__node--person { --g-fill: var(--g-person); }
+.mt-graph__node--company { --g-fill: var(--g-company); }
+.mt-graph__node--project { --g-fill: var(--g-project); }
+.mt-graph__node--topic { --g-fill: var(--g-topic); }
+
+.mt-graph__node text {
+  fill: var(--ink);
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  pointer-events: none;
+}
+
+.mt-graph__node--sel circle,
+.mt-graph__node--sel rect,
+.mt-graph__node--match circle,
+.mt-graph__node--match rect {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+.mt-graph__dim {
+  opacity: 0.18;
+}
+
+.mt-graph__panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: 270px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 14px 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 8px 24px var(--shadow-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mt-graph__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.mt-graph__name {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.3;
+}
+
+.mt-graph__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+
+.mt-graph__btn {
+  padding: 5px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--on-ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-graph__btn--ghost {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.mt-graph__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.mt-graph__group-title {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.mt-graph__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mt-graph__item:hover {
+  background: var(--fill);
+}
+
+.mt-graph__item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-graph__hint {
+  margin: 0;
+  font-size: 12px;
+}

@@ -49,6 +49,10 @@ export const commands = {
 	mapCenters: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<MapCenter[]>("map_centers", { query }, options),
 	/**  The map around one person or project. Read-only. */
 	mapFor: (center: MapCenter, options?: InvokeOptions) => __TAURI_INVOKE<MapView_Serialize>("map_for", { center }, options),
+	/**  The whole map as a graph. Read-only. */
+	mapGraph: (options?: InvokeOptions) => __TAURI_INVOKE<Graph_Serialize>("map_graph", undefined, options),
+	/**  "Read new notes now" on the map: one run of the background job; returns how many were read. */
+	mapReadNow: (options?: InvokeOptions) => __TAURI_INVOKE<number>("map_read_now", undefined, options),
 	/**
 	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
 	 *  that records now.
@@ -241,6 +245,7 @@ export const events = {
 	liveNotice: makeEvent<LiveNotice, LiveNotice>("live-notice"),
 	livePartial: makeEvent<LivePartial, LivePartial>("live-partial"),
 	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
+	mapUpdated: makeEvent<MapUpdated, MapUpdated>("map-updated"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
@@ -470,6 +475,53 @@ export type DownloadProgress = {
 	done: boolean,
 };
 
+export type Graph = Graph_Serialize | Graph_Deserialize;
+
+export type GraphEdge = {
+	source: string,
+	target: string,
+};
+
+export type GraphNode = GraphNode_Serialize | GraphNode_Deserialize;
+
+export type GraphNode_Deserialize = {
+	id: string,
+	kind: NodeKind,
+	label: string,
+	/**  Meetings it came up in (1 for a meeting). */
+	weight: number,
+	/**  A meeting's date (RFC 3339); the newest meeting it came up in for the others. */
+	date_iso: string,
+	/**  A meeting's note path. */
+	path?: string | null,
+};
+
+export type GraphNode_Serialize = {
+	id: string,
+	kind: NodeKind,
+	label: string,
+	/**  Meetings it came up in (1 for a meeting). */
+	weight: number,
+	/**  A meeting's date (RFC 3339); the newest meeting it came up in for the others. */
+	date_iso: string,
+	/**  A meeting's note path. */
+	path: string | null,
+};
+
+export type Graph_Deserialize = {
+	nodes: GraphNode_Deserialize[],
+	edges: GraphEdge[],
+	/**  Notes Huginn has not read yet (the map fills in as he does). */
+	unread: number,
+};
+
+export type Graph_Serialize = {
+	nodes: GraphNode_Serialize[],
+	edges: GraphEdge[],
+	/**  Notes Huginn has not read yet (the map fills in as he does). */
+	unread: number,
+};
+
 /**  "Ask and record" was chosen for an in-person event. M10 consumes it. */
 export type InPersonRequested = {
 	title: string,
@@ -684,6 +736,11 @@ export type MapOpenItem_Serialize = {
 
 export type MapOpenKind = "Action" | "Question";
 
+/**  Sent after a background run read something, so an open map refreshes. */
+export type MapUpdated = {
+	read: number,
+};
+
 export type MapView = MapView_Serialize | MapView_Deserialize;
 
 export type MapView_Deserialize = {
@@ -750,6 +807,8 @@ export type MomentSaved_Serialize = {
 	wav_path: string,
 	seconds: number,
 };
+
+export type NodeKind = "Meeting" | "Person" | "Company" | "Project" | "Topic";
 
 export type NoteLine = NoteLine_Serialize | NoteLine_Deserialize;
 

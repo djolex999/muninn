@@ -635,6 +635,11 @@ pub fn with_user(template: &str, user_name: &str) -> String {
     template.replace(USER_PLACEHOLDER, if name.is_empty() { USER_FALLBACK } else { name })
 }
 
+/// Any one-shot request with the user's engine (Claude or Ollama); returns the reply text.
+pub async fn complete(settings: &Settings, key_lookup: &KeyLookup<'_>, system: &str, user_message: &str) -> Result<String, AppError> {
+    Ok(summarize_with_at(CLAUDE_BASE_URL, settings, key_lookup, system, user_message).await?.markdown)
+}
+
 /// One request to the engine in `settings` with any system prompt: the HTTP code for meetings,
 /// ideas and moments is the same. Claude needs a key from `key_lookup`. (The app goes through
 /// `summarize_with_image_at`; this plain form is the tests' entry point.)
