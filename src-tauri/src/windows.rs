@@ -55,6 +55,34 @@ pub fn open(app: &AppHandle, which: AppWindow) -> Result<(), AppError> {
     window.set_focus().map_err(window_err)
 }
 
+/// The notepad floats above the call (Meet, Zoom) while a conversation records, so the live
+/// transcript and Huginn stay next to it; after Stop it is a normal window again.
+pub fn notepad_on_top(recording: Option<crate::capture::session::SessionKind>) -> bool {
+    use crate::capture::session::SessionKind;
+    matches!(recording, Some(SessionKind::Meeting | SessionKind::InPerson))
+}
+
+/// Applies `notepad_on_top` to the notepad window, if it is open: on top, and on every Space so a
+/// full-screen call does not hide it. Failures only log; they never stop a recording.
+pub fn apply_notepad_on_top(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(AppWindow::Notepad.label()) else {
+        return;
+    };
+    let kind = app
+        .state::<AppState>()
+        .recording
+        .lock()
+        .ok()
+        .and_then(|r| r.as_ref().map(crate::capture::session::Active::kind));
+    let on = notepad_on_top(kind);
+    if let Err(e) = window.set_always_on_top(on) {
+        eprintln!("notepad on top: {e}");
+    }
+    if let Err(e) = window.set_visible_on_all_workspaces(on) {
+        eprintln!("notepad on all Spaces: {e}");
+    }
+}
+
 pub const PROMPT_LABEL: &str = "prompt";
 const PROMPT_SIZE: (f64, f64) = (380.0, 170.0);
 const PROMPT_MARGIN: f64 = 12.0;
@@ -148,6 +176,7 @@ pub fn open_notepad(app: AppHandle, state: State<'_, AppState>, path: Option<Str
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = path.clone();
     open(&app, AppWindow::Notepad)?;
+    apply_notepad_on_top(&app);
     let _ = NotepadRequested { path }.emit(&app);
     Ok(())
 }
@@ -166,6 +195,16 @@ pub fn take_pending_notepad(state: State<'_, AppState>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_notepad_stays_on_top_only_while_a_conversation_records() {
+        use crate::capture::session::SessionKind;
+        assert!(notepad_on_top(Some(SessionKind::Meeting)));
+        assert!(notepad_on_top(Some(SessionKind::InPerson)));
+        assert!(!notepad_on_top(Some(SessionKind::Idea)));
+        assert!(!notepad_on_top(Some(SessionKind::Clip)));
+        assert!(!notepad_on_top(None), "after Stop it is a normal window again");
+    }
 
     #[test]
     fn labels_match_the_frontend_routes() {
