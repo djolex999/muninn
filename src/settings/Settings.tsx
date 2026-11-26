@@ -154,18 +154,31 @@ function Switch(props: { label: string; checked: boolean; disabled?: boolean; on
 
 // ---------- Claude API key ----------
 
-function ClaudeKeyRow() {
+interface KeyRowProps {
+  label: string;
+  /** Shown while the key is stored; never the key itself. */
+  mask: string;
+  placeholder: string;
+  notSetHint: string;
+  queryKey: string;
+  has: () => Promise<boolean>;
+  save: (key: string) => Promise<null>;
+  clear: () => Promise<null>;
+}
+
+/** A secret kept in the Keychain: add, replace or remove; never read back. */
+function KeyRow({ label, mask, placeholder, notSetHint, queryKey, has: hasKey, save, clear }: KeyRowProps) {
   const client = useQueryClient();
   const has = useQuery({
-    queryKey: ["has-claude-key"],
-    queryFn: () => commands.hasClaudeKey(),
+    queryKey: [queryKey],
+    queryFn: () => hasKey(),
     staleTime: 0,
   });
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
 
-  const refresh = () => client.invalidateQueries({ queryKey: ["has-claude-key"] });
+  const refresh = () => client.invalidateQueries({ queryKey: [queryKey] });
 
   const onSave = async () => {
     const key = value;
@@ -174,7 +187,7 @@ function ClaudeKeyRow() {
     setEditing(false);
     setError(undefined);
     try {
-      await commands.setClaudeKey(key);
+      await save(key);
     } catch (e) {
       setError(describeError(e));
     }
@@ -184,7 +197,7 @@ function ClaudeKeyRow() {
   const onRemove = async () => {
     setError(undefined);
     try {
-      await commands.clearClaudeKey();
+      await clear();
     } catch (e) {
       setError(describeError(e));
     }
@@ -196,8 +209,8 @@ function ClaudeKeyRow() {
 
   return (
     <Row
-      label="Claude API key"
-      hint={stored ? "Stored in Keychain" : "Not set. Stored in Keychain once you save it."}
+      label={label}
+      hint={stored ? "Stored in Keychain" : notSetHint}
       error={error ?? checkError}
     >
       {editing ? (
@@ -206,8 +219,8 @@ function ClaudeKeyRow() {
             className="st-input st-input--mono"
             type="password"
             autoComplete="off"
-            aria-label="Claude API key"
-            placeholder="sk-ant-…"
+            aria-label={label}
+            placeholder={placeholder}
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
@@ -233,7 +246,7 @@ function ClaudeKeyRow() {
         </div>
       ) : (
         <div className="st-inline">
-          {stored && <span className="st-mask">sk-ant-••••••••</span>}
+          {stored && <span className="st-mask">{mask}</span>}
           <button className="st-btn" onClick={() => setEditing(true)}>
             {stored ? "Replace" : "Add key"}
           </button>
@@ -245,6 +258,36 @@ function ClaudeKeyRow() {
         </div>
       )}
     </Row>
+  );
+}
+
+function ClaudeKeyRow() {
+  return (
+    <KeyRow
+      label="Claude API key"
+      mask="sk-ant-••••••••"
+      placeholder="sk-ant-…"
+      notSetHint="Not set. Stored in Keychain once you save it."
+      queryKey="has-claude-key"
+      has={commands.hasClaudeKey}
+      save={commands.setClaudeKey}
+      clear={commands.clearClaudeKey}
+    />
+  );
+}
+
+function SpeechmaticsKeyRow() {
+  return (
+    <KeyRow
+      label="Speechmatics key"
+      mask="••••••••"
+      placeholder="Speechmatics API key"
+      notSetHint="For the cloud live transcript. Saved in the Keychain, never shown again."
+      queryKey="has-speechmatics-key"
+      has={commands.hasSpeechmaticsKey}
+      save={commands.setSpeechmaticsKey}
+      clear={commands.clearSpeechmaticsKey}
+    />
   );
 }
 
@@ -893,6 +936,7 @@ export function Settings() {
           error={errors["moment_shortcut"]}
           onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
         />
+        <SpeechmaticsKeyRow />
         <ShortcutField
           label="Ask Huginn shortcut"
           hint="During a meeting recording: Huginn reads the last minutes and your notes and suggests up to 3 things (Claude only). Takes effect from the next recording"

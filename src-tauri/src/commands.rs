@@ -271,6 +271,29 @@ pub async fn clear_claude_key() -> Result<(), AppError> {
     blocking(keychain::clear_key).await
 }
 
+/// Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_speechmatics_key(key: String) -> Result<(), AppError> {
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Err(AppError::Keychain { message: "the Speechmatics key must not be empty".to_owned() });
+    }
+    blocking(move || keychain::set_speechmatics_key(&key)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn has_speechmatics_key() -> Result<bool, AppError> {
+    blocking(|| keychain::get_speechmatics_key().map(|k| k.is_some_and(|k| !k.trim().is_empty()))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_speechmatics_key() -> Result<(), AppError> {
+    blocking(keychain::clear_speechmatics_key).await
+}
+
 /// Summarizes the transcript stored in the note again and replaces the note's summary. On
 /// failure the note is untouched and the error is returned. `template` (M25) is the one the user
 /// picked in the note view; without it the note's own template is used.

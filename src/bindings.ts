@@ -84,6 +84,10 @@ export const commands = {
 	/**  Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread. */
 	hasClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_claude_key", undefined, options),
 	clearClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_claude_key", undefined, options),
+	/**  Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned. */
+	setSpeechmaticsKey: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_speechmatics_key", { key }, options),
+	hasSpeechmaticsKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_speechmatics_key", undefined, options),
+	clearSpeechmaticsKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_speechmatics_key", undefined, options),
 	/**
 	 *  Summarizes the transcript stored in the note again and replaces the note's summary. On
 	 *  failure the note is untouched and the error is returned. `template` (M25) is the one the user

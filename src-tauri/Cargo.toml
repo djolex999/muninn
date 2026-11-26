@@ -45,3 +45,5 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 objc2-event-kit = "0.3.2"
 block2 = "0.6.2"
 sherpa-onnx = "=2.0.3"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio = { version = "1.54", features = ["net", "time", "macros", "rt-multi-thread", "sync"] }
