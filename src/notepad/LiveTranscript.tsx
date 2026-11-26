@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { commands, events, type LiveLine } from "../bindings";
+import { commands, events, type LiveLine, type LiveStatus } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { formatClock, useEvent } from "./hooks";
 
 type Row =
   | { kind: "line"; key: string; line: LiveLine }
-  | { kind: "paused"; key: string; fromMs: number; toMs: number };
+  | { kind: "paused"; key: string; fromMs: number; toMs: number }
+  | { kind: "notice"; key: string; text: string };
+
+/** Words still being heard, newest per speaker (cloud only; never stored). */
+interface Heard {
+  startMs: number;
+  text: string;
+}
 
 function lineKey(l: LiveLine): string {
   return `${l.speaker}-${l.start_ms}`;
@@ -26,6 +33,8 @@ export function LiveTranscript() {
   const [rows, setRows] = useState<Row[]>([]);
   const [on, setOn] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [partials, setPartials] = useState<Record<string, Heard>>({});
+  const [status, setStatus] = useState<LiveStatus | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
 
@@ -35,16 +44,50 @@ export function LiveTranscript() {
     void commands.liveLines().then((lines) => setRows(toRows(lines)), fail);
   }, [fail]);
 
+  // Source and cloud cost, refreshed when something happens (no timer).
+  const refreshStatus = useCallback(() => {
+    void commands.liveStatus().then(setStatus, () => undefined);
+  }, []);
+
   useEffect(() => {
     void commands.getSettings().then((s) => setOn(s.live_transcript), fail);
     load();
-  }, [fail, load]);
+    refreshStatus();
+  }, [fail, load, refreshStatus]);
 
   useEvent(events.liveLine, (line) => {
     setRows((prev) => {
       const key = lineKey(line);
       return prev.some((r) => r.key === key) ? prev : [...prev, { kind: "line", key, line }];
     });
+    // A final from this speaker replaces what was still being heard.
+    setPartials((prev) => {
+      const next = { ...prev };
+      delete next[line.speaker];
+      return next;
+    });
+    refreshStatus();
+  });
+
+  useEvent(events.liveLineExtended, (x) => {
+    const key = `${x.speaker}-${x.start_ms}`;
+    setRows((prev) =>
+      prev.map((r) => (r.kind === "line" && r.key === key ? { ...r, line: { ...r.line, text: x.text, end_ms: x.end_ms } } : r)),
+    );
+    setPartials((prev) => {
+      const next = { ...prev };
+      delete next[x.speaker];
+      return next;
+    });
+  });
+
+  useEvent(events.livePartial, (p) => {
+    setPartials((prev) => ({ ...prev, [p.speaker]: { startMs: p.start_ms, text: p.text } }));
+  });
+
+  useEvent(events.liveNotice, (n) => {
+    setRows((prev) => [...prev, { kind: "notice", key: `n-${prev.length}`, text: n.text }]);
+    refreshStatus();
   });
 
   useEvent(events.livePaused, (p) => {
@@ -55,7 +98,7 @@ export function LiveTranscript() {
   useLayoutEffect(() => {
     const el = box.current;
     if (el !== null && follow.current) el.scrollTop = el.scrollHeight;
-  }, [rows]);
+  }, [rows, partials]);
 
   const onScroll = () => {
     const el = box.current;
@@ -81,7 +124,11 @@ export function LiveTranscript() {
           <p className="np-live__empty">Listening. Lines appear here a few seconds after they are said.</p>
         )}
         {rows.map((r) =>
-          r.kind === "paused" ? (
+          r.kind === "notice" ? (
+            <p key={r.key} className="np-live__paused">
+              {r.text}
+            </p>
+          ) : r.kind === "paused" ? (
             <p key={r.key} className="np-live__paused">
               Live paused {formatClock(r.fromMs / 1000)} to {formatClock(r.toMs / 1000)} (making the previous note)
             </p>
@@ -93,9 +140,20 @@ export function LiveTranscript() {
             </p>
           ),
         )}
+        {Object.entries(partials).map(([speaker, p]) => (
+          <p key={`partial-${speaker}`} className="np-live__line np-live__line--partial">
+            <span className="np-live__time">{formatClock(p.startMs / 1000)}</span>
+            <span className="np-live__who">{speaker}</span>
+            <span>{p.text}</span>
+          </p>
+        ))}
       </div>
       <div className="np-live__foot">
-        <span className="np-live__note">Draft. The note is made from the full recording after Stop.</span>
+        <span className="np-live__note">
+          {status?.source === "cloud"
+            ? `Cloud (Speechmatics) · ~${"$"}${(status.cost_usd ?? 0).toFixed(2)} so far. The note is made from the full recording after Stop.`
+            : "Draft. The note is made from the full recording after Stop."}
+        </span>
         <label className="np-live__toggle">
           <input type="checkbox" checked={on === true} disabled={on === null} onChange={toggle} />
           Live transcript

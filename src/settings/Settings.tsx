@@ -936,6 +936,21 @@ export function Settings() {
           error={errors["moment_shortcut"]}
           onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
         />
+        <Row
+          label="Live transcript source"
+          hint="Cloud: about 1 s behind instead of 7 to 12 s. Call audio goes to Speechmatics (EU) while recording. Needs a key in the Keychain. Applies from the next recording"
+          error={errors["live_source"]}
+        >
+          <select
+            className="st-input"
+            aria-label="Live transcript source"
+            value={s.live_source}
+            onChange={(e) => void commit("live_source", { live_source: e.target.value === "Cloud" ? "Cloud" : "Local" })}
+          >
+            <option value="Local">On this Mac</option>
+            <option value="Cloud">Speechmatics cloud</option>
+          </select>
+        </Row>
         <SpeechmaticsKeyRow />
         <ShortcutField
           label="Ask Huginn shortcut"

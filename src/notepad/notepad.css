@@ -248,6 +248,11 @@
   color: var(--ink);
 }
 
+.np-live__line--partial {
+  color: var(--ink-3);
+  font-style: italic;
+}
+
 .np-live__time {
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
