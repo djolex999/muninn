@@ -71,7 +71,7 @@ pub struct LiveNotice {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // Extended / Partial / Notice come from the cloud session (plan Task 4)
+#[allow(dead_code)] // until the cloud session is wired in (plan Task 5)
 pub enum Emitted {
     Line(LiveLine),
     Paused(LivePaused),
@@ -95,7 +95,7 @@ impl LiveBuffer {
 
     /// The line of `speaker` that starts at `start_ms` now reads `text` and ends at `end_ms`.
     /// Unknown lines are left alone.
-    #[allow(dead_code)] // used by the cloud session (plan Task 4)
+    #[allow(dead_code)] // until the cloud session is wired in (plan Task 5)
     pub fn extend(&self, speaker: &str, start_ms: u32, end_ms: u32, text: &str) {
         if let Some(line) = self.lines().iter_mut().rev().find(|l| l.speaker == speaker && l.start_ms == start_ms) {
             line.text = text.to_owned();
