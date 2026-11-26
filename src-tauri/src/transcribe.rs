@@ -77,7 +77,7 @@ impl Language {
         }
     }
 
-    fn code(self) -> Option<&'static str> {
+    pub(crate) fn code(self) -> Option<&'static str> {
         match self {
             Language::Auto => None,
             Language::Sr => Some("sr"),

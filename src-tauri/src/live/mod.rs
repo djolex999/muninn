@@ -80,3 +80,5 @@ pub fn start(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings: &
     }))
 }
 pub mod ask;
+#[cfg(test)]
+mod stream_replay;
