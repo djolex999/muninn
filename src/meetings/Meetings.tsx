@@ -156,6 +156,10 @@ export function Meetings() {
             {s.label}
           </button>
         ))}
+        {/* In the nav, so it is there in every section, not only next to the meeting list. */}
+        <button className="mt-nav__item mt-nav__settings" onClick={() => void commands.openWindow("settings")}>
+          Settings
+        </button>
       </nav>
 
       {section === "brief" && <BriefPane eventId={briefEvent} onOpenNote={openNote} />}
@@ -218,9 +222,6 @@ export function Meetings() {
           )}
         </nav>
 
-        <button className="mt-side__settings" onClick={() => void commands.openWindow("settings")}>
-          Settings
-        </button>
       </aside>
 
       {effective !== null ? (

@@ -107,16 +107,9 @@
   color: var(--ink-2);
 }
 
-.mt-side__settings {
-  padding: 14px 16px;
-  border: none;
-  border-top: 1px solid var(--line);
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
+.mt-nav__settings {
+  margin-top: auto;
   color: var(--ink-2);
-  cursor: pointer;
 }
 
 .mt-hint {
