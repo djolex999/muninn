@@ -71,6 +71,9 @@ pub fn start(app: &AppHandle, me: PathBuf, clock: Arc<SessionClock>, settings: &
             let sent = match e {
                 Emitted::Line(l) => l.emit(&emit_app),
                 Emitted::Paused(p) => p.emit(&emit_app),
+                Emitted::Extended(x) => x.emit(&emit_app),
+                Emitted::Partial(p) => p.emit(&emit_app),
+                Emitted::Notice(n) => n.emit(&emit_app),
             };
             if let Err(err) = sent {
                 eprintln!("live transcript event: {err}");

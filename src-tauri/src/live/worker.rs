@@ -47,10 +47,37 @@ pub struct LivePaused {
     pub to_ms: u32,
 }
 
+/// A cloud line grew: the line of `speaker` that starts at `start_ms` now reads `text`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
+pub struct LiveLineExtended {
+    pub speaker: String,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub text: String,
+}
+
+/// Words still being heard (cloud only). Not stored; the newest per speaker replaces the last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
+pub struct LivePartial {
+    pub speaker: String,
+    pub start_ms: u32,
+    pub text: String,
+}
+
+/// A one-line note for the drawer ("Cloud transcript stopped (...); switching to local").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
+pub struct LiveNotice {
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)] // Extended / Partial / Notice come from the cloud session (plan Task 4)
 pub enum Emitted {
     Line(LiveLine),
     Paused(LivePaused),
+    Extended(LiveLineExtended),
+    Partial(LivePartial),
+    Notice(LiveNotice),
 }
 
 /// The session's live lines, shared with commands (RAM only).
@@ -64,6 +91,16 @@ impl LiveBuffer {
 
     pub fn push(&self, line: LiveLine) {
         self.lines().push(line);
+    }
+
+    /// The line of `speaker` that starts at `start_ms` now reads `text` and ends at `end_ms`.
+    /// Unknown lines are left alone.
+    #[allow(dead_code)] // used by the cloud session (plan Task 4)
+    pub fn extend(&self, speaker: &str, start_ms: u32, end_ms: u32, text: &str) {
+        if let Some(line) = self.lines().iter_mut().rev().find(|l| l.speaker == speaker && l.start_ms == start_ms) {
+            line.text = text.to_owned();
+            line.end_ms = end_ms;
+        }
     }
 
     pub fn all(&self) -> Vec<LiveLine> {
@@ -370,6 +407,19 @@ mod tests {
 
     fn line(start_ms: u32) -> LiveLine {
         LiveLine { speaker: "Oni".to_owned(), start_ms, end_ms: start_ms + 1_000, text: "x".to_owned() }
+    }
+
+    #[test]
+    fn extend_replaces_the_text_of_that_line_only() {
+        let buf = LiveBuffer::default();
+        buf.push(LiveLine { speaker: "Ja".into(), start_ms: 1_000, end_ms: 2_000, text: "Zdravo".into() });
+        buf.push(LiveLine { speaker: "Oni".into(), start_ms: 1_000, end_ms: 1_500, text: "Dobar".into() });
+        buf.extend("Oni", 1_000, 2_400, "Dobar dan");
+        let all = buf.all();
+        assert_eq!((all[0].text.as_str(), all[0].end_ms), ("Zdravo", 2_000), "the other speaker's line is untouched");
+        assert_eq!((all[1].text.as_str(), all[1].end_ms), ("Dobar dan", 2_400));
+        buf.extend("Oni", 9_999, 10_000, "nothing");
+        assert_eq!(buf.all(), all, "an unknown line is a no-op");
     }
 
     #[test]

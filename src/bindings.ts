@@ -224,6 +224,9 @@ export const events = {
 	levels: makeEvent<Levels, Levels>("levels"),
 	liveHuginn: makeEvent<LiveHuginn_Serialize, LiveHuginn_Deserialize>("live-huginn"),
 	liveLine: makeEvent<LiveLine, LiveLine>("live-line"),
+	liveLineExtended: makeEvent<LiveLineExtended, LiveLineExtended>("live-line-extended"),
+	liveNotice: makeEvent<LiveNotice, LiveNotice>("live-notice"),
+	livePartial: makeEvent<LivePartial, LivePartial>("live-partial"),
 	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
@@ -541,6 +544,26 @@ export type LiveLine = {
 	speaker: string,
 	start_ms: number,
 	end_ms: number,
+	text: string,
+};
+
+/**  A cloud line grew: the line of `speaker` that starts at `start_ms` now reads `text`. */
+export type LiveLineExtended = {
+	speaker: string,
+	start_ms: number,
+	end_ms: number,
+	text: string,
+};
+
+/**  A one-line note for the drawer ("Cloud transcript stopped (...); switching to local"). */
+export type LiveNotice = {
+	text: string,
+};
+
+/**  Words still being heard (cloud only). Not stored; the newest per speaker replaces the last. */
+export type LivePartial = {
+	speaker: string,
+	start_ms: number,
 	text: string,
 };
 
