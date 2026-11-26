@@ -1,7 +1,5 @@
 //! People for the meeting map (spec 2026-11-26): which names a note's frontmatter really holds,
 //! and a strict "does this text mention that person" rule. The brief keeps its own, looser rule.
-// Used from plan Task 2-3 (2026-11-26 meeting map); remove this then.
-#![allow(dead_code)]
 
 /// Labels that are not a person: the two tracks and unnamed voices.
 const NOT_PEOPLE: &[&str] = &["ja", "oni", "me", "others"];

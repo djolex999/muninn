@@ -45,6 +45,10 @@ export const commands = {
 	liveLines: (options?: InvokeOptions) => __TAURI_INVOKE<LiveLine[]>("live_lines", undefined, options),
 	/**  Which live transcript runs and what the cloud one has cost so far. */
 	liveStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LiveStatus | null>("live_status", undefined, options),
+	/**  People and projects for the Map search (`limit` 20). Read-only. */
+	mapCenters: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<MapCenter[]>("map_centers", { query }, options),
+	/**  The map around one person or project. Read-only. */
+	mapFor: (center: MapCenter, options?: InvokeOptions) => __TAURI_INVOKE<MapView_Serialize>("map_for", { center }, options),
 	/**
 	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
 	 *  that records now.
@@ -589,6 +593,74 @@ export type LiveStatus = {
 	cost_usd: number | null,
 	/**  Notices so far (oldest first), for a drawer opened after they were sent. */
 	notices: string[],
+};
+
+export type MapCenter = {
+	kind: MapCenterKind,
+	name: string,
+	meetings: number,
+};
+
+export type MapCenterKind = "Person" | "Project";
+
+export type MapMeeting = {
+	path: string,
+	title: string,
+	date_iso: string,
+	/**  The meeting's other people (the center left out), for the chips. */
+	people: string[],
+};
+
+export type MapOpenItem = MapOpenItem_Serialize | MapOpenItem_Deserialize;
+
+export type MapOpenItem_Deserialize = {
+	kind: MapOpenKind,
+	/**  "Ja: …" / "Oni: …" for actions, the question as written otherwise. */
+	text: string,
+	note_path: string,
+	note_title: string,
+	/**  Set for actions: what `tick_commitment` needs (line and the text as written in the note). */
+	line_no?: number | null,
+	action_text?: string | null,
+	due_iso?: string | null,
+	overdue_days?: number | null,
+};
+
+export type MapOpenItem_Serialize = {
+	kind: MapOpenKind,
+	/**  "Ja: …" / "Oni: …" for actions, the question as written otherwise. */
+	text: string,
+	note_path: string,
+	note_title: string,
+	/**  Set for actions: what `tick_commitment` needs (line and the text as written in the note). */
+	line_no: number | null,
+	action_text: string | null,
+	due_iso: string | null,
+	overdue_days: number | null,
+};
+
+export type MapOpenKind = "Action" | "Question";
+
+export type MapView = MapView_Serialize | MapView_Deserialize;
+
+export type MapView_Deserialize = {
+	center: MapCenter,
+	/**  Above a person: their most frequent hand-set project, if any. */
+	project?: string | null,
+	meetings: MapMeeting[],
+	open: MapOpenItem_Deserialize[],
+	more_meetings: number,
+	more_open: number,
+};
+
+export type MapView_Serialize = {
+	center: MapCenter,
+	/**  Above a person: their most frequent hand-set project, if any. */
+	project: string | null,
+	meetings: MapMeeting[],
+	open: MapOpenItem_Serialize[],
+	more_meetings: number,
+	more_open: number,
 };
 
 export type ModelsStatus = {

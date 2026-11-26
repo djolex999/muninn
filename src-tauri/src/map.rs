@@ -59,8 +59,9 @@ pub struct MapOpenItem {
     pub text: String,
     pub note_path: String,
     pub note_title: String,
-    /// Set for actions: what `tick_commitment` needs.
+    /// Set for actions: what `tick_commitment` needs (line and the text as written in the note).
     pub line_no: Option<u32>,
+    pub action_text: Option<String>,
     pub due_iso: Option<String>,
     pub overdue_days: Option<u32>,
 }
@@ -162,6 +163,26 @@ fn summary_of(conn: &Connection, path: &str) -> Result<String, AppError> {
     conn.query_row("SELECT summary FROM fts WHERE path = ?1", params![path], |r| r.get(0)).map_err(db_err)
 }
 
+/// People and projects for the Map search (`limit` 20). Read-only.
+#[tauri::command]
+#[specta::specta]
+pub async fn map_centers(app: tauri::AppHandle, query: String) -> Result<Vec<MapCenter>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || map_centers_in(&crate::queries::open_index(&app)?, &query, 20))
+        .await
+        .map_err(|e| AppError::Internal { message: e.to_string() })?
+}
+
+/// The map around one person or project. Read-only.
+#[tauri::command]
+#[specta::specta]
+pub async fn map_for(app: tauri::AppHandle, center: MapCenter) -> Result<MapView, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        map_for_in(&crate::queries::open_index(&app)?, &center, crate::queries::belgrade_today())
+    })
+    .await
+    .map_err(|e| AppError::Internal { message: e.to_string() })?
+}
+
 /// The map around `center`: newest meetings (with their other people), open actions in those
 /// notes or naming the person elsewhere, and the open questions of the newest notes.
 pub fn map_for_in(conn: &Connection, center: &MapCenter, today: NaiveDate) -> Result<MapView, AppError> {
@@ -211,6 +232,7 @@ pub fn map_for_in(conn: &Connection, center: &MapCenter, today: NaiveDate) -> Re
                 note_path: r.c.note_path,
                 note_title: r.c.note_title,
                 line_no: Some(r.c.line_no),
+                action_text: Some(r.c.text.clone()),
                 due_iso: r.c.due_iso,
                 overdue_days: r.c.overdue_days,
             }
@@ -224,6 +246,7 @@ pub fn map_for_in(conn: &Connection, center: &MapCenter, today: NaiveDate) -> Re
                 note_path: n.path.clone(),
                 note_title: n.title.clone(),
                 line_no: None,
+                action_text: None,
                 due_iso: None,
                 overdue_days: None,
             });
@@ -346,6 +369,7 @@ mod tests {
         assert!(!texts.iter().any(|t| t.contains("Potpiši")), "ticked actions are not open");
         let action = view.open.iter().find(|o| o.text == "Ja: Pošalji cenovnik").unwrap();
         assert!(action.line_no.is_some(), "actions carry a line for ticking");
+        assert_eq!(action.action_text.as_deref(), Some("Pošalji cenovnik"), "the text tick_commitment checks");
         assert_eq!((view.more_meetings, view.more_open), (0, 0));
     }
 

@@ -61,6 +61,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::notepad_lines,
             commands::live_lines,
             commands::live_status,
+            map::map_centers,
+            map::map_for,
             commands::set_live_transcript,
             commands::huginn_live,
             commands::current_brief,
