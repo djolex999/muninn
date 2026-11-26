@@ -40,6 +40,20 @@
   background: var(--fill-2);
 }
 
+.hg-toggle + .hg-toggle {
+  margin-left: 6px;
+}
+
+.hg-toggle[aria-pressed="true"] {
+  color: var(--ink);
+}
+
+/* Huginn spoke up on his own: a warm edge so it reads as a whisper, not an answer. */
+.hg-turn--own .hg-bubble {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
 /* The live transcript on top: a fixed slice of the window, the chat gets the rest. */
 .hg-transcript {
   flex: 0 0 34vh;

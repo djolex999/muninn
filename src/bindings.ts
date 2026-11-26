@@ -64,6 +64,8 @@ export const commands = {
 	huginnChat: (question: string, options?: InvokeOptions) => __TAURI_INVOKE<ChatTurn>("huginn_chat", { question }, options),
 	/**  The chat so far (a window opened mid-call restores it). */
 	huginnChatState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveChat_Serialize>("huginn_chat_state", undefined, options),
+	/**  Huginn looks at the call on his own (Auto in the Huginn window); true when he said something. */
+	huginnNudge: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("huginn_nudge", undefined, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -337,6 +339,8 @@ export type ChatTurn = {
 	text: string,
 	/**  Recording time when it was said. */
 	at_ms: number,
+	/**  Huginn spoke up on his own (no question before it). */
+	proactive: boolean,
 };
 
 /**  A note an answer cites. `date` is the note's ISO date. */

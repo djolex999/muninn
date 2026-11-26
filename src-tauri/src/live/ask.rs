@@ -19,8 +19,10 @@ use crate::state::AppState;
 const LAST_MINUTES: u32 = 5;
 /// A chat question can point further back ("what did he offer earlier?").
 const CHAT_MINUTES: u32 = 10;
-/// Chat turns kept for the window (user and Huginn alternate, so this stays even).
+/// Chat turns kept for the window.
 pub const KEEP_CHAT: usize = 60;
+/// Huginn looks on his own only when at least this much new talk came in since his last look.
+pub const NUDGE_MIN_WORDS: usize = 30;
 
 /// Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
 /// whether the press came from the shortcut or the button.
@@ -62,6 +64,8 @@ pub struct LiveChat {
 struct Kept {
     items: Vec<LiveItem>,
     chat: Vec<ChatTurn>,
+    /// Start of the newest live line Huginn has already looked at on his own.
+    nudged_until_ms: u32,
     presses: u32,
     input_tokens: u64,
     output_tokens: u64,
@@ -108,6 +112,23 @@ impl LiveAsk {
         k.chat.push(answer);
         let extra = k.chat.len().saturating_sub(KEEP_CHAT);
         k.chat.drain(..extra);
+    }
+
+    /// Keeps what Huginn said on his own (`None`: he stayed quiet) and its cost.
+    fn record_nudge(&self, said: Option<ChatTurn>, input_tokens: u32, output_tokens: u32, looked_until_ms: u32) {
+        let mut k = self.kept();
+        k.input_tokens += u64::from(input_tokens);
+        k.output_tokens += u64::from(output_tokens);
+        k.nudged_until_ms = k.nudged_until_ms.max(looked_until_ms);
+        if let Some(t) = said {
+            k.chat.push(t);
+            let extra = k.chat.len().saturating_sub(KEEP_CHAT);
+            k.chat.drain(..extra);
+        }
+    }
+
+    fn nudged_until_ms(&self) -> u32 {
+        self.kept().nudged_until_ms
     }
 
     pub fn chat_history(&self) -> Vec<ChatTurn> {
@@ -270,8 +291,8 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
             let settings = state.settings_snapshot();
             let history = state.live_ask.chat_history();
             huginn::live_chat(&settings, &keychain::get_key, &ctx, &history, &question).await.map(|r| {
-                let asked = ChatTurn { role: ChatRole::User, text: question.clone(), at_ms: ctx.elapsed_ms };
-                let answer = ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms };
+                let asked = ChatTurn { role: ChatRole::User, text: question.clone(), at_ms: ctx.elapsed_ms, proactive: false };
+                let answer = ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: false };
                 state.live_ask.record_chat(asked, answer.clone(), r.input_tokens, r.output_tokens);
                 answer
             })
@@ -283,6 +304,48 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
         Err(e) => emit(None, Some(e.to_string())),
     }
     result
+}
+
+/// Words said after `after_ms` (and where the newest of those lines starts).
+pub fn new_talk(lines: &[crate::live::worker::LiveLine], after_ms: u32) -> (usize, u32) {
+    lines
+        .iter()
+        .filter(|l| l.start_ms > after_ms)
+        .fold((0, after_ms), |(words, until), l| (words + l.text.split_whitespace().count(), until.max(l.start_ms)))
+}
+
+/// Huginn looks at the call on his own (the Huginn window asks every 90 s while Auto is on).
+/// Calls Claude only when enough new talk came in and nothing else is being answered. Returns
+/// whether he said something; what he says arrives as the `LiveChat` event.
+pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    let Some(_guard) = InFlight::begin(&state.live_ask.chat_in_flight) else {
+        return Ok(false);
+    };
+    let gather_app = app.clone();
+    let ctx = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, LAST_MINUTES))
+        .await
+        .map_err(|e| AppError::Internal { message: e.to_string() })??;
+    if !ctx.transcript_available {
+        return Ok(false);
+    }
+    let (words, until) = new_talk(&ctx.lines, state.live_ask.nudged_until_ms());
+    if words < NUDGE_MIN_WORDS {
+        return Ok(false);
+    }
+    let settings = state.settings_snapshot();
+    let history = state.live_ask.chat_history();
+    let Some(r) = huginn::live_nudge(&settings, &keychain::get_key, &ctx, &history).await? else {
+        return Ok(false);
+    };
+    let said = (!r.text.is_empty())
+        .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
+    let spoke = said.is_some();
+    state.live_ask.record_nudge(said, r.input_tokens, r.output_tokens, until);
+    if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(&app) {
+        eprintln!("live chat event: {e}");
+    }
+    Ok(spoke)
 }
 
 #[cfg(test)]
@@ -335,7 +398,7 @@ mod tests {
     #[test]
     fn chat_is_kept_capped_counted_in_the_cost_and_reset_per_recording() {
         let ask = LiveAsk::default();
-        let t = |role, text: &str| ChatTurn { role, text: text.to_owned(), at_ms: 0 };
+        let t = |role, text: &str| ChatTurn { role, text: text.to_owned(), at_ms: 0, proactive: false };
         for i in 0..40 {
             ask.record_chat(t(ChatRole::User, &format!("q{i}")), t(ChatRole::Huginn, &format!("a{i}")), 1_000, 100);
         }
@@ -347,5 +410,26 @@ mod tests {
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "chat counts in the Huginn cost");
         ask.reset();
         assert!(ask.chat_history().is_empty());
+    }
+
+    #[test]
+    fn huginn_looks_again_only_at_talk_he_has_not_seen() {
+        let line = |start_ms, text: &str| crate::live::worker::LiveLine {
+            speaker: "Oni".to_owned(),
+            start_ms,
+            end_ms: start_ms + 1_000,
+            text: text.to_owned(),
+        };
+        let lines = [line(1_000, "jedan dva tri"), line(5_000, "četiri pet"), line(9_000, "šest")];
+        assert_eq!(new_talk(&lines, 0), (6, 9_000));
+        assert_eq!(new_talk(&lines, 5_000), (1, 9_000));
+        assert_eq!(new_talk(&lines, 9_000), (0, 9_000), "nothing new");
+        let ask = LiveAsk::default();
+        ask.record_nudge(None, 500, 3, 9_000);
+        assert_eq!(ask.nudged_until_ms(), 9_000);
+        assert!(ask.chat_history().is_empty(), "staying quiet adds no turn");
+        assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "but it is counted");
+        ask.reset();
+        assert_eq!(ask.nudged_until_ms(), 0);
     }
 }

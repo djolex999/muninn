@@ -6,23 +6,36 @@ import "../notepad/notepad.css";
 import { describeError } from "../popover/useRecorder";
 import "./huginn.css";
 
-/**
- * The Huginn chat (2026-11-26): its own window next to the call. Every message goes to Claude
- * with fresh context (the last minutes of the live transcript, your notes, the brief) plus the
- * conversation so far. RAM only, for the recording that runs now.
- */
 const SHOW_KEY = "huginn.showTranscript";
+const AUTO_KEY = "huginn.auto";
+/** How often Huginn looks on his own; Rust skips the call when too little new was said. */
+const NUDGE_EVERY_MS = 90_000;
 
-function readShow(): boolean {
+/** A remembered on/off (default on); storage may be unavailable, then it just starts on. */
+function readFlag(key: string): boolean {
   try {
-    return window.localStorage.getItem(SHOW_KEY) !== "0";
+    return window.localStorage.getItem(key) !== "0";
   } catch {
     return true;
   }
 }
 
+function writeFlag(key: string, on: boolean) {
+  try {
+    window.localStorage.setItem(key, on ? "1" : "0");
+  } catch {
+    // Only a convenience: it starts on again next time.
+  }
+}
+
+/**
+ * The Huginn chat (2026-11-26): its own window next to the call. Every message goes to Claude
+ * with fresh context (the last minutes of the live transcript, your notes, the brief) plus the
+ * conversation so far. With Auto on he also speaks up on his own. RAM only, per recording.
+ */
 export function HuginnChat() {
-  const [showTranscript, setShowTranscript] = useState(readShow);
+  const [showTranscript, setShowTranscript] = useState(() => readFlag(SHOW_KEY));
+  const [auto, setAuto] = useState(() => readFlag(AUTO_KEY));
   const rec = useRecordingNow();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pending, setPending] = useState<string | null>(null);
@@ -90,18 +103,40 @@ export function HuginnChat() {
   const toggleTranscript = () => {
     const next = !showTranscript;
     setShowTranscript(next);
-    try {
-      window.localStorage.setItem(SHOW_KEY, next ? "1" : "0");
-    } catch {
-      // Only a convenience: the panel just opens again next time.
-    }
+    writeFlag(SHOW_KEY, next);
   };
+
+  const toggleAuto = () => {
+    const next = !auto;
+    setAuto(next);
+    writeFlag(AUTO_KEY, next);
+  };
+
+  // Huginn looks on his own while this window is open during a meeting. What he says arrives
+  // as the `liveChat` event; a failed look shows its error once and the next tick tries again.
+  useEffect(() => {
+    if (!recording || !auto) return;
+    const id = window.setInterval(() => {
+      commands.huginnNudge().catch((e: unknown) => setError(describeError(e)));
+    }, NUDGE_EVERY_MS);
+    return () => window.clearInterval(id);
+  }, [recording, auto]);
 
   return (
     <div className="hg">
       <header className="hg-head">
         <span className="hg-title">Huginn</span>
         <span className="hg-cost">{cost > 0 ? `~$${cost.toFixed(2)} this call` : recording ? "Listening" : ""}</span>
+        {recording && (
+          <button
+            className="hg-toggle"
+            aria-pressed={auto}
+            title="Huginn speaks up on his own every 90 s when something is worth saying"
+            onClick={toggleAuto}
+          >
+            {auto ? "Auto on" : "Auto off"}
+          </button>
+        )}
         {recording && (
           <button className="hg-toggle" aria-pressed={showTranscript} onClick={toggleTranscript}>
             {showTranscript ? "Hide transcript" : "Transcript"}
@@ -121,14 +156,17 @@ export function HuginnChat() {
             {rec === null
               ? "Loading…"
               : recording
-                ? "Ask me anything about the call: what I think of an offer, what they meant, what to ask next. I read the last 10 minutes of the live transcript and your notes."
+                ? "Ask me anything about the call: what I think of an offer, what they meant, what to ask next. I read the last 10 minutes of the live transcript and your notes. With Auto on I speak up myself when something is worth saying."
                 : "I'm here while a meeting records. Start a recording and ask me anything during the call."}
           </p>
         )}
         {turns.map((t, i) => (
-          <div key={i} className={`hg-turn hg-turn--${t.role === "User" ? "me" : "huginn"}`}>
+          <div key={i} className={`hg-turn hg-turn--${t.role === "User" ? "me" : "huginn"}${t.proactive ? " hg-turn--own" : ""}`}>
             <p className="hg-bubble">{t.text}</p>
-            <span className="hg-time">{formatClock(t.at_ms / 1000)}</span>
+            <span className="hg-time">
+              {t.proactive ? "On his own · " : ""}
+              {formatClock(t.at_ms / 1000)}
+            </span>
           </div>
         ))}
         {pending !== null && (

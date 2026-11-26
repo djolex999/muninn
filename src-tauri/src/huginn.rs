@@ -1915,6 +1915,8 @@ pub struct ChatTurn {
     pub text: String,
     /// Recording time when it was said.
     pub at_ms: u32,
+    /// Huginn spoke up on his own (no question before it).
+    pub proactive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1936,24 +1938,84 @@ pub fn build_chat_message(ctx: &LiveContext, vocabulary: &[String], question: &s
 }
 
 /// The Messages API `messages`: the last `CHAT_HISTORY_SENT` turns, then the new message.
-/// The history always starts with a user turn so roles alternate.
+/// Roles must alternate and start with the user: a leading Huginn turn is dropped, and turns in a
+/// row from one side (Huginn speaking up twice) are joined into one message.
 pub fn chat_messages(history: &[ChatTurn], newest: &str) -> Value {
     let mut start = history.len().saturating_sub(CHAT_HISTORY_SENT);
     while history.get(start).is_some_and(|t| t.role != ChatRole::User) {
         start += 1;
     }
-    let mut out: Vec<Value> = history[start..]
-        .iter()
-        .map(|t| {
-            let role = match t.role {
-                ChatRole::User => "user",
-                ChatRole::Huginn => "assistant",
-            };
-            json!({"role": role, "content": t.text})
-        })
-        .collect();
-    out.push(json!({"role": "user", "content": newest}));
-    Value::Array(out)
+    let mut out: Vec<(&str, String)> = Vec::new();
+    let mut push = |role: &'static str, text: &str| match out.last_mut() {
+        Some((last, body)) if *last == role => {
+            body.push_str("\n\n");
+            body.push_str(text);
+        }
+        _ => out.push((role, text.to_owned())),
+    };
+    for t in &history[start..] {
+        let role = match t.role {
+            ChatRole::User => "user",
+            ChatRole::Huginn => "assistant",
+        };
+        let text = if t.proactive { format!("(sam od sebe) {}", t.text) } else { t.text.clone() };
+        push(role, &text);
+    }
+    push("user", newest);
+    Value::Array(out.into_iter().map(|(role, content)| json!({"role": role, "content": content})).collect())
+}
+
+/// What Huginn is told when nobody asked: speak up only when a good colleague would.
+pub const LIVE_NUDGE_RULES: &str = r#"Sada te korisnik ništa nije pitao. Ti sam pratiš razgovor i javljaš se samo kad bi dobar kolega šapnuo nešto baš sada:
+- obaveza, rok ili pitanje iz briefa ili ranijih beleški koje je bitno za ono što se upravo priča,
+- pitanje koje su postavili a nije odgovoreno, ili obećanje koje treba zabeležiti,
+- kontradikcija, rizik ili nejasnoća u onome što su upravo rekli,
+- dobro pitanje koje bi korisnik mogao da postavi sledeće.
+Jedna stvar, jedna ili dve rečenice, na jeziku sastanka. Ne ponavljaj ono što si već rekao u ovom razgovoru.
+Ako ništa nije vredno pomena, ili je transkript nerazumljiv ili liči na muziku, odgovori tačno: NIŠTA"#;
+
+/// The reply that means "nothing worth saying".
+pub const NUDGE_NOTHING: &str = "NIŠTA";
+
+/// True when a nudge reply is Huginn staying quiet.
+pub fn is_nothing(reply: &str) -> bool {
+    let word: String = reply.trim().chars().filter(|c| c.is_alphabetic()).collect::<String>().to_uppercase();
+    reply.trim().chars().count() <= 12 && (word == NUDGE_NOTHING || matches!(word.as_str(), "NISTA" | "NOTHING"))
+}
+
+/// Huginn looks at the call on his own. `Ok(None)`: nothing worth saying.
+pub async fn live_nudge(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+) -> Result<Option<ChatReply>, AppError> {
+    live_nudge_at(CLAUDE_BASE_URL, settings, key_lookup, ctx, history).await
+}
+
+async fn live_nudge_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+) -> Result<Option<ChatReply>, AppError> {
+    if settings.summarizer != Summarizer::Claude {
+        return Err(summary_err("Huginn needs Claude (Settings > Summarizer)"));
+    }
+    let key = key_lookup()?
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
+    let system = format!("{}\n\n{LIVE_NUDGE_RULES}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name));
+    let message = build_chat_message(ctx, &settings.vocabulary, "(Ništa te nisam pitao. Da li je sada nešto vredno da mi šapneš?)");
+    let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
+    let text = strip_think(&reply.text).trim().to_owned();
+    if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) {
+        // Still billed: the caller counts the tokens.
+        return Ok(Some(ChatReply { text: String::new(), input_tokens: reply.input_tokens, output_tokens: reply.output_tokens }));
+    }
+    Ok(Some(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens }))
 }
 
 /// One chat message. Claude only, like the cards.
@@ -3684,7 +3746,47 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     }
 
     fn turn(role: ChatRole, text: &str) -> ChatTurn {
-        ChatTurn { role, text: text.to_owned(), at_ms: 0 }
+        ChatTurn { role, text: text.to_owned(), at_ms: 0, proactive: false }
+    }
+
+    #[test]
+    fn huginn_speaking_up_twice_keeps_the_roles_alternating() {
+        let mut nudge = turn(ChatRole::Huginn, "Pitaj za rok.");
+        nudge.proactive = true;
+        let history = [turn(ChatRole::User, "q"), turn(ChatRole::Huginn, "a"), nudge];
+        let sent = chat_messages(&history, "now");
+        let arr = sent.as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[1]["role"], "assistant");
+        assert_eq!(arr[1]["content"], "a\n\n(sam od sebe) Pitaj za rok.");
+        assert_eq!(arr[2]["role"], "user");
+    }
+
+    #[test]
+    fn nothing_replies_are_recognised() {
+        assert!(is_nothing("NIŠTA"));
+        assert!(is_nothing(" Ništa. "));
+        assert!(is_nothing("NOTHING"));
+        assert!(!is_nothing("Ništa nisu rekli o ceni, pitaj ih."));
+        assert!(!is_nothing("Pitaj za rok."));
+        assert!(LIVE_NUDGE_RULES.ends_with(NUDGE_NOTHING));
+        assert!(!LIVE_NUDGE_RULES.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn nudge_stays_quiet_on_nothing_but_reports_the_tokens() {
+        let key = || Ok(Some("sk-k".to_owned()));
+        let body = r#"{"content":[{"type":"text","text":"NIŠTA"}],"stop_reason":"end_turn","usage":{"input_tokens":700,"output_tokens":3}}"#;
+        let (url, rx) = fake_server(200, body);
+        let out = block_on(live_nudge_at(&url, &Settings::default(), &key, &live_ctx(), &[])).unwrap().unwrap();
+        assert!(out.text.is_empty());
+        assert_eq!(out.input_tokens, 700);
+        let sent = rx.recv().unwrap().json();
+        assert!(sent["system"].as_str().unwrap().ends_with(NUDGE_NOTHING));
+        let body = r#"{"content":[{"type":"text","text":"Pitaj ih za rok isporuke."}],"stop_reason":"end_turn","usage":{"input_tokens":700,"output_tokens":9}}"#;
+        let (url, _rx) = fake_server(200, body);
+        let out = block_on(live_nudge_at(&url, &Settings::default(), &key, &live_ctx(), &[])).unwrap().unwrap();
+        assert_eq!(out.text, "Pitaj ih za rok isporuke.");
     }
 
     #[test]

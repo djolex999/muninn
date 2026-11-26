@@ -489,6 +489,13 @@ pub async fn huginn_chat(app: AppHandle, question: String) -> Result<crate::hugi
     crate::live::ask::chat(app, question).await
 }
 
+/// Huginn looks at the call on his own (Auto in the Huginn window); true when he said something.
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_nudge(app: AppHandle) -> Result<bool, AppError> {
+    crate::live::ask::nudge(app).await
+}
+
 /// The chat so far (a window opened mid-call restores it).
 #[tauri::command]
 #[specta::specta]
