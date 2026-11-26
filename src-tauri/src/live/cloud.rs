@@ -81,7 +81,20 @@ impl Drop for CloudHandle {
     }
 }
 
+/// Chooses rustls's crypto backend for the process. Muninn's dependencies compile in two
+/// (aws-lc-rs and ring), and with two and none chosen `ClientConfig::builder()` (which
+/// tokio-tungstenite calls for `wss://`) panics. Idempotent; other TLS users (reqwest) bring their
+/// own config and are unaffected.
+pub fn ensure_tls() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Err only means a default is already installed, which is all we need.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
+
 pub fn spawn_cloud(hooks: CloudHooks) -> CloudHandle {
+    ensure_tls();
     let stop = Arc::new(AtomicBool::new(false));
     let buffer = LiveBuffer::default();
     let streamed_ms = Arc::new(AtomicU64::new(0));
@@ -424,6 +437,28 @@ mod tests {
         while !cond() {
             assert!(t.elapsed() < Duration::from_secs(8), "timed out");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_tls_backend_is_chosen_before_any_connection() {
+        ensure_tls();
+        ensure_tls(); // a second call is harmless
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+
+    /// Touches the network: a real `wss://` handshake to Speechmatics with no key must not panic
+    /// in rustls. `cargo test --lib tls_reaches_speechmatics -- --ignored`.
+    #[test]
+    #[ignore = "network"]
+    fn tls_reaches_speechmatics() {
+        ensure_tls();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // Reaching here at all means rustls did not panic. Speechmatics accepts the upgrade and
+        // checks the key later (seen 2026-11-26), so either outcome is fine.
+        match rt.block_on(tokio_tungstenite::connect_async(super::super::speechmatics::URL)) {
+            Ok(_) => println!("TLS + WebSocket handshake OK"),
+            Err(e) => println!("TLS OK, refused: {e}"),
         }
     }
 
