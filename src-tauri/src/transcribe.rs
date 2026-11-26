@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+    WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::error::AppError;
@@ -186,8 +187,8 @@ fn read_track(wav: &Path) -> Result<Vec<f32>, AppError> {
 /// Transcribes one 16 kHz mono i16 WAV. Loads the model for this call and drops it on return, so
 /// two tracks never hold the model (or their audio) at the same time.
 ///
-/// Segment times are in ORIGINAL audio time even with VAD on: whisper.cpp remaps them inside
-/// `whisper_full_get_segment_t0/t1_from_state` (vad_mapping_table), so no remap here.
+/// Only the speech Silero VAD finds is decoded (`speech_only`); segment times are mapped back to
+/// the original audio (`to_original`).
 #[allow(clippy::too_many_arguments)] // signature fixed by the job spec
 pub fn transcribe_track(
     model: &Path,
@@ -246,10 +247,10 @@ pub fn transcribe_track(
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::TranscribeCancelled);
     }
-    let segments = outcome.map_err(|_| AppError::Transcribe {
+    let raw = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
-    Ok(drop_split_loops(drop_repeats(drop_hallucinations(segments))))
+    Ok(drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw)))))
 }
 
 /// Phrases Whisper is known to invent on silence or noise (YouTube subtitle residue), already in
@@ -512,10 +513,11 @@ fn run_whisper(
     prompt: &str,
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
-) -> Result<Vec<Segment>, AppError> {
+) -> Result<Vec<RawSegment>, AppError> {
     let ctx = load_context(model)?;
     let mut state = new_state(&ctx)?;
-    decode_into(&mut state, audio, speaker, lang, prompt, vad_path, pct, abort)
+    let mut vad = load_vad(vad_path)?;
+    decode_raw(&mut state, &mut vad, audio, speaker, lang, prompt, pct, abort)
 }
 
 /// Loads a Whisper model (Metal).
@@ -533,28 +535,53 @@ pub(crate) fn new_state(ctx: &WhisperContext) -> Result<WhisperState, AppError> 
     })
 }
 
-/// Runs Whisper on `audio` with an existing state and reads the segments (times relative to
-/// `audio`). The post-Stop pass and the live decoder share this.
+/// Loads the Silero VAD model; the live decoder keeps one for the whole call.
+pub(crate) fn load_vad(vad_path: &str) -> Result<WhisperVadContext, AppError> {
+    WhisperVadContext::new(vad_path, WhisperVadContextParams::default()).map_err(|e| AppError::Transcribe {
+        message: format!("could not load VAD model {vad_path}: {e}"),
+    })
+}
+
+/// Runs Whisper on the speech in `audio` with an existing state and reads the segments (times
+/// relative to `audio`), without the ones Whisper rates as not speech. The post-Stop pass and
+/// the live decoder share this.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_into(
     state: &mut WhisperState,
+    vad: &mut WhisperVadContext,
     audio: &[f32],
     speaker: Speaker,
     lang: Language,
     prompt: &str,
-    vad_path: &str,
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
 ) -> Result<Vec<Segment>, AppError> {
+    decode_raw(state, vad, audio, speaker, lang, prompt, pct, abort).map(keep_speech)
+}
+
+/// `decode_into` before the no-speech filter.
+#[allow(clippy::too_many_arguments)]
+fn decode_raw(
+    state: &mut WhisperState,
+    vad: &mut WhisperVadContext,
+    audio: &[f32],
+    speaker: Speaker,
+    lang: Language,
+    prompt: &str,
+    pct: &Arc<AtomicI32>,
+    abort: &Arc<AtomicBool>,
+) -> Result<Vec<RawSegment>, AppError> {
+    let (speech, spans) = speech_only(vad, audio)?;
+    if speech.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_no_context(true); // meet.py condition_on_previous_text=False
     params.set_language(lang.code());
     if !prompt.is_empty() {
         params.set_initial_prompt(prompt);
     }
-    params.set_vad_model_path(Some(vad_path));
-    params.enable_vad(true);
-    params.set_vad_params(WhisperVadParams::default());
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_special(false);
@@ -569,7 +596,7 @@ pub(crate) fn decode_into(
     let abort_cb: Box<dyn FnMut() -> bool> = Box::new(move || abort.load(Ordering::Relaxed));
     params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort_cb);
 
-    state.full(params, audio).map_err(|e| AppError::Transcribe {
+    state.full(params, &speech).map_err(|e| AppError::Transcribe {
         message: format!("transcription failed: {e}"),
     })?;
 
@@ -585,18 +612,99 @@ pub(crate) fn decode_into(
             })?
             .trim()
             .to_string();
-        if text.is_empty() || seg.no_speech_probability() > NO_SPEECH_MAX {
-            continue;
-        }
-        segments.push(Segment {
-            start_s: seg.start_timestamp() as f64 / 100.0,
-            end_s: seg.end_timestamp() as f64 / 100.0,
-            speaker,
-            text,
-            voice: None,
+        segments.push(RawSegment {
+            seg: Segment {
+                start_s: to_original(seg.start_timestamp() as f64 / 100.0, &spans),
+                end_s: to_original(seg.end_timestamp() as f64 / 100.0, &spans),
+                speaker,
+                text,
+                voice: None,
+            },
+            no_speech: seg.no_speech_probability(),
         });
     }
     Ok(segments)
+}
+
+/// Silence put between two speech stretches in the audio Whisper sees (whisper.cpp uses the same).
+const SPEECH_GAP_S: f64 = 0.1;
+/// Each stretch but the last runs on this far past its end (whisper.cpp `samples_overlap`).
+const SPEECH_OVERLAP_S: f64 = 0.1;
+const SAMPLE_RATE: f64 = 16_000.0;
+
+/// One speech stretch: where it starts in the audio Whisper sees, where it came from, how long.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    at_s: f64,
+    orig_s: f64,
+    len_s: f64,
+}
+
+/// The speech in `audio` (Silero VAD), back to back with `SPEECH_GAP_S` of silence between, plus
+/// where each stretch came from. Empty when there is no speech.
+///
+/// whisper.cpp does this only inside `whisper_full()`; whisper-rs runs `whisper_full_with_state()`,
+/// which skips VAD even with `enable_vad(true)`. Without it, minutes of digital silence on the
+/// others' track (nobody talking yet) went to the decoder, it wrote "Thank you." on every window
+/// and carried that into the first 90 s of real speech (2026-11-26 09:27 call, 04:30-05:58).
+fn speech_only(vad: &mut WhisperVadContext, audio: &[f32]) -> Result<(Vec<f32>, Vec<Span>), AppError> {
+    let found = vad
+        .segments_from_samples(WhisperVadParams::default(), audio)
+        .map_err(|e| AppError::Transcribe {
+            message: format!("voice detection failed: {e}"),
+        })?;
+    // VAD times are centiseconds.
+    let stretches: Vec<(f64, f64)> = found.map(|s| (f64::from(s.start) / 100.0, f64::from(s.end) / 100.0)).collect();
+    Ok(splice(audio, &stretches))
+}
+
+/// Cuts `stretches` (start, end in seconds) out of `audio` and joins them, `SPEECH_GAP_S` apart.
+fn splice(audio: &[f32], stretches: &[(f64, f64)]) -> (Vec<f32>, Vec<Span>) {
+    let to_sample = |t: f64| ((t.max(0.0) * SAMPLE_RATE) as usize).min(audio.len());
+    let gap = vec![0.0; (SPEECH_GAP_S * SAMPLE_RATE) as usize];
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    for (i, &(start, end)) in stretches.iter().enumerate() {
+        let last = i + 1 == stretches.len();
+        let (a, b) = (to_sample(start), to_sample(if last { end } else { end + SPEECH_OVERLAP_S }));
+        if b <= a {
+            continue;
+        }
+        if !out.is_empty() {
+            out.extend_from_slice(&gap);
+        }
+        spans.push(Span {
+            at_s: out.len() as f64 / SAMPLE_RATE,
+            orig_s: a as f64 / SAMPLE_RATE,
+            len_s: (b - a) as f64 / SAMPLE_RATE,
+        });
+        out.extend_from_slice(&audio[a..b]);
+    }
+    (out, spans)
+}
+
+/// A time in the spliced audio, in the original audio. A time inside a gap maps to the end of
+/// the stretch before it.
+fn to_original(t: f64, spans: &[Span]) -> f64 {
+    match spans.iter().rev().find(|s| s.at_s <= t) {
+        Some(s) => s.orig_s + (t - s.at_s).min(s.len_s),
+        None => spans.first().map_or(t, |s| s.orig_s),
+    }
+}
+
+/// One segment as Whisper returned it, before any filter.
+#[derive(Debug, Clone)]
+struct RawSegment {
+    seg: Segment,
+    no_speech: f32,
+}
+
+/// Drops empty segments and those Whisper itself rates as probably not speech.
+fn keep_speech(raw: Vec<RawSegment>) -> Vec<Segment> {
+    raw.into_iter()
+        .filter(|r| !r.seg.text.is_empty() && r.no_speech <= NO_SPEECH_MAX)
+        .map(|r| r.seg)
+        .collect()
 }
 
 /// meet.py `merge`: sort by start; same speaker and gap < 2 s becomes one line.
@@ -804,6 +912,40 @@ mod tests {
     }
 
     #[test]
+    fn only_speech_reaches_whisper_and_times_map_back_to_the_call() {
+        // 10 s of audio: speech at 4-5 s and 7-8 s, digital silence elsewhere (the others' track
+        // before anyone talks, 2026-11-26).
+        let mut audio = vec![0.0_f32; 160_000];
+        for s in &mut audio[64_000..80_000] {
+            *s = 0.5;
+        }
+        for s in &mut audio[112_000..128_000] {
+            *s = -0.5;
+        }
+        let (speech, spans) = splice(&audio, &[(4.0, 5.0), (7.0, 8.0)]);
+        // 1 s + 0.1 s overlap, 0.1 s gap, 1 s: the leading 4 s of silence is gone.
+        assert_eq!(speech.len(), 16_000 + 1_600 + 1_600 + 16_000);
+        assert!(speech[..16_000].iter().all(|&s| s == 0.5));
+        assert!(speech[17_600..19_200].iter().all(|&s| s == 0.0), "gap");
+        assert!(speech[19_200..].iter().all(|&s| s == -0.5));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(to_original(0.0, &spans), 4.0));
+        assert!(near(to_original(0.5, &spans), 4.5));
+        assert!(near(to_original(1.15, &spans), 5.1), "inside the gap: end of the stretch before");
+        assert!(near(to_original(1.2, &spans), 7.0));
+        assert!(near(to_original(1.7, &spans), 7.5));
+        assert!(near(to_original(99.0, &spans), 8.0), "past the end stays at the end");
+    }
+
+    #[test]
+    fn no_speech_means_nothing_to_decode() {
+        let (speech, spans) = splice(&vec![0.0; 16_000], &[]);
+        assert!(speech.is_empty() && spans.is_empty());
+        let (speech, spans) = splice(&vec![0.0; 16_000], &[(3.0, 4.0)]);
+        assert!(speech.is_empty() && spans.is_empty(), "a stretch past the audio is skipped");
+    }
+
+    #[test]
     fn silence_is_detected_by_peak() {
         assert!(is_silent(&[]));
         assert!(is_silent(&[0.0; 16_000]));
@@ -994,6 +1136,59 @@ mod tests {
             println!("[{:05.1}] {}", s.start_s, s.text);
         }
         println!("{} segments", segs.len());
+    }
+
+    /// The others' track of a real call, filter by filter: every raw Whisper segment with its
+    /// no-speech probability, then which stage drops it. `MUNINN_THEM_WAV=<them> MUNINN_LANG=auto
+    /// [MUNINN_FROM=240 MUNINN_TO=420] cargo test --release --lib real_them_wav -- --ignored
+    /// --nocapture` (2026-11-26: the 09:27 interview, no Oni lines 04:30-05:58 in the note).
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_them_wav_prints_segments_per_filter() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let wav = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("set MUNINN_THEM_WAV"));
+        let lang = match std::env::var("MUNINN_LANG").as_deref() {
+            Ok("en") => Language::En,
+            Ok("sr") => Language::Sr,
+            _ => Language::Auto,
+        };
+        let env_s = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (from, to) = (env_s("MUNINN_FROM", 0.0), env_s("MUNINN_TO", f64::MAX));
+        let audio = read_track(&wav).expect("read");
+        let vad = models.join(crate::models::VAD.name);
+        let raw = run_whisper(
+            &models.join(crate::models::TURBO.name),
+            vad.to_str().unwrap(),
+            &audio,
+            Speaker::Others,
+            lang,
+            &build_prompt(lang, &[]),
+            &Arc::new(AtomicI32::new(0)),
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .expect("whisper");
+        let speech = keep_speech(raw.clone());
+        let halluc = drop_hallucinations(speech.clone());
+        let rep = drop_repeats(halluc.clone());
+        let fin = drop_split_loops(rep.clone());
+        let has = |v: &[Segment], s: &Segment| v.iter().any(|k| k.start_s == s.start_s);
+        for r in raw.iter().filter(|r| r.seg.start_s >= from && r.seg.start_s <= to) {
+            let s = &r.seg;
+            let stage = if !has(&speech, s) {
+                "NO_SPEECH"
+            } else if !has(&halluc, s) {
+                "HALLUC"
+            } else if !has(&rep, s) {
+                "REPEAT"
+            } else if !has(&fin, s) {
+                "SPLITLOOP"
+            } else {
+                "KEEP"
+            };
+            println!("{stage:9} ns={:.2} [{}-{}] {}", r.no_speech, fmt_ts(s.start_s), fmt_ts(s.end_s), s.text);
+        }
+        println!("{} raw, {} kept", raw.len(), fin.len());
     }
 
     #[test]

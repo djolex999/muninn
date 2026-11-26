@@ -5,16 +5,16 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::Arc;
 
-use whisper_rs::WhisperState;
+use whisper_rs::{WhisperState, WhisperVadContext};
 
 use crate::error::AppError;
-use crate::transcribe::{build_prompt, decode_into, load_context, new_state, Language, Segment, Speaker};
+use crate::transcribe::{build_prompt, decode_into, load_context, load_vad, new_state, Language, Segment, Speaker};
 
 pub struct LiveDecoder {
     // Each state keeps the model alive (whisper-rs 0.16 holds an Arc to the context).
     me: WhisperState,
     them: WhisperState,
-    vad: String,
+    vad: WhisperVadContext,
     lang: Language,
     prompt: String,
     pct: Arc<AtomicI32>,
@@ -34,6 +34,7 @@ impl LiveDecoder {
             .to_str()
             .ok_or_else(|| AppError::Transcribe { message: format!("VAD path is not valid UTF-8: {}", vad.display()) })?
             .to_owned();
+        let vad = load_vad(&vad)?;
         let ctx = load_context(model)?;
         Ok(Self {
             me: new_state(&ctx)?,
@@ -53,7 +54,7 @@ impl LiveDecoder {
             Speaker::Me | Speaker::Room => &mut self.me,
             Speaker::Others => &mut self.them,
         };
-        let mut segs = decode_into(state, audio, speaker, self.lang, &self.prompt, &self.vad, &self.pct, &self.abort)?;
+        let mut segs = decode_into(state, &mut self.vad, audio, speaker, self.lang, &self.prompt, &self.pct, &self.abort)?;
         for s in &mut segs {
             s.start_s += offset_s;
             s.end_s += offset_s;
