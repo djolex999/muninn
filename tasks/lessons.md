@@ -81,3 +81,11 @@ Applies when: adding any rustls-based client. Revisit if: the dependency tree dr
 ## L21: Test streaming clients against a silent server, not only a closing one (2026-11-26)
 A dead network often sends no FIN/RST: sends keep succeeding into the kernel buffer, reads pend, and an unbounded `send().await` can hang Stop for minutes. Every network await needs a timeout or a stop-aware select, a liveness rule (Speechmatics acks each frame; 5 s of silence = failure), and a runtime that shuts down without waiting (`shutdown_background`). Keep a fake server that starts and then goes quiet.
 Applies when: live/cloud.rs or any long-lived socket. Revisit if: the transport changes.
+
+## L22: whisper-rs `WhisperState::full` never ran VAD (2026-11-26)
+`params.enable_vad(true)` was a no-op: `WhisperState::full` calls `whisper_full_with_state()`, which skips whisper.cpp's VAD. So every earlier "VAD passed it" (L12, L15) was really "no VAD ran". Fixed in f5f2476 (port of 47eb980): Muninn loads Silero itself (`load_vad`) and splices speech before decoding, for the post-Stop pass and the live decoder. Re-measure any threshold tuned before that commit (gate, junk filters, live windows) if results look off.
+Applies when: transcribe.rs, live/decoder.rs, whisper-rs 0.16. Revisit if: whisper-rs exposes VAD through the state API.
+
+## L23: Index tests: stored paths are resolved, and rebuild drops tables by a fixed list (2026-11-26)
+The index stores the canonical path (a temp dir is `/private/var/...`, not `/var/...`), so a test that looks rows up or calls `reindex_file` with the unresolved path finds nothing or duplicates the note; canonicalize first, or match by file name. `index::rebuild` drops tables by a hard-coded list: a new table must be added there too, or the rebuild fails with "table already exists" (caught by `rebuild_equals_incremental_result`).
+Applies when: adding index tables or index tests. Revisit if: rebuild switches to deleting the database file.

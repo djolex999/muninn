@@ -61,6 +61,15 @@
 - [ ] Delete unused ggml-medium-q5_0.bin (540 MB) from the models folder if not needed
 - [ ] Deferred minors: cost of the cloud part lost after a fallback; "Live paused" rows not restored on reopen; failed-but-billed Huginn presses not counted
 
+## Meeting map + Meetings window (built 2026-11-26, installed)
+- [x] Meetings → Map: person/project center, newest meetings + chips, open actions/questions; people from `people` + `invited` (index schema v2); review fixes I1-I3 + minors
+- [x] Settings moved into the left nav (visible in every section)
+- [ ] Look at the Map by eye on real notes (after a call with a calendar invite); dark and light
+- [ ] Add the Google account in macOS Internet Accounts (Calendars) so invites reach notes and the map
+- [ ] Notepad stays on top while a meeting records ("next to me"); in progress, not built yet
+- [ ] Rebuild + install to pick up f5f2476 (Silero VAD actually runs; port from claude/peaceful-cori-cb8247); the installed build is 8622382 and lacks it
+- [ ] Deferred: no keyboard navigation in the SVG map; name matcher re-keys known names per action (fine at this scale)
+
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
 - [ ] Frontend test runner (needs a package approval)
