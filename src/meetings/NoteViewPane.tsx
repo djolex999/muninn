@@ -572,8 +572,8 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           )}
         </button>
         {note.mode !== "in_person" && (
-          <label className="mt-hint">
-            Template:{" "}
+          <label className="mt-hint mt-note__template">
+            Template:
             <select
               className="mt-btn"
               value={shownTemplate}

@@ -196,6 +196,14 @@
   gap: 8px;
 }
 
+/* Label + select sit in the button row: no hint margin, centred like the buttons. */
+.mt-note__template {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
 .mt-btn {
   height: 34px;
   padding: 0 12px;
