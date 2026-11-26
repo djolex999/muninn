@@ -95,7 +95,8 @@ fn p95(v: &mut [f64]) -> f64 {
 /// `MUNINN_LIVE_ME`, `MUNINN_LIVE_THEM`: the two WAVs. `MUNINN_LIVE_MODELS`: comma list of model
 /// paths. `MUNINN_LIVE_VAD`: the Silero model. `MUNINN_LIVE_WINDOWS`: e.g. `10,15,30,pause`.
 /// `MUNINN_LIVE_MINUTES`: excerpt length (default 20). `MUNINN_LIVE_PAUSE_MIN` / `_MAX`: the pause
-/// window's limits in 0.1 s levels (default 100 / 300). Prints one row per model and window; the
+/// window's limits in 0.1 s levels (default 100 / 300). `MUNINN_LANG`: `en`, `auto` or `sr` (the
+/// default; the 2026-11-26 09:27 interview was English, the app on Auto). Prints one row per model and window; the
 /// text goes to `$TMPDIR/live_replay_<model>_<window>.txt`.
 #[test]
 #[ignore = "needs real recordings and models; run by hand for P0"]
@@ -106,14 +107,19 @@ fn live_replay() {
     let audio_s = me.len().max(them.len()) as f64 / RATE as f64;
     let vad = PathBuf::from(env("MUNINN_LIVE_VAD"));
     let vocabulary: Vec<String> = Vec::new();
+    let lang = match std::env::var("MUNINN_LANG").as_deref() {
+        Ok("en") => Language::En,
+        Ok("auto") => Language::Auto,
+        _ => Language::Sr,
+    };
     println!("audio {audio_s:.0} s | model | window | load s | windows | mean s | p95 s | decode/audio | rss MB | lines | loop lines");
     for model in env("MUNINN_LIVE_MODELS").split(',') {
         let name = Path::new(model).file_stem().unwrap().to_string_lossy().into_owned();
         for mode in env("MUNINN_LIVE_WINDOWS").split(',') {
             let t = Instant::now();
-            let mut dec = LiveDecoder::load(Path::new(model), &vad, Language::Sr, &vocabulary, std::sync::Arc::default()).expect("load");
+            let mut dec = LiveDecoder::load(Path::new(model), &vad, lang, &vocabulary, std::sync::Arc::default()).expect("load");
             let load_s = t.elapsed().as_secs_f64();
-            let prompt = build_prompt(Language::Sr, &vocabulary);
+            let prompt = build_prompt(lang, &vocabulary);
             let mut a = run_track(&mut dec, &me, Speaker::Me, mode, &prompt);
             let b = run_track(&mut dec, &them, Speaker::Others, mode, &prompt);
             let rss = rss_mb();
