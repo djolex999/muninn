@@ -579,7 +579,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
               value={shownTemplate}
               disabled={rerun.isPending || confirming !== null}
               onChange={(e) => startRerun(e.target.value as Template)}
-              title="Tells Huginn what to look for in this kind of meeting, then reruns the summary."
+              title="Huginn picks the kind of meeting from what was said. Picking one here reruns the summary and keeps your choice, also on Reprocess."
             >
               {TEMPLATES.map((t) => (
                 <option key={t.value} value={t.value}>
