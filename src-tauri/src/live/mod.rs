@@ -240,3 +240,5 @@ mod tests {
         assert_eq!(cloud_cost_usd(0.0), 0.0);
     }
 }
+#[cfg(test)]
+mod cloud_replay;
