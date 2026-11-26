@@ -12,7 +12,8 @@ macOS menu bar app for meeting notes (Tauri v2, React + TypeScript strict, Rust)
 - Never edit `.env` files. No secrets in the repo: the Claude API key lives in the Keychain.
 - Checks: `cargo clippy -- -D warnings` (in `src-tauri`) and `pnpm tsc --noEmit`. Wire them into `scripts/check.sh` at M0.
 - Flag anything that smells like over-engineering.
-- Names: `Muninn` = memory (capture, transcripts, notes, commitments index). `Huginn` = the thinking layer: summaries, rerun, Enhance notes and idea shaping, Claude or Ollama, all in `src-tauri/src/huginn.rs`. In the UI keep plain labels ("Enhance notes"); Huginn is an internal name.
+- Names: `Muninn` = memory (capture, transcripts, notes, commitments index). `Huginn` = the thinking layer: summaries, rerun, Enhance notes and idea shaping, the live chat/Auto and map extraction, Claude or Ollama, prompts in `src-tauri/src/huginn.rs`. In the UI keep plain labels for note actions ("Enhance notes"); during a call Huginn is shown by name (Huginn window, "Ask Huginn").
+- Map (2026-11-26, `src-tauri/src/entities.rs`): Huginn's per-note extraction lives in its own tables outside the versioned index schema, keyed by content hash (L26); never add them to the rebuild DROP list or the schema bump.
 
 ## klin
 Start with /task, finish with /done, then /clear. One task per session.
