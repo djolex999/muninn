@@ -482,6 +482,20 @@ pub async fn huginn_live(app: AppHandle, wants_catch_up: bool) -> Result<crate::
     crate::live::ask::ask(app, wants_catch_up).await
 }
 
+/// One message to Huginn from the chat window; returns his answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_chat(app: AppHandle, question: String) -> Result<crate::huginn::ChatTurn, AppError> {
+    crate::live::ask::chat(app, question).await
+}
+
+/// The chat so far (a window opened mid-call restores it).
+#[tauri::command]
+#[specta::specta]
+pub fn huginn_chat_state(state: State<'_, AppState>) -> crate::live::ask::LiveChat {
+    state.live_ask.chat_state(&state.settings_snapshot().claude_model, None, None)
+}
+
 /// Stop and delete both files.
 #[tauri::command]
 #[specta::specta]

@@ -1,0 +1,139 @@
+.hg {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.hg-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hg-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.hg-cost {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.hg-turns {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.hg-empty {
+  margin: auto 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.hg-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 88%;
+}
+
+.hg-turn--me {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.hg-turn--huginn {
+  align-self: flex-start;
+}
+
+.hg-bubble {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hg-turn--me .hg-bubble {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.hg-turn--huginn .hg-bubble {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.hg-bubble--thinking {
+  color: var(--ink-3);
+}
+
+.hg-time {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.hg-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.hg-compose {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.hg-input {
+  flex: 1;
+  resize: none;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.hg-input:focus {
+  outline: 2px solid var(--line-2);
+  outline-offset: 0;
+}
+
+.hg-send {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--on-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hg-send:hover:not(:disabled) {
+  background: var(--ink-hover);
+}
+
+.hg-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

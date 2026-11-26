@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { HuginnChat } from "./huginn/HuginnChat";
 import { Meetings } from "./meetings/Meetings";
 import { Notepad } from "./notepad/Notepad";
 import { Popover } from "./popover/Popover";
@@ -30,6 +31,8 @@ function screenFor(windowLabel: string): ReactElement | null {
       return <Notepad />;
     case "prompt":
       return <Prompt />;
+    case "huginn":
+      return <HuginnChat />;
     default:
       return null;
   }

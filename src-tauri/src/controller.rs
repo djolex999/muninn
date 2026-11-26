@@ -227,7 +227,7 @@ async fn start_kind(
         }
     }
     tray::set_recording(app, true);
-    crate::windows::apply_notepad_on_top(app);
+    crate::windows::apply_on_top(app);
     notify(app, "Recording");
     emit_changed(app, true, Some(kind), Some(title), Some(info.mic_device.clone()));
     crate::notice::copy_on_start(app, &settings, kind);
@@ -387,7 +387,7 @@ async fn stop_session(
         })?;
     // The recording is gone from state either way, so the icon and the popover follow.
     tray::set_recording(app, false);
-    crate::windows::apply_notepad_on_top(app);
+    crate::windows::apply_on_top(app);
     emit_changed(app, false, None, None, None);
     if kind.records_system_audio() {
         // The meeting's own tap is closed: watch mode may open its tap again (empty buffer).

@@ -68,6 +68,9 @@ const Pill = memo(function Pill({
       <button className="np-pill__btn" onClick={() => onHuginn(true)}>
         What did I miss?
       </button>
+      <button className="np-pill__btn" title="Talk to Huginn in his own window" onClick={() => void commands.openWindow("huginn")}>
+        Chat
+      </button>
       <button className="np-pill__btn" aria-pressed={liveOpen} onClick={onLive}>
         {liveOpen ? "Hide transcript" : "Transcript"}
       </button>

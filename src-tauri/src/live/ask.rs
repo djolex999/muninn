@@ -11,12 +11,16 @@ use tauri_specta::Event;
 
 use crate::capture::session::SessionKind;
 use crate::error::AppError;
-use crate::huginn::{self, LiveAnswer, LiveContext, LiveItem};
+use crate::huginn::{self, ChatRole, ChatTurn, LiveAnswer, LiveContext, LiveItem};
 use crate::keychain;
 use crate::state::AppState;
 
 /// How much of the live transcript Huginn reads on a press.
 const LAST_MINUTES: u32 = 5;
+/// A chat question can point further back ("what did he offer earlier?").
+const CHAT_MINUTES: u32 = 10;
+/// Chat turns kept for the window (user and Huginn alternate, so this stays even).
+pub const KEEP_CHAT: usize = 60;
 
 /// Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
 /// whether the press came from the shortcut or the button.
@@ -43,9 +47,21 @@ pub struct LiveHuginnState {
     pub transcript_available: bool,
 }
 
+/// The Huginn chat window's state: the conversation so far, what is being answered, the cost.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct LiveChat {
+    pub turns: Vec<ChatTurn>,
+    /// The message being answered now (shown greyed until the answer lands).
+    pub pending: Option<String>,
+    pub error: Option<String>,
+    /// All of Huginn this recording (cards and chat), estimated.
+    pub cost_usd: f64,
+}
+
 #[derive(Debug, Default)]
 struct Kept {
     items: Vec<LiveItem>,
+    chat: Vec<ChatTurn>,
     presses: u32,
     input_tokens: u64,
     output_tokens: u64,
@@ -56,6 +72,7 @@ struct Kept {
 #[derive(Default)]
 pub struct LiveAsk {
     in_flight: AtomicBool,
+    chat_in_flight: AtomicBool,
     kept: Mutex<Kept>,
 }
 
@@ -80,6 +97,31 @@ impl LiveAsk {
         items.append(&mut k.items);
         items.truncate(KEEP_ITEMS);
         k.items = items;
+    }
+
+    /// Keeps one answered chat exchange and its cost.
+    pub fn record_chat(&self, question: ChatTurn, answer: ChatTurn, input_tokens: u32, output_tokens: u32) {
+        let mut k = self.kept();
+        k.input_tokens += u64::from(input_tokens);
+        k.output_tokens += u64::from(output_tokens);
+        k.chat.push(question);
+        k.chat.push(answer);
+        let extra = k.chat.len().saturating_sub(KEEP_CHAT);
+        k.chat.drain(..extra);
+    }
+
+    pub fn chat_history(&self) -> Vec<ChatTurn> {
+        self.kept().chat.clone()
+    }
+
+    pub fn chat_state(&self, model: &str, pending: Option<String>, error: Option<String>) -> LiveChat {
+        let k = self.kept();
+        LiveChat {
+            turns: k.chat.clone(),
+            pending,
+            error,
+            cost_usd: huginn::live_cost_usd(model, k.input_tokens, k.output_tokens),
+        }
     }
 
     pub fn snapshot(&self, model: &str) -> LiveHuginnState {
@@ -119,7 +161,7 @@ fn report(app: &AppHandle, ev: LiveHuginn) {
 }
 
 /// Everything Huginn may see for this press.
-fn gather(app: &AppHandle, wants_catch_up: bool) -> Result<LiveContext, AppError> {
+fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveContext, AppError> {
     let state = app.state::<AppState>();
     let settings = state.settings_snapshot();
     let (title, session_id) = {
@@ -129,7 +171,7 @@ fn gather(app: &AppHandle, wants_catch_up: bool) -> Result<LiveContext, AppError
     };
     let (elapsed_ms, notepad) = state.with_notepad(|pad, now_ms| Ok((now_ms, pad.lines().to_vec())))?;
     let (lines, live_on) = match state.live.lock().map_err(lock_err)?.as_ref() {
-        Some(h) => (h.buffer().last_minutes(elapsed_ms, LAST_MINUTES), true),
+        Some(h) => (h.buffer().last_minutes(elapsed_ms, minutes), true),
         None => (Vec::new(), false),
     };
     let brief = match crate::controller::peek_event(session_id) {
@@ -181,7 +223,7 @@ pub async fn ask(app: AppHandle, wants_catch_up: bool) -> Result<LiveAnswer, App
     };
     report(&app, snapshot(true, None, None));
     let gather_app = app.clone();
-    let gathered = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, wants_catch_up))
+    let gathered = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, wants_catch_up, LAST_MINUTES))
         .await
         .map_err(|e| AppError::Internal { message: e.to_string() })
         .and_then(|r| r);
@@ -199,6 +241,46 @@ pub async fn ask(app: AppHandle, wants_catch_up: bool) -> Result<LiveAnswer, App
     match &result {
         Ok(a) => report(&app, snapshot(false, Some(a.clone()), None)),
         Err(e) => report(&app, snapshot(false, None, Some(e.to_string()))),
+    }
+    result
+}
+
+/// One chat message from the Huginn window. A second one while the first is answered fails
+/// with `AppError::Busy`; the cards (⌘⇧J) run independently.
+pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError> {
+    let state = app.state::<AppState>();
+    let Some(_guard) = InFlight::begin(&state.live_ask.chat_in_flight) else {
+        return Err(AppError::Busy);
+    };
+    let model = state.settings_snapshot().claude_model;
+    let emit = |pending: Option<String>, error: Option<String>| {
+        if let Err(e) = state.live_ask.chat_state(&model, pending, error).emit(&app) {
+            eprintln!("live chat event: {e}");
+        }
+    };
+    let question = question.trim().to_owned();
+    emit(Some(question.clone()), None);
+    let gather_app = app.clone();
+    let gathered = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, CHAT_MINUTES))
+        .await
+        .map_err(|e| AppError::Internal { message: e.to_string() })
+        .and_then(|r| r);
+    let result = match gathered {
+        Ok(ctx) => {
+            let settings = state.settings_snapshot();
+            let history = state.live_ask.chat_history();
+            huginn::live_chat(&settings, &keychain::get_key, &ctx, &history, &question).await.map(|r| {
+                let asked = ChatTurn { role: ChatRole::User, text: question.clone(), at_ms: ctx.elapsed_ms };
+                let answer = ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms };
+                state.live_ask.record_chat(asked, answer.clone(), r.input_tokens, r.output_tokens);
+                answer
+            })
+        }
+        Err(e) => Err(e),
+    };
+    match &result {
+        Ok(_) => emit(None, None),
+        Err(e) => emit(None, Some(e.to_string())),
     }
     result
 }
@@ -248,5 +330,22 @@ mod tests {
             ask.record(&answer(&[&i.to_string()]));
         }
         assert_eq!(ask.snapshot("claude-sonnet-5-5").items.len(), KEEP_ITEMS);
+    }
+
+    #[test]
+    fn chat_is_kept_capped_counted_in_the_cost_and_reset_per_recording() {
+        let ask = LiveAsk::default();
+        let t = |role, text: &str| ChatTurn { role, text: text.to_owned(), at_ms: 0 };
+        for i in 0..40 {
+            ask.record_chat(t(ChatRole::User, &format!("q{i}")), t(ChatRole::Huginn, &format!("a{i}")), 1_000, 100);
+        }
+        let st = ask.chat_state("claude-sonnet-5-5", None, None);
+        assert_eq!(st.turns.len(), KEEP_CHAT);
+        assert_eq!(st.turns[0].role, ChatRole::User, "the oldest kept turn is still a question");
+        assert_eq!(st.turns.last().map(|t| t.text.as_str()), Some("a39"));
+        assert!(st.cost_usd > 0.0);
+        assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "chat counts in the Huginn cost");
+        ask.reset();
+        assert!(ask.chat_history().is_empty());
     }
 }

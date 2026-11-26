@@ -60,6 +60,10 @@ export const commands = {
 	currentBrief: (options?: InvokeOptions) => __TAURI_INVOKE<Brief_Serialize | null>("current_brief", undefined, options),
 	/**  Huginn's answers and cost so far in this recording, for a notepad opened mid-call. */
 	liveHuginnState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveHuginnState>("live_huginn_state", undefined, options),
+	/**  One message to Huginn from the chat window; returns his answer. */
+	huginnChat: (question: string, options?: InvokeOptions) => __TAURI_INVOKE<ChatTurn>("huginn_chat", { question }, options),
+	/**  The chat so far (a window opened mid-call restores it). */
+	huginnChatState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveChat_Serialize>("huginn_chat_state", undefined, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -228,6 +232,7 @@ export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	liveChat: makeEvent<LiveChat_Serialize, LiveChat_Deserialize>("live-chat"),
 	liveHuginn: makeEvent<LiveHuginn_Serialize, LiveHuginn_Deserialize>("live-huginn"),
 	liveLine: makeEvent<LiveLine, LiveLine>("live-line"),
 	liveLineExtended: makeEvent<LiveLineExtended, LiveLineExtended>("live-line-extended"),
@@ -255,7 +260,9 @@ export type Answer = {
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
 export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
-export type AppWindow = "meetings" | "settings" | "notepad";
+export type AppWindow = "meetings" | "settings" | "notepad" | 
+/**  The Huginn chat during a call. */
+"huginn";
 
 export type Brief = Brief_Serialize | Brief_Deserialize;
 
@@ -322,6 +329,15 @@ export type Brief_Serialize = {
 export type CalAuth = "NotDetermined" | "Authorized" | 
 /**  Denied, restricted, or write-only (which cannot read events). */
 "Denied";
+
+export type ChatRole = "User" | "Huginn";
+
+export type ChatTurn = {
+	role: ChatRole,
+	text: string,
+	/**  Recording time when it was said. */
+	at_ms: number,
+};
 
 /**  A note an answer cites. `date` is the note's ISO date. */
 export type Citation = {
@@ -494,6 +510,29 @@ export type LiveAnswer = {
 	output_tokens: number,
 	/**  False: Huginn answered from the brief and notes only (live off or paused). */
 	transcript_available: boolean,
+};
+
+/**  The Huginn chat window's state: the conversation so far, what is being answered, the cost. */
+export type LiveChat = LiveChat_Serialize | LiveChat_Deserialize;
+
+/**  The Huginn chat window's state: the conversation so far, what is being answered, the cost. */
+export type LiveChat_Deserialize = {
+	turns: ChatTurn[],
+	/**  The message being answered now (shown greyed until the answer lands). */
+	pending?: string | null,
+	error?: string | null,
+	/**  All of Huginn this recording (cards and chat), estimated. */
+	cost_usd: number | null,
+};
+
+/**  The Huginn chat window's state: the conversation so far, what is being answered, the cost. */
+export type LiveChat_Serialize = {
+	turns: ChatTurn[],
+	/**  The message being answered now (shown greyed until the answer lands). */
+	pending: string | null,
+	error: string | null,
+	/**  All of Huginn this recording (cards and chat), estimated. */
+	cost_usd: number | null,
 };
 
 /**
