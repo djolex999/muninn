@@ -31,7 +31,7 @@
 - [x] Huginn visible in the app: Settings "Muninn & Huginn" backstory, "Summary by Huginn · Claude" (d4c2659)
 - [x] Huginn suggests on Game Jam (M14, 814fc48): 3 hints + 3 suggestions, all added with (predlog); 2 of 3 hints were wrong (items already in Odluke)
 - [x] Whisper junk filtered (bd7a79f, fc4cc73): "Hvala što pratite kanal", "Reklame", "Thank you for watching", date-only segments ("19. 11. 25" every 30 s), laughter/stretched sounds ("Hehehe", "uuuu"). Check the next note.
-- [ ] Speaker bleed: without headphones "Ja" repeats "Oni" lines (seen again at 18:10). Workaround: headphones. A real fix (drop Ja segments that duplicate overlapping Oni text) is open
+- [x] Speaker bleed: `drop_bleed` drops Ja lines that duplicate overlapping Oni text (2f88ea1, merged 2026-11-26); check on a call without headphones
 - [ ] Few ijekavian words still slip through ("vidjeli", "podjele", "uvijek" x4 at 19:57)
 - [x] Whisper loops fixed at the cause (41d1602): mic track gated 25 dB below its own speech level (speaker bleed at -48..-74 dBFS passed VAD, "Taka igrađa" x374); plus in-segment / split-over-segments loop filters and Romanian-letter drop (f31a31b, a00c08f), "Hvala što pratite" (b835c40)
 - [ ] Auto-scroll after Huginn suggests and the "N predlog(a) ispod" link did not move the view when the window was in the background; check once in front
@@ -66,8 +66,9 @@
 - [x] Settings moved into the left nav (visible in every section)
 - [ ] Look at the Map by eye on real notes (after a call with a calendar invite); dark and light
 - [ ] Add the Google account in macOS Internet Accounts (Calendars) so invites reach notes and the map
-- [ ] Notepad stays on top while a meeting records ("next to me"); in progress, not built yet
-- [ ] Rebuild + install to pick up f5f2476 (Silero VAD actually runs; port from claude/peaceful-cori-cb8247); the installed build is 8622382 and lacks it
+- [x] Notepad stays on top (and on every Space) while a Meeting/In-person records (846fe7b); check on the next call
+- [x] Merged reverent-swanson, template-alignment, peaceful-cori (b89dc8d); built and installed 2026-11-26 13:54 (backup Muninn-20261126-1354.app), 673 tests
+- [ ] Reprocess the 2026-11-26 09:27 note (VAD + quiet-mic boost + bleed removal now in); watch the next call for changed timing/line splits
 - [ ] Deferred: no keyboard navigation in the SVG map; name matcher re-keys known names per action (fine at this scale)
 
 ## Optional / deferred
