@@ -1,7 +1,5 @@
 //! The cloud live transcript (spec 2026-11-25): one Speechmatics WebSocket session per track,
 //! fed from the growing WAVs, on its own thread and runtime so Stop never waits on the network.
-// Wired in by plan Task 5; remove this then.
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -60,6 +58,7 @@ impl CloudHandle {
         self.stop.store(true, Ordering::SeqCst);
     }
 
+    #[cfg(test)]
     pub fn stop(self) {
         drop(self);
     }

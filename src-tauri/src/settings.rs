@@ -44,6 +44,16 @@ impl Summarizer {
     }
 }
 
+/// Where the live transcript comes from (spec 2026-11-25). Cloud is opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub enum LiveSource {
+    /// Whisper on this Mac, 7 to 12 s behind.
+    #[default]
+    Local,
+    /// Speechmatics (EU), about 1 s behind; call audio leaves the Mac while recording.
+    Cloud,
+}
+
 /// `#[serde(default)]` on the struct: a settings file written by an older build still loads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default)]
@@ -97,6 +107,8 @@ pub struct Settings {
     pub live_transcript: bool,
     /// Asks Huginn during a meeting recording (registered only while one runs).
     pub live_shortcut: String,
+    /// Local Whisper or Speechmatics for the live transcript; applies from the next recording.
+    pub live_source: LiveSource,
 }
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
@@ -129,6 +141,7 @@ impl Default for Settings {
             user_name: String::new(),
             live_transcript: true,
             live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
+            live_source: LiveSource::Local,
         }
     }
 }
@@ -721,5 +734,12 @@ mod tests {
         assert!(matches!(with("CmdOrCtrl+M"), Err(AppError::Settings { .. })), "clashes with marked moment");
         let idea = Settings::default().idea_shortcut;
         assert!(matches!(with(&idea), Err(AppError::Settings { .. })), "clashes with idea");
+    }
+
+    #[test]
+    fn live_source_defaults_to_local_and_old_settings_load() {
+        assert_eq!(Settings::default().live_source, LiveSource::Local);
+        let old: Settings = serde_json::from_str(r#"{"notes_folder":"~/Obsidian/Meetings"}"#).unwrap();
+        assert_eq!(old.live_source, LiveSource::Local);
     }
 }

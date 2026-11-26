@@ -43,6 +43,8 @@ export const commands = {
 	 *  notepad restores the drawer.
 	 */
 	liveLines: (options?: InvokeOptions) => __TAURI_INVOKE<LiveLine[]>("live_lines", undefined, options),
+	/**  Which live transcript runs and what the cloud one has cost so far. */
+	liveStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LiveStatus | null>("live_status", undefined, options),
 	/**
 	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
 	 *  that records now.
@@ -573,6 +575,20 @@ export type LivePaused = {
 	to_ms: number,
 };
 
+/**  Where the live transcript comes from (spec 2026-11-25). Cloud is opt-in. */
+export type LiveSource = 
+/**  Whisper on this Mac, 7 to 12 s behind. */
+"Local" | 
+/**  Speechmatics (EU), about 1 s behind; call audio leaves the Mac while recording. */
+"Cloud";
+
+/**  What the drawer footer shows. */
+export type LiveStatus = {
+	/**  "local" or "cloud". */
+	source: string,
+	cost_usd: number | null,
+};
+
 export type ModelsStatus = {
 	turbo_present: boolean,
 	vad_present: boolean,
@@ -1023,6 +1039,8 @@ export type Settings_Deserialize = {
 	live_transcript?: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */
 	live_shortcut?: string,
+	/**  Local Whisper or Speechmatics for the live transcript; applies from the next recording. */
+	live_source?: LiveSource,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -1088,6 +1106,8 @@ export type Settings_Serialize = {
 	live_transcript: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */
 	live_shortcut: string,
+	/**  Local Whisper or Speechmatics for the live transcript; applies from the next recording. */
+	live_source: LiveSource,
 };
 
 export type Speaker = "Me" | "Others" | 

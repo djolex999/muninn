@@ -413,6 +413,13 @@ pub fn live_lines(state: State<'_, AppState>) -> Result<Vec<crate::live::worker:
     Ok(state.live.lock().map_err(lock_err)?.as_ref().map(|h| h.buffer().all()).unwrap_or_default())
 }
 
+/// Which live transcript runs and what the cloud one has cost so far.
+#[tauri::command]
+#[specta::specta]
+pub fn live_status(state: State<'_, AppState>) -> Result<Option<crate::live::LiveStatus>, AppError> {
+    Ok(state.live.lock().map_err(lock_err)?.as_ref().map(crate::live::LiveRun::status))
+}
+
 /// Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
 /// that records now.
 #[tauri::command]
