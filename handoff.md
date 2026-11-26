@@ -7,6 +7,8 @@ Branch `claude/muninn-realtime-transcription-7f703d` (worktree) adds the "live c
 - First real use: Djole's interview on 2026-11-27 morning. Nothing has been tried on a real call yet (P1, P2 or cloud).
 - Speechmatics price in code is $0.80/h, unconfirmed.
 
+- Meeting map (Meetings → Map) built on this branch: people from calendar invites + renamed voices. The index schema went to v2; the first start of the new build rebuilds the index and drops Vir's retry queue once (documented risk in vir_store.rs). Check the map by eye after the interview.
+
 ## Blockers
 - None. Djole to do: rotate the Speechmatics key (it was pasted in chat), save the new one in Settings, pick the live source, fix the recording notice text if cloud is on.
 

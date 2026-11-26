@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { commands, events, type NoteListItem_Serialize } from "../bindings";
+import { type MapCenter, commands, events, type NoteListItem_Serialize } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import {
   actionLabel,
@@ -55,6 +55,8 @@ export function Meetings() {
   const query = useDebounced(search, 200);
   const [selected, setSelected] = useState<string | null>(null);
   const [section, setSection] = useState<Section>("meetings");
+  // The map's center survives opening a note and coming back (review M7).
+  const [mapCenter, setMapCenter] = useState<MapCenter | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   // The calendar event the Brief pane shows; null is the next upcoming call.
   const [briefEvent, setBriefEvent] = useState<string | null>(null);
@@ -164,6 +166,8 @@ export function Meetings() {
       {section === "ask" && <AskPane onOpenNote={openNote} />}
       {section === "map" && (
         <MapPane
+          center={mapCenter}
+          onCenter={setMapCenter}
           onOpenNote={openNote}
           onOpenCommitments={() => setSection("commitments")}
           onSearchMeetings={(text) => {

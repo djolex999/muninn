@@ -1055,9 +1055,15 @@
   stroke-width: 1;
 }
 
-.mt-map__node--center rect {
+.mt-map__node--center rect,
+.mt-map__center rect {
   fill: var(--fill-2);
   stroke: var(--ink-3);
+  stroke-width: 1;
+}
+
+.mt-map__center text {
+  fill: var(--ink);
 }
 
 .mt-map__node--meeting rect {

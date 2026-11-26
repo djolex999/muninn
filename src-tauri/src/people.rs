@@ -23,6 +23,12 @@ pub fn clean_person(label: &str) -> Option<String> {
         }
     }
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    // An attendee without a display name can arrive as an address (review M10).
+    let looks_like_address = name.contains('@')
+        || name.split_whitespace().any(|w| w.split_once('.').is_some_and(|(a, b)| !a.is_empty() && b.chars().next().is_some_and(char::is_alphabetic)));
+    if looks_like_address {
+        return None;
+    }
     if name.is_empty() || NOT_PEOPLE.contains(&name.to_lowercase().as_str()) || is_voice_label(&name) {
         return None;
     }
@@ -55,20 +61,21 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A word is the name in a Serbian ending ("nevena", "neveni", "nevenom"). Names under 5 letters
-/// must match exactly; longer ones by all but their last letter, in a word up to 3 letters longer
-/// ("neven" is not "nevena"). Same rule as the brief's `is_name_word`.
+/// Serbian case endings a name takes after its last vowel is dropped ("Nevena" → "neven" + "i",
+/// "Marko" → "mark" + "om"). Only these: "petak" is not Petar, "market" is not Marko (review M3).
+const ENDINGS: &[&str] = &["a", "e", "i", "u", "o", "om", "em", "oj"];
+
+/// A word is the name itself or the name in a case ending. Names whose stem is under 3 letters
+/// must match exactly; "neven" alone is never "nevena" (a different name).
 fn is_name_word(word: &str, name: &str) -> bool {
     if word == name {
         return true;
     }
-    let len = name.chars().count();
-    if len < 5 {
+    let stem = name.strip_suffix(['a', 'e', 'i', 'o', 'u']).unwrap_or(name);
+    if stem.chars().count() < 3 {
         return false;
     }
-    let stem: String = name.chars().take(len - 1).collect();
-    let word_len = word.chars().count();
-    word.starts_with(&stem) && (len..=len + 3).contains(&word_len)
+    word.strip_prefix(stem).is_some_and(|rest| ENDINGS.contains(&rest))
 }
 
 fn first_word(name: &str) -> Option<String> {
@@ -149,5 +156,22 @@ mod tests {
         assert!(!mentions("Nevenka zove sutra", "Ana", &k));
         assert!(mentions("Ana zove sutra", "Ana", &k));
         assert!(!mentions("Neven dolazi", "Nevena", &known(&["Nevena"])), "Neven is not Nevena");
+    }
+
+    #[test]
+    fn case_endings_match_but_lookalike_words_do_not() {
+        let k = known(&["Petar", "Marko", "Nevena"]);
+        assert!(!mentions("Vidimo se u petak", "Petar", &k), "petak is not Petar");
+        assert!(!mentions("Market je pun", "Marko", &k), "market is not Marko");
+        assert!(mentions("Javi se Markom", "Marko", &k));
+        assert!(mentions("Pozovi Marka", "Marko", &k));
+        assert!(mentions("Javi se Nevenom", "Nevena", &k));
+        assert!(mentions("Pošalji Neveni", "Nevena", &k));
+    }
+
+    #[test]
+    fn email_addresses_are_not_people() {
+        assert_eq!(clean_person("nevena@gmail.com"), None);
+        assert_eq!(clean_person("nevena gmail.com"), None, "an address after M24 cleaning");
     }
 }
