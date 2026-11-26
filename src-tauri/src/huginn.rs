@@ -47,7 +47,10 @@ Vrati samo Markdown sa tačno ovim sekcijama:
 
 const CLAUDE_BASE_URL: &str = "https://api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const MAX_TOKENS: u32 = 4000;
+/// Output cap for one Huginn reply. Sonnet 5.5 thinks by default (no `thinking` field is sent) and
+/// its thinking counts against this cap: at 4000 a 34-minute interview summary was cut after its
+/// first topic (2026-11-26). 16000 keeps a non-streaming call well inside `CLAUDE_TIMEOUT`.
+const MAX_TOKENS: u32 = 16000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CLAUDE_TIMEOUT: Duration = Duration::from_secs(300);
 const OLLAMA_TIMEOUT: Duration = Duration::from_secs(900);
@@ -1913,7 +1916,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
     #[test]
     fn a_max_tokens_reply_is_marked_as_cut_off() {
-        // A7: Claude says `stop_reason: max_tokens` when the 4000-token cap ends the summary.
+        // A7: Claude says `stop_reason: max_tokens` when the `MAX_TOKENS` cap ends the summary.
         let cut = r###"{"stop_reason":"max_tokens","content":[{"type":"text","text":"## Akcije\n- [ ] Ja: pos"}]}"###;
         let (url, _rx) = fake_server(200, cut);
         let out = block_on(summarize_claude(&url, "k", "m", "x")).unwrap();
@@ -1963,7 +1966,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         assert_eq!(req.header("content-type"), Some("application/json"));
         let body = req.json();
         assert_eq!(body["model"], "claude-sonnet-5-5");
-        assert_eq!(body["max_tokens"], 4000);
+        assert_eq!(body["max_tokens"], 16000);
         assert_eq!(body["system"], SYSTEM_PROMPT);
         assert_eq!(body["messages"][0]["role"], "user");
         assert_eq!(body["messages"][0]["content"], "poruka");
