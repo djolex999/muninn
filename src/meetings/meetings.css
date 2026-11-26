@@ -1353,3 +1353,45 @@ text.mt-map__muted,
   margin: 0;
   font-size: 12px;
 }
+
+/* Upcoming calls to pick a brief from (2026-11-26). */
+.mt-brief__calls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.mt-brief__call {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  max-width: 240px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mt-brief__call[aria-pressed="true"] {
+  border-color: var(--ink-2);
+  background: var(--fill);
+}
+
+.mt-brief__call-title {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-brief__call-date {
+  font-size: 11px;
+  color: var(--ink-3);
+}

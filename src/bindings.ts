@@ -211,6 +211,11 @@ export const commands = {
 	 *  not connected, or nothing is coming up in the next 24 hours.
 	 */
 	nextBriefEvent: (options?: InvokeOptions) => __TAURI_INVOKE<BriefEvent | null>("next_brief_event", undefined, options),
+	/**
+	 *  The calls in the next 7 days, for the Brief pane to pick from. Empty when the calendar is not
+	 *  connected (the pane asks `calendar_status` to tell the two apart).
+	 */
+	upcomingCalls: (options?: InvokeOptions) => __TAURI_INVOKE<BriefEvent[]>("upcoming_calls", undefined, options),
 	/**  Opens (or focuses) the Meetings window on the Brief pane. */
 	openBrief: (eventId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_brief", { eventId }, options),
 	/**  The brief the Meetings window was asked for before it existed (cleared on read). */

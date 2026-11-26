@@ -127,6 +127,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             calendar::connect_calendar,
             brief::get_brief,
             brief::next_brief_event,
+            brief::upcoming_calls,
             brief::open_brief,
             brief::take_pending_brief,
             watch::set_watch_mode,

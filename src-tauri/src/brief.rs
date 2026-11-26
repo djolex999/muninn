@@ -36,7 +36,11 @@ const NEXT_GRACE_SECS: i64 = 5 * 60;
 const NEXT_HORIZON_SECS: i64 = 24 * 3600;
 /// A brief asked for by id may be about an event that is already running or tomorrow's.
 const BY_ID_BEHIND_SECS: i64 = 12 * 3600;
-const BY_ID_AHEAD_SECS: i64 = 48 * 3600;
+const BY_ID_AHEAD_SECS: i64 = UPCOMING_HORIZON_SECS;
+/// The Brief pane looks this far ahead: a call days away is still worth preparing for.
+const UPCOMING_HORIZON_SECS: i64 = 7 * 24 * 3600;
+/// At most this many upcoming calls are listed.
+const UPCOMING_MAX: usize = 12;
 
 const MAX_NOTES: usize = 3;
 const MAX_COMMITMENTS: usize = 8;
@@ -338,6 +342,14 @@ impl Scheduler {
 }
 
 /// The first call-like event that has not started more than 5 minutes ago.
+/// The calls (`looks_like_call`) from now on, earliest first, at most `UPCOMING_MAX`.
+pub fn upcoming_calls_in(events: &[CalEvent], now: i64) -> Vec<&CalEvent> {
+    let mut calls: Vec<&CalEvent> = events.iter().filter(|e| looks_like_call(e) && e.start_ts >= now - NEXT_GRACE_SECS).collect();
+    calls.sort_by_key(|e| e.start_ts);
+    calls.truncate(UPCOMING_MAX);
+    calls
+}
+
 pub fn next_call(events: &[CalEvent], now: i64) -> Option<&CalEvent> {
     events
         .iter()
@@ -556,6 +568,25 @@ pub async fn next_brief_event(app: AppHandle) -> Result<Option<BriefEvent>, AppE
     .await
 }
 
+/// The calls in the next 7 days, for the Brief pane to pick from. Empty when the calendar is not
+/// connected (the pane asks `calendar_status` to tell the two apart).
+#[tauri::command]
+#[specta::specta]
+pub async fn upcoming_calls(app: AppHandle) -> Result<Vec<BriefEvent>, AppError> {
+    if !app.state::<AppState>().settings_snapshot().pre_meeting_brief {
+        return Ok(Vec::new());
+    }
+    blocking(move || {
+        let now = now_ts();
+        let events = calendar::fetch_events(now - NEXT_GRACE_SECS, now + UPCOMING_HORIZON_SECS)?;
+        Ok(upcoming_calls_in(&events, now)
+            .into_iter()
+            .map(|e| BriefEvent { event_id: e.id.clone(), title: e.title.clone(), start_iso: iso_of(e.start_ts) })
+            .collect())
+    })
+    .await
+}
+
 /// The brief for one event, or for the next call when `event_id` is `None`. `None` when the
 /// calendar is not connected or the event is gone.
 #[tauri::command]
@@ -574,7 +605,7 @@ pub fn brief_for(app: &AppHandle, event_id: Option<String>) -> Result<Option<Bri
                 .into_iter()
                 .find(|e| &e.id == id),
             None => {
-                let events = calendar::fetch_events(now - NEXT_GRACE_SECS, now + NEXT_HORIZON_SECS)?;
+                let events = calendar::fetch_events(now - NEXT_GRACE_SECS, now + UPCOMING_HORIZON_SECS)?;
                 next_call(&events, now).cloned()
             }
         };
@@ -835,6 +866,17 @@ mod tests {
         // 2027-01-15 08:30:00 UTC is 09:30 in Belgrade (CET, UTC+1).
         let ts = Belgrade.with_ymd_and_hms(2027, 1, 15, 9, 30, 0).unwrap().timestamp();
         assert_eq!(notification_body("Pripremi launch", ts), "Brief: Pripremi launch (u 09:30)");
+    }
+
+    #[test]
+    fn upcoming_calls_are_calls_only_earliest_first_and_capped() {
+        let mut alone = event("alone", "x", 60);
+        alone.url = None;
+        let mut events = vec![event("b", "x", 3 * 86_400), alone, event("a", "x", 1800), event("gone", "x", -3600)];
+        let ids: Vec<&str> = upcoming_calls_in(&events, NOW).iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"], "no solo events, nothing already over");
+        events.extend((0..20).map(|i| event(&format!("e{i}"), "x", 7200 + i)));
+        assert_eq!(upcoming_calls_in(&events, NOW).len(), UPCOMING_MAX);
     }
 
     #[test]

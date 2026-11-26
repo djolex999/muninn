@@ -165,7 +165,7 @@ export function Meetings() {
         </button>
       </nav>
 
-      {section === "brief" && <BriefPane eventId={briefEvent} onOpenNote={openNote} />}
+      {section === "brief" && <BriefPane eventId={briefEvent} onPick={setBriefEvent} onOpenNote={openNote} />}
       {section === "commitments" && <Commitments onOpenNote={openNote} />}
       {section === "digest" && (
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
