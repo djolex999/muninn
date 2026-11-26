@@ -12,12 +12,13 @@ import { Digest } from "../digest/Digest";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
 import { BriefPane } from "./BriefPane";
+import { MapPane } from "./MapPane";
 import { NoteViewPane } from "./NoteViewPane";
 import "./meetings.css";
 
 const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
 
-type Section = "meetings" | "brief" | "commitments" | "digest" | "ask";
+type Section = "meetings" | "brief" | "commitments" | "digest" | "ask" | "map";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "meetings", label: "Meetings" },
@@ -25,6 +26,7 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "commitments", label: "Commitments" },
   { id: "digest", label: "Digest" },
   { id: "ask", label: "Ask" },
+  { id: "map", label: "Map" },
 ];
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -160,6 +162,16 @@ export function Meetings() {
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
       )}
       {section === "ask" && <AskPane onOpenNote={openNote} />}
+      {section === "map" && (
+        <MapPane
+          onOpenNote={openNote}
+          onOpenCommitments={() => setSection("commitments")}
+          onSearchMeetings={(text) => {
+            setSearch(text);
+            setSection("meetings");
+          }}
+        />
+      )}
       {section === "meetings" && (
       <>
       <aside className="mt-side">
