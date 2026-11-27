@@ -72,6 +72,9 @@ pub struct Job {
     pub them_path: PathBuf,
     /// Names from the calendar invite (M24); meetings only, empty when there was no event.
     pub invited: Vec<String>,
+    /// The template the user picked by hand on the note this job replaces (a Reprocess of a note
+    /// with `template_by: user`). `None`: Huginn picks it from the transcript.
+    pub template: Option<huginn::Template>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -134,7 +137,7 @@ fn transcribe_tracks(
         report(0);
         per_track.push(transcribe(speaker, path, &mut report)?);
     }
-    Ok(transcribe::merge(per_track))
+    Ok(transcribe::merge(transcribe::drop_bleed(per_track)))
 }
 
 fn no_speech() -> AppError {
@@ -341,9 +344,9 @@ fn run_meeting(
 
     emit(Stage::Summarizing);
     // A failed summary still produces a note; its `summary_engine` is the engine that was tried.
-    let (summary_md, engine) = match summarize(&job.title, &transcript, &my_notes) {
-        Ok(s) => (s.markdown, s.engine),
-        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str()),
+    let (summary_md, engine, picked) = match summarize(&job.title, &transcript, &my_notes) {
+        Ok(s) => (s.markdown, s.engine, s.template),
+        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str(), None),
     };
 
     emit(Stage::WritingNote);
@@ -361,7 +364,15 @@ fn run_meeting(
         meta.people = people;
     }
     meta.invited.clone_from(&job.invited);
-    meta.template = huginn::pick_template(&job.title).frontmatter_value();
+    // The user's own pick survives a Reprocess. Otherwise the template Huginn named on its
+    // `Vrsta:` line, or (no such line, or no summary) the one the title picks.
+    match job.template {
+        Some(t) => {
+            meta.template = Some(t.key().to_owned());
+            meta.template_by = Some("user".to_owned());
+        }
+        None => meta.template = picked.unwrap_or_else(|| huginn::pick_template(&job.title)).frontmatter_value(),
+    }
     notes::write_note_with_notes(&settings.notes_dir()?, job.started, &meta, &summary_md, &my_lines, &transcript)
 }
 
@@ -407,6 +418,8 @@ fn wav_duration_ms(path: &Path) -> Result<u32, AppError> {
 
 struct Shared {
     cancel: AtomicBool,
+    /// True while the worker runs a job (see `work_loop`).
+    busy: AtomicBool,
     next_id: AtomicU32,
     last: Mutex<Option<PipelineUpdate>>,
     /// The kind each queued `me_path` was made as, so `reprocess` runs an idea as an idea, an
@@ -428,6 +441,7 @@ impl Shared {
     fn new() -> Self {
         Self {
             cancel: AtomicBool::new(false),
+            busy: AtomicBool::new(false),
             next_id: AtomicU32::new(1),
             last: Mutex::new(None),
             kinds: Mutex::new(HashMap::new()),
@@ -461,9 +475,19 @@ pub struct Pipeline {
 
 /// Runs every job in turn. A job that panics is reported through `failed` and the loop goes on:
 /// a dead worker would refuse every later job for the rest of the session.
-fn work_loop(rx: mpsc::Receiver<Job>, mut run: impl FnMut(&Job), mut failed: impl FnMut(&Job, String)) {
+/// `busy` is true exactly while a job runs (live transcription stays off then, so two Whisper
+/// models are never loaded at once).
+fn work_loop(
+    rx: mpsc::Receiver<Job>,
+    busy: &AtomicBool,
+    mut run: impl FnMut(&Job),
+    mut failed: impl FnMut(&Job, String),
+) {
     for job in rx {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| run(&job))) {
+        busy.store(true, Ordering::SeqCst);
+        let outcome = catch_unwind(AssertUnwindSafe(|| run(&job)));
+        busy.store(false, Ordering::SeqCst);
+        if let Err(payload) = outcome {
             let detail = payload
                 .downcast_ref::<&str>()
                 .map(|s| (*s).to_owned())
@@ -484,6 +508,7 @@ impl Pipeline {
             .spawn(move || {
                 work_loop(
                     rx,
+                    &worker_shared.busy,
                     |job| {
                         worker_shared.cancel.store(false, Ordering::SeqCst);
                         process(&app, &worker_shared, job);
@@ -541,6 +566,7 @@ impl Pipeline {
                 me_path,
                 them_path,
                 invited,
+                template: None,
             })
             .map_err(|_| AppError::Internal {
                 message: "pipeline worker is gone".to_owned(),
@@ -611,6 +637,11 @@ impl Pipeline {
         self.shared.cancel.store(true, Ordering::SeqCst);
     }
 
+    /// True while a note is being made (a new one, a Reprocess, a voice comment).
+    pub fn is_busy(&self) -> bool {
+        self.shared.busy.load(Ordering::SeqCst)
+    }
+
     pub fn last_update(&self) -> Option<PipelineUpdate> {
         self.shared.last.lock().ok().and_then(|g| g.clone())
     }
@@ -670,11 +701,22 @@ fn vir_title(path: &Path, fallback: &str) -> String {
         .to_owned()
 }
 
+/// The template the user picked by hand on `note` (`template_by: user`), if any. An unreadable
+/// note has none: Huginn picks again.
+fn hand_picked_template(note: &Path) -> Option<huginn::Template> {
+    let meta = notes::read_note(note).ok()?.meta;
+    (meta.template_by.as_deref() == Some("user")).then(|| huginn::Template::from_key(meta.template.as_deref()))
+}
+
 fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let mut emit = |stage: Stage| publish(app, shared, job, stage);
     // Taken up front: whatever ends this job early (no model, a failure, a cancel) leaves the old
     // note alone and frees the recording for another reprocess.
     let replaces = shared.replacements.lock().ok().and_then(|mut r| r.remove(&job.me_path));
+    let job = &Job {
+        template: replaces.as_deref().and_then(hand_picked_template),
+        ..job.clone()
+    };
     emit(Stage::AudioSaved);
 
     let models_dir = match models::models_dir(app) {
@@ -755,8 +797,8 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             date,
             my_notes,
             &job.invited,
-            // The same pick `run_meeting` writes to the note's frontmatter (M25).
-            huginn::pick_template(title),
+            // The user's pick on the note being reprocessed; otherwise Huginn picks (M25).
+            job.template,
         ))?;
         *raw_summary.borrow_mut() = Some(summary.markdown.clone());
         Ok(summary)
@@ -997,6 +1039,7 @@ mod tests {
             me_path: me,
             them_path: them,
             invited: Vec::new(),
+            template: None,
         }
     }
 
@@ -1032,6 +1075,7 @@ mod tests {
         Summary {
             markdown: "## Sažetak\n\nTekst.".to_owned(),
             engine: "claude",
+            template: None,
         }
     }
 
@@ -1160,6 +1204,57 @@ mod tests {
         assert_eq!(notes::parse_note(&with).unwrap().meta.template.as_deref(), Some("sales"));
         std::fs::remove_dir_all(&a).unwrap();
         std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    /// Huginn's own pick (the `Vrsta:` line) wins over the title; the user's pick on a reprocessed
+    /// note wins over both and is written as the user's.
+    #[test]
+    fn huginns_pick_is_written_and_a_hand_pick_beats_it() {
+        let (a, b, c) = (temp_dir("pick-a"), temp_dir("pick-b"), temp_dir("pick-c"));
+        let interview = |_: &str, _: &str, _: &[ParsedNoteLine]| {
+            Ok(Summary { template: Some(huginn::Template::Interview), ..ok_summary() })
+        };
+        let sales_job = Job { title: "Demo za Rivian".to_owned(), ..job(&a, true) };
+        let text = std::fs::read_to_string(run_job(&sales_job, &settings(&a), &mut fake, &interview, &mut |_| {}).unwrap()).unwrap();
+        assert!(text.contains("url: null\ntemplate: interview\n---\n"), "{text}");
+
+        // Huginn picking General writes no key, even when the title would have said sales.
+        let general = |_: &str, _: &str, _: &[ParsedNoteLine]| {
+            Ok(Summary { template: Some(huginn::Template::General), ..ok_summary() })
+        };
+        let sales_job = Job { title: "Demo za Rivian".to_owned(), ..job(&b, true) };
+        let text = std::fs::read_to_string(run_job(&sales_job, &settings(&b), &mut fake, &general, &mut |_| {}).unwrap()).unwrap();
+        assert!(!text.contains("template"), "{text}");
+
+        let mine = Job { template: Some(huginn::Template::General), ..job(&c, true) };
+        let text = std::fs::read_to_string(run_job(&mine, &settings(&c), &mut fake, &interview, &mut |_| {}).unwrap()).unwrap();
+        assert!(text.contains("url: null\ntemplate: general\ntemplate_by: user\n---\n"), "{text}");
+        for d in [a, b, c] {
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_a_template_the_user_picked_is_kept_for_a_reprocess() {
+        let dir = temp_dir("hand-picked");
+        let started = started_from_raw_name(Path::new("2026-11-19_0900_me.wav")).unwrap();
+        let base = NoteMeta::meeting("T", started, 1, "sr", Some("claude"), false);
+        let write = |name: &str, meta: &NoteMeta| {
+            let sub = dir.join(name);
+            std::fs::create_dir_all(&sub).unwrap();
+            notes::write_note(&sub, started, meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap()
+        };
+        let plain = write("plain", &base);
+        let huginns = write("huginn", &NoteMeta { template: Some("sales".to_owned()), ..base.clone() });
+        let users = write(
+            "user",
+            &NoteMeta { template: Some("general".to_owned()), template_by: Some("user".to_owned()), ..base.clone() },
+        );
+        assert_eq!(hand_picked_template(&plain), None);
+        assert_eq!(hand_picked_template(&huginns), None, "Huginn's pick may change on a reprocess");
+        assert_eq!(hand_picked_template(&users), Some(huginn::Template::General));
+        assert_eq!(hand_picked_template(&dir.join("missing.md")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1536,6 +1631,7 @@ mod tests {
         let mut failed = Vec::new();
         work_loop(
             rx,
+            &AtomicBool::new(false),
             |job| {
                 assert!(job.title != "boom", "simulated crash in the job");
                 ran.push(job.title.clone());
@@ -1547,6 +1643,31 @@ mod tests {
         assert_eq!(failed[0].0, "boom");
         assert!(failed[0].1.contains("simulated crash"), "{}", failed[0].1);
         assert!(failed[0].1.contains("audio is kept"), "{}", failed[0].1);
+    }
+
+    #[test]
+    fn work_loop_marks_busy_only_while_running() {
+        let (pipeline, rx) = test_pipeline();
+        let started = chrono::Utc::now().fixed_offset();
+        for title in ["fine", "boom"] {
+            pipeline
+                .enqueue(JobKind::Meeting, title.to_owned(), started, 1, PathBuf::from(title), PathBuf::new())
+                .unwrap();
+        }
+        drop(pipeline);
+        let busy = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        work_loop(
+            rx,
+            &busy,
+            |job| {
+                seen.push(busy.load(Ordering::SeqCst));
+                assert!(job.title != "boom", "simulated crash");
+            },
+            |_, _| {},
+        );
+        assert_eq!(seen, [true, true]);
+        assert!(!busy.load(Ordering::SeqCst), "a panicking job leaves it false too");
     }
 
     #[test]
@@ -1578,6 +1699,7 @@ mod tests {
             // An idea has no system track: this file never exists.
             them_path: dir.join("2026-11-19_1030_them.wav"),
             invited: Vec::new(),
+            template: None,
         }
     }
 
@@ -1604,6 +1726,7 @@ mod tests {
             me_path: wav,
             them_path: dir.join("none.wav"),
             invited: Vec::new(),
+            template: None,
         }
     }
 
@@ -1628,6 +1751,7 @@ mod tests {
                 Ok(Summary {
                     markdown: "Naslov: Naplata po satu\n\n## What\nX\n\n## Next step\nNema.".to_owned(),
                     engine: "claude",
+                    template: None,
                 })
             },
             &mut |s| stages.push(s),
@@ -1735,7 +1859,7 @@ mod tests {
             &no_summary,
             &|what, title, transcript| {
                 assert_eq!((what, title, transcript), (Shape::Moment, "Karpathy talk", ""));
-                Ok(Summary { markdown: "Slajd o agentima.".to_owned(), engine: "claude" })
+                Ok(Summary { markdown: "Slajd o agentima.".to_owned(), engine: "claude", template: None })
             },
             &mut |s| stages.push(s),
         )
@@ -1765,7 +1889,7 @@ mod tests {
             &no_summary,
             &|what, title, _| {
                 assert_eq!((what, title), (Shape::Moment, "Karpathy talk"));
-                Ok(Summary { markdown: "Govori o agentima.".to_owned(), engine: "claude" })
+                Ok(Summary { markdown: "Govori o agentima.".to_owned(), engine: "claude", template: None })
             },
             &mut |_| {},
         )

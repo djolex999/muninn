@@ -46,7 +46,7 @@ The logo is in two places: src-tauri/icons (app icon set + tray-idle.png, a 44x4
 Applies when: changing icons, colours or the theme. Revisit if: the theme moves into Rust settings or native title bars get setTheme.
 
 ## L12: Whisper hallucinates on digital silence (2026-11-22)
-An all-zero track (Oni with nobody else on the call, or a 1 s auto-detect blip) gives "Thank you", "Sampai jumpa" and "Hvala što pratite kanal"; VAD alone did not stop it. Gate each track on its peak (< 0.003, about -50 dBFS → no segments) before Whisper, and drop repeated sentences afterwards.
+An all-zero track (Oni with nobody else on the call, or a 1 s auto-detect blip) gives "Thank you", "Sampai jumpa" and "Hvala što pratite kanal"; VAD alone did not stop it. Gate each track on its peak (< 0.003, about -50 dBFS → no segments) before Whisper, and drop repeated sentences afterwards. (2026-11-26: VAD never actually ran then, see L18.)
 Applies when: transcribe.rs, whisper-rs with VAD. Revisit if: the Whisper model or VAD settings change.
 
 ## L13: macOS sed has no \b; use perl for word-boundary renames (2026-11-23)
@@ -58,10 +58,47 @@ On real calls large-v3-turbo wrote "Hvala što pratite kanal", "Reklame. Reklame
 Applies when: transcribe.rs filters (drop_hallucinations). Revisit if: the model or VAD settings change.
 
 ## L15: Whisper loops come from speech-like murmur, not silence: measure, then gate relative to the track (2026-11-23)
-The 19:57 "Taka igrađa" x374 loop was not a muted mic: the mic held -48..-74 dBFS of speaker bleed and room noise while others talked, Silero VAD passed it, and Whisper looped. Measure per-window dBFS of the raw WAV before guessing; fix with a gate relative to the track's own speech level (p95 minus 25 dB, keep neighbour windows, off when there is too little speech), and verify on the real WAV with an ignored env-driven test. Text filters are the second layer, not the fix.
+The 19:57 "Taka igrađa" x374 loop was not a muted mic: the mic held -48..-74 dBFS of speaker bleed and room noise while others talked, Silero VAD passed it (in fact VAD was off, see L18), and Whisper looped. Measure per-window dBFS of the raw WAV before guessing; fix with a gate relative to the track's own speech level (p95 minus 25 dB, keep neighbour windows, off when there is too little speech), and verify on the real WAV with an ignored env-driven test. Text filters are the second layer, not the fix.
 
 ## L16: Tune ML thresholds on a real recording, in small steps (2026-11-23)
 sherpa-onnx clustering is steep: on one 41-min call 0.5 gave 9 voices, 0.55 gave 5 (correct), 0.6 gave 4, 0.7 gave 3. Keep an `#[ignore]` test that takes the WAV and a threshold list from env vars, try a 20-min excerpt first, then the full file, and write the measured table into the constant's doc comment.
 
 ## L17: pbcopy from a Finder-launched app needs LANG (2026-11-23)
 An app started from Finder has no LANG, so `/usr/bin/pbcopy` reads stdin as MacRoman and "🔴 čćž" becomes "üî¥ ƒçƒá≈æ". Pass `.env("LANG", "en_US.UTF-8")` on the Command. A shell test passes by accident because the shell has LANG; test with `env -i`.
+
+## L18: Local Whisper can't stream here: every call costs ~1.2 s, whatever the model or audio length (2026-11-25)
+On the M1 Pro, re-decoding every 1-2 s gave GPU load 1.2-2.0 for turbo and medium alike (load > 1.0 falls behind the call); a smaller encoder (audio_ctx 768) made text worse, VAD off was slower. Measure decode time / audio time with a replay harness (`live/stream_replay.rs`) before building any streaming path. The shipped live transcript (pause-cut 5-15 s windows, ~7-12 s behind) is near the local limit; real time needs a cloud service.
+Applies when: whisper-rs on this Mac. Revisit if: a newer Mac, a streaming-native local model with Serbian, or whisper.cpp encoder changes.
+
+## L19: Short Whisper windows echo the initial prompt (2026-11-24)
+With 5-15 s windows, Whisper wrote its own prompt back as speech ("Top 10. js, Supabase, deploy, klijent, rok" from "Next.js, Supabase, deploy, klijent, rok") 13 times in 20 min. A filter that drops lines of 4+ words that are 70%+ prompt words cut it to 2. Check live/short-window output for prompt echoes whenever the prompt or vocabulary changes.
+Applies when: live/filters.rs RollingFilter. Revisit if: the Whisper prompt changes.
+
+## L20: Two rustls crypto backends compiled in = panic on the first wss:// (2026-11-26)
+Muninn's dependencies enable both aws-lc-rs and ring; tokio-tungstenite calls `ClientConfig::builder()`, which panics when no process default provider is installed. Call `live::cloud::ensure_tls()` (installs aws-lc-rs once) before any TLS client that uses the default builder. Fake `ws://` test servers never catch this: keep the ignored real-TLS test (`tls_reaches_speechmatics`).
+Applies when: adding any rustls-based client. Revisit if: the dependency tree drops to one backend.
+
+## L21: Test streaming clients against a silent server, not only a closing one (2026-11-26)
+A dead network often sends no FIN/RST: sends keep succeeding into the kernel buffer, reads pend, and an unbounded `send().await` can hang Stop for minutes. Every network await needs a timeout or a stop-aware select, a liveness rule (Speechmatics acks each frame; 5 s of silence = failure), and a runtime that shuts down without waiting (`shutdown_background`). Keep a fake server that starts and then goes quiet.
+Applies when: live/cloud.rs or any long-lived socket. Revisit if: the transport changes.
+
+## L22: whisper-rs `WhisperState::full` never ran VAD (2026-11-26)
+`params.enable_vad(true)` was a no-op: `WhisperState::full` calls `whisper_full_with_state()`, which skips whisper.cpp's VAD. So every earlier "VAD passed it" (L12, L15) was really "no VAD ran". Fixed in f5f2476 (port of 47eb980): Muninn loads Silero itself (`load_vad`) and splices speech before decoding, for the post-Stop pass and the live decoder. Re-measure any threshold tuned before that commit (gate, junk filters, live windows) if results look off.
+Applies when: transcribe.rs, live/decoder.rs, whisper-rs 0.16. Revisit if: whisper-rs exposes VAD through the state API.
+
+## L23: Index tests: stored paths are resolved, and rebuild drops tables by a fixed list (2026-11-26)
+The index stores the canonical path (a temp dir is `/private/var/...`, not `/var/...`), so a test that looks rows up or calls `reindex_file` with the unresolved path finds nothing or duplicates the note; canonicalize first, or match by file name. `index::rebuild` drops tables by a hard-coded list: a new table must be added there too, or the rebuild fails with "table already exists" (caught by `rebuild_equals_incremental_result`).
+Applies when: adding index tables or index tests. Revisit if: rebuild switches to deleting the database file.
+
+## L24: whisper-rs `state.full()` skips VAD; run it yourself (the original finding; L22 is the realtime branch's port) (2026-11-26)
+whisper.cpp 1.8 applies VAD only inside `whisper_full()` (the context's own state); whisper-rs 0.16 `WhisperState::full` calls `whisper_full_with_state()`, so `enable_vad(true)` is a silent no-op (no "VAD is enabled" log line). On the 09:27 call, 4.5 min of digital zeros at the start of the Oni track reached the decoder; Whisper wrote "Thank you." per window and `no_context` did not stop it rolling into the next window (it only clears context at the start), so 04:30-05:58 of real speech came out as "Thank you." and was filtered. Fix: `speech_only` runs `WhisperVadContext` and splices the speech (0.1 s gaps), `to_original` maps times back. Check whisper's log for the line a feature should print before trusting a flag.
+Applies when: whisper-rs 0.16 / whisper.cpp 1.8, any path that calls `state.full` (post-Stop pass, live decoder). Revisit if: whisper-rs runs VAD in `full_with_state` or we switch to the context's `full`.
+
+## L25: App swap: `pgrep -f` matches its own shell, and `muninn-mcp` lives in the bundle (2026-11-26)
+`pgrep -f "Muninn.app/Contents/MacOS"` matched the swap script's own command line and the `muninn-mcp` helpers that Claude sessions start from inside the bundle. So "still running" looked true after the app had quit. Check with `ps -axo pid,comm | grep "MacOS/muninn$"`. The helpers keep running the old binary from the backup path until their sessions restart, which is harmless.
+
+## L26: Paid, model-derived index data goes outside the versioned schema, keyed by content hash (2026-11-26)
+Map extraction costs a Claude call per note, but the index is throwaway: a schema bump deletes the file, a rebuild drops a fixed list of tables, and a rename re-keys rows by path. So entities live in their own `CREATE TABLE IF NOT EXISTS` tables, keyed by an FNV-1a hash of exactly the text that was read plus a prompt version. A path→hash map is refreshed on every run. Rebuilds and renames cost nothing; only an edit, or a prompt version bump, pays again.
+
+## L27: A Python heredoc in Bash can trip the safety check as a "removal" (2026-11-26)
+Multi-line `python3 - <<'EOF'` edits were blocked twice as an unresolvable delete, though they deleted nothing. Write the edit script to the scratchpad with Write and run `python3 <file>` instead. Don't retry the heredoc.

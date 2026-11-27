@@ -3,6 +3,8 @@ use std::sync::Mutex;
 
 use crate::capture::session::Active;
 use crate::consent::InPersonRun;
+use crate::live::ask::LiveAsk;
+use crate::live::LiveRun;
 use crate::error::AppError;
 use crate::models::DownloadControl;
 use crate::notepad::Notepad;
@@ -15,6 +17,10 @@ use crate::watch::WatchState;
 /// App-wide state. Recording lives here, in Rust; the webview is only a view of it.
 pub struct AppState {
     pub recording: Mutex<Option<Active>>,
+    /// The live transcript of the meeting that records now, if it is on.
+    pub live: Mutex<Option<LiveRun>>,
+    /// Live Huginn: one press at a time, and the recording's running cost.
+    pub live_ask: LiveAsk,
     pub download: DownloadControl,
     pub pipeline: Pipeline,
     /// The saved settings; the recorder, pipeline and summarizer read from here.
@@ -43,6 +49,8 @@ impl AppState {
     pub fn new(pipeline: Pipeline, settings: Settings) -> Self {
         Self {
             recording: Mutex::new(None),
+            live: Mutex::new(None),
+            live_ask: LiveAsk::default(),
             download: DownloadControl::default(),
             pipeline,
             settings: Mutex::new(settings),

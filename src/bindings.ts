@@ -38,6 +38,38 @@ export const commands = {
 	notepadAddMoment: (options?: InvokeOptions) => __TAURI_INVOKE<NoteLine_Serialize>("notepad_add_moment", undefined, options),
 	/**  All lines so far, so a re-opened window restores its state. */
 	notepadLines: (options?: InvokeOptions) => __TAURI_INVOKE<NoteLine_Serialize[]>("notepad_lines", undefined, options),
+	/**
+	 *  The live transcript so far (empty when live is off or nothing records), so a re-opened
+	 *  notepad restores the drawer.
+	 */
+	liveLines: (options?: InvokeOptions) => __TAURI_INVOKE<LiveLine[]>("live_lines", undefined, options),
+	/**  Which live transcript runs and what the cloud one has cost so far. */
+	liveStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LiveStatus | null>("live_status", undefined, options),
+	/**  People and projects for the Map search (`limit` 20). Read-only. */
+	mapCenters: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<MapCenter[]>("map_centers", { query }, options),
+	/**  The map around one person or project. Read-only. */
+	mapFor: (center: MapCenter, options?: InvokeOptions) => __TAURI_INVOKE<MapView_Serialize>("map_for", { center }, options),
+	/**  The whole map as a graph. Read-only. */
+	mapGraph: (options?: InvokeOptions) => __TAURI_INVOKE<Graph_Serialize>("map_graph", undefined, options),
+	/**  "Read new notes now" on the map: one run of the background job; returns how many were read. */
+	mapReadNow: (options?: InvokeOptions) => __TAURI_INVOKE<number>("map_read_now", undefined, options),
+	/**
+	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
+	 *  that records now.
+	 */
+	setLiveTranscript: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_live_transcript", { on }, options),
+	/**  Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same). */
+	huginnLive: (wantsCatchUp: boolean, options?: InvokeOptions) => __TAURI_INVOKE<LiveAnswer>("huginn_live", { wantsCatchUp }, options),
+	/**  The brief of the calendar event this meeting recording belongs to, for the live notepad. */
+	currentBrief: (options?: InvokeOptions) => __TAURI_INVOKE<Brief_Serialize | null>("current_brief", undefined, options),
+	/**  Huginn's answers and cost so far in this recording, for a notepad opened mid-call. */
+	liveHuginnState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveHuginnState>("live_huginn_state", undefined, options),
+	/**  One message to Huginn from the chat window; returns his answer. */
+	huginnChat: (question: string, options?: InvokeOptions) => __TAURI_INVOKE<ChatTurn>("huginn_chat", { question }, options),
+	/**  The chat so far (a window opened mid-call restores it). */
+	huginnChatState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveChat_Serialize>("huginn_chat_state", undefined, options),
+	/**  Huginn looks at the call on his own (Auto in the Huginn window); true when he said something. */
+	huginnNudge: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("huginn_nudge", undefined, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -68,6 +100,10 @@ export const commands = {
 	/**  Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread. */
 	hasClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_claude_key", undefined, options),
 	clearClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_claude_key", undefined, options),
+	/**  Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned. */
+	setSpeechmaticsKey: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_speechmatics_key", { key }, options),
+	hasSpeechmaticsKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_speechmatics_key", undefined, options),
+	clearSpeechmaticsKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_speechmatics_key", undefined, options),
 	/**
 	 *  Summarizes the transcript stored in the note again and replaces the note's summary. On
 	 *  failure the note is untouched and the error is returned. `template` (M25) is the one the user
@@ -205,6 +241,11 @@ export const commands = {
 	 *  not connected, or nothing is coming up in the next 24 hours.
 	 */
 	nextBriefEvent: (options?: InvokeOptions) => __TAURI_INVOKE<BriefEvent | null>("next_brief_event", undefined, options),
+	/**
+	 *  The calls in the next 7 days, for the Brief pane to pick from. Empty when the calendar is not
+	 *  connected (the pane asks `calendar_status` to tell the two apart).
+	 */
+	upcomingCalls: (options?: InvokeOptions) => __TAURI_INVOKE<BriefEvent[]>("upcoming_calls", undefined, options),
 	/**  Opens (or focuses) the Meetings window on the Brief pane. */
 	openBrief: (eventId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_brief", { eventId }, options),
 	/**  The brief the Meetings window was asked for before it existed (cleared on read). */
@@ -232,6 +273,14 @@ export const events = {
 	downloadProgress: makeEvent<DownloadProgress, DownloadProgress>("download-progress"),
 	inPersonRequested: makeEvent<InPersonRequested, InPersonRequested>("in-person-requested"),
 	levels: makeEvent<Levels, Levels>("levels"),
+	liveChat: makeEvent<LiveChat_Serialize, LiveChat_Deserialize>("live-chat"),
+	liveHuginn: makeEvent<LiveHuginn_Serialize, LiveHuginn_Deserialize>("live-huginn"),
+	liveLine: makeEvent<LiveLine, LiveLine>("live-line"),
+	liveLineExtended: makeEvent<LiveLineExtended, LiveLineExtended>("live-line-extended"),
+	liveNotice: makeEvent<LiveNotice, LiveNotice>("live-notice"),
+	livePartial: makeEvent<LivePartial, LivePartial>("live-partial"),
+	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
+	mapUpdated: makeEvent<MapUpdated, MapUpdated>("map-updated"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
@@ -264,7 +313,9 @@ export type Answer = {
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
 export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
 
-export type AppWindow = "meetings" | "settings" | "notepad";
+export type AppWindow = "meetings" | "settings" | "notepad" | 
+/**  The Huginn chat during a call. */
+"huginn";
 
 export type Brief = Brief_Serialize | Brief_Deserialize;
 
@@ -331,6 +382,17 @@ export type Brief_Serialize = {
 export type CalAuth = "NotDetermined" | "Authorized" | 
 /**  Denied, restricted, or write-only (which cannot read events). */
 "Denied";
+
+export type ChatRole = "User" | "Huginn";
+
+export type ChatTurn = {
+	role: ChatRole,
+	text: string,
+	/**  Recording time when it was said. */
+	at_ms: number,
+	/**  Huginn spoke up on his own (no question before it). */
+	proactive: boolean,
+};
 
 /**  A note an answer cites. `date` is the note's ISO date. */
 export type Citation = {
@@ -467,6 +529,53 @@ export type DownloadProgress = {
 	done: boolean,
 };
 
+export type Graph = Graph_Serialize | Graph_Deserialize;
+
+export type GraphEdge = {
+	source: string,
+	target: string,
+};
+
+export type GraphNode = GraphNode_Serialize | GraphNode_Deserialize;
+
+export type GraphNode_Deserialize = {
+	id: string,
+	kind: NodeKind,
+	label: string,
+	/**  Meetings it came up in (1 for a meeting). */
+	weight: number,
+	/**  A meeting's date (RFC 3339); the newest meeting it came up in for the others. */
+	date_iso: string,
+	/**  A meeting's note path. */
+	path?: string | null,
+};
+
+export type GraphNode_Serialize = {
+	id: string,
+	kind: NodeKind,
+	label: string,
+	/**  Meetings it came up in (1 for a meeting). */
+	weight: number,
+	/**  A meeting's date (RFC 3339); the newest meeting it came up in for the others. */
+	date_iso: string,
+	/**  A meeting's note path. */
+	path: string | null,
+};
+
+export type Graph_Deserialize = {
+	nodes: GraphNode_Deserialize[],
+	edges: GraphEdge[],
+	/**  Notes Huginn has not read yet (the map fills in as he does). */
+	unread: number,
+};
+
+export type Graph_Serialize = {
+	nodes: GraphNode_Serialize[],
+	edges: GraphEdge[],
+	/**  Notes Huginn has not read yet (the map fills in as he does). */
+	unread: number,
+};
+
 /**  "Ask and record" was chosen for an in-person event. M10 consumes it. */
 export type InPersonRequested = {
 	title: string,
@@ -504,6 +613,209 @@ export type Levels = {
 };
 
 export type LineKind = "Text" | "Moment";
+
+export type LiveAnswer = {
+	items: LiveItem[],
+	input_tokens: number,
+	output_tokens: number,
+	/**  False: Huginn answered from the brief and notes only (live off or paused). */
+	transcript_available: boolean,
+};
+
+/**  The Huginn chat window's state: the conversation so far, what is being answered, the cost. */
+export type LiveChat = LiveChat_Serialize | LiveChat_Deserialize;
+
+/**  The Huginn chat window's state: the conversation so far, what is being answered, the cost. */
+export type LiveChat_Deserialize = {
+	turns: ChatTurn[],
+	/**  The message being answered now (shown greyed until the answer lands). */
+	pending?: string | null,
+	error?: string | null,
+	/**  All of Huginn this recording (cards and chat), estimated. */
+	cost_usd: number | null,
+};
+
+/**  The Huginn chat window's state: the conversation so far, what is being answered, the cost. */
+export type LiveChat_Serialize = {
+	turns: ChatTurn[],
+	/**  The message being answered now (shown greyed until the answer lands). */
+	pending: string | null,
+	error: string | null,
+	/**  All of Huginn this recording (cards and chat), estimated. */
+	cost_usd: number | null,
+};
+
+/**
+ *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
+ *  whether the press came from the shortcut or the button.
+ */
+export type LiveHuginn = LiveHuginn_Serialize | LiveHuginn_Deserialize;
+
+/**  What a notepad opened mid-call restores: the answers so far (newest first) and the cost. */
+export type LiveHuginnState = {
+	items: LiveItem[],
+	presses: number,
+	cost_usd: number | null,
+	/**  False when the latest answer came from the brief and notes only. */
+	transcript_available: boolean,
+};
+
+/**
+ *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
+ *  whether the press came from the shortcut or the button.
+ */
+export type LiveHuginn_Deserialize = {
+	thinking: boolean,
+	answer?: LiveAnswer | null,
+	error?: string | null,
+	presses: number,
+	/**  Estimated, from the token counts Claude reports and the model's list price. */
+	cost_usd: number | null,
+};
+
+/**
+ *  Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
+ *  whether the press came from the shortcut or the button.
+ */
+export type LiveHuginn_Serialize = {
+	thinking: boolean,
+	answer: LiveAnswer | null,
+	error: string | null,
+	presses: number,
+	/**  Estimated, from the token counts Claude reports and the model's list price. */
+	cost_usd: number | null,
+};
+
+export type LiveItem = {
+	kind: LiveKind,
+	text: string,
+};
+
+export type LiveKind = "CatchUp" | "OpenQuestion" | "Promise" | "Reminder";
+
+/**  One live transcript line, in session time. Also the event the notepad listens to. */
+export type LiveLine = {
+	/**  "Ja" or "Oni". */
+	speaker: string,
+	start_ms: number,
+	end_ms: number,
+	text: string,
+};
+
+/**  A cloud line grew: the line of `speaker` that starts at `start_ms` now reads `text`. */
+export type LiveLineExtended = {
+	speaker: string,
+	start_ms: number,
+	end_ms: number,
+	text: string,
+};
+
+/**  A one-line note for the drawer ("Cloud transcript stopped (...); switching to local"). */
+export type LiveNotice = {
+	text: string,
+};
+
+/**  Words still being heard (cloud only). Not stored; the newest per speaker replaces the last. */
+export type LivePartial = {
+	speaker: string,
+	start_ms: number,
+	text: string,
+};
+
+/**  Live was off between these session times (the previous note was being made). */
+export type LivePaused = {
+	from_ms: number,
+	to_ms: number,
+};
+
+/**  Where the live transcript comes from (spec 2026-11-25). Cloud is opt-in. */
+export type LiveSource = 
+/**  Whisper on this Mac, 7 to 12 s behind. */
+"Local" | 
+/**  Speechmatics (EU), about 1 s behind; call audio leaves the Mac while recording. */
+"Cloud";
+
+/**  What the drawer footer shows. */
+export type LiveStatus = {
+	/**  "local" or "cloud". */
+	source: string,
+	cost_usd: number | null,
+	/**  Notices so far (oldest first), for a drawer opened after they were sent. */
+	notices: string[],
+};
+
+export type MapCenter = {
+	kind: MapCenterKind,
+	name: string,
+	meetings: number,
+};
+
+export type MapCenterKind = "Person" | "Project";
+
+export type MapMeeting = {
+	path: string,
+	title: string,
+	date_iso: string,
+	/**  The meeting's other people (the center left out), for the chips. */
+	people: string[],
+};
+
+export type MapOpenItem = MapOpenItem_Serialize | MapOpenItem_Deserialize;
+
+export type MapOpenItem_Deserialize = {
+	kind: MapOpenKind,
+	/**  "Ja: …" / "Oni: …" for actions, the question as written otherwise. */
+	text: string,
+	note_path: string,
+	note_title: string,
+	/**  Set for actions: what `tick_commitment` needs (line and the text as written in the note). */
+	line_no?: number | null,
+	action_text?: string | null,
+	due_iso?: string | null,
+	overdue_days?: number | null,
+};
+
+export type MapOpenItem_Serialize = {
+	kind: MapOpenKind,
+	/**  "Ja: …" / "Oni: …" for actions, the question as written otherwise. */
+	text: string,
+	note_path: string,
+	note_title: string,
+	/**  Set for actions: what `tick_commitment` needs (line and the text as written in the note). */
+	line_no: number | null,
+	action_text: string | null,
+	due_iso: string | null,
+	overdue_days: number | null,
+};
+
+export type MapOpenKind = "Action" | "Question";
+
+/**  Sent after a background run read something, so an open map refreshes. */
+export type MapUpdated = {
+	read: number,
+};
+
+export type MapView = MapView_Serialize | MapView_Deserialize;
+
+export type MapView_Deserialize = {
+	center: MapCenter,
+	/**  Above a person: their most frequent hand-set project, if any. */
+	project?: string | null,
+	meetings: MapMeeting[],
+	open: MapOpenItem_Deserialize[],
+	more_meetings: number,
+	more_open: number,
+};
+
+export type MapView_Serialize = {
+	center: MapCenter,
+	/**  Above a person: their most frequent hand-set project, if any. */
+	project: string | null,
+	meetings: MapMeeting[],
+	open: MapOpenItem_Serialize[],
+	more_meetings: number,
+	more_open: number,
+};
 
 export type ModelsStatus = {
 	turbo_present: boolean,
@@ -549,6 +861,8 @@ export type MomentSaved_Serialize = {
 	wav_path: string,
 	seconds: number,
 };
+
+export type NodeKind = "Meeting" | "Person" | "Company" | "Project" | "Topic";
 
 export type NoteLine = NoteLine_Serialize | NoteLine_Deserialize;
 
@@ -1009,6 +1323,12 @@ export type Settings_Deserialize = {
 	 *  (the user). Filled into the system prompts by `huginn::with_user`.
 	 */
 	user_name?: string,
+	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
+	live_transcript?: boolean,
+	/**  Asks Huginn during a meeting recording (registered only while one runs). */
+	live_shortcut?: string,
+	/**  Local Whisper or Speechmatics for the live transcript; applies from the next recording. */
+	live_source?: LiveSource,
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -1070,6 +1390,12 @@ export type Settings_Serialize = {
 	 *  (the user). Filled into the system prompts by `huginn::with_user`.
 	 */
 	user_name: string,
+	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
+	live_transcript: boolean,
+	/**  Asks Huginn during a meeting recording (registered only while one runs). */
+	live_shortcut: string,
+	/**  Local Whisper or Speechmatics for the live transcript; applies from the next recording. */
+	live_source: LiveSource,
 };
 
 export type Speaker = "Me" | "Others" | 

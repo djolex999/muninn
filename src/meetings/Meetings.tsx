@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { commands, events, type NoteListItem_Serialize } from "../bindings";
+import { type MapCenter, commands, events, type NoteListItem_Serialize } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import {
   actionLabel,
@@ -12,13 +12,15 @@ import { Digest } from "../digest/Digest";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
 import { BriefPane } from "./BriefPane";
+import { GraphPane } from "./GraphPane";
+import { MapPane } from "./MapPane";
 import { NoteViewPane } from "./NoteViewPane";
 import { PeopleSection } from "./PersonPane";
 import "./meetings.css";
 
 const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
 
-type Section = "meetings" | "brief" | "people" | "commitments" | "digest" | "ask";
+type Section = "meetings" | "brief" | "people" | "commitments" | "digest" | "ask" | "map";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "meetings", label: "Meetings" },
@@ -27,6 +29,7 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "commitments", label: "Commitments" },
   { id: "digest", label: "Digest" },
   { id: "ask", label: "Ask" },
+  { id: "map", label: "Map" },
 ];
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -55,6 +58,10 @@ export function Meetings() {
   const query = useDebounced(search, 200);
   const [selected, setSelected] = useState<string | null>(null);
   const [section, setSection] = useState<Section>("meetings");
+  // The map's center survives opening a note and coming back (review M7).
+  const [mapCenter, setMapCenter] = useState<MapCenter | null>(null);
+  // The whole graph by default; one person's meetings and open items when picked from it.
+  const [mapMode, setMapMode] = useState<"graph" | "person">("graph");
   const searchRef = useRef<HTMLInputElement>(null);
   // The calendar event the Brief pane shows; null is the next upcoming call.
   const [briefEvent, setBriefEvent] = useState<string | null>(null);
@@ -156,15 +163,41 @@ export function Meetings() {
             {s.label}
           </button>
         ))}
+        {/* In the nav, so it is there in every section, not only next to the meeting list. */}
+        <button className="mt-nav__item mt-nav__settings" onClick={() => void commands.openWindow("settings")}>
+          Settings
+        </button>
       </nav>
 
-      {section === "brief" && <BriefPane eventId={briefEvent} onOpenNote={openNote} />}
+      {section === "brief" && <BriefPane eventId={briefEvent} onPick={setBriefEvent} onOpenNote={openNote} />}
       {section === "people" && <PeopleSection selected={person} onSelect={setPerson} onOpenNote={openNote} />}
       {section === "commitments" && <Commitments onOpenNote={openNote} />}
       {section === "digest" && (
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
       )}
       {section === "ask" && <AskPane onOpenNote={openNote} />}
+      {section === "map" && mapMode === "graph" && (
+        <GraphPane
+          onOpenNote={openNote}
+          onFocusPerson={(name) => {
+            setMapCenter({ kind: "Person", name, meetings: 0 });
+            setMapMode("person");
+          }}
+        />
+      )}
+      {section === "map" && mapMode === "person" && (
+        <MapPane
+          onBack={() => setMapMode("graph")}
+          center={mapCenter}
+          onCenter={setMapCenter}
+          onOpenNote={openNote}
+          onOpenCommitments={() => setSection("commitments")}
+          onSearchMeetings={(text) => {
+            setSearch(text);
+            setSection("meetings");
+          }}
+        />
+      )}
       {section === "meetings" && (
       <>
       <aside className="mt-side">
@@ -207,9 +240,6 @@ export function Meetings() {
           )}
         </nav>
 
-        <button className="mt-side__settings" onClick={() => void commands.openWindow("settings")}>
-          Settings
-        </button>
       </aside>
 
       {effective !== null ? (

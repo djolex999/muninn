@@ -1,18 +1,21 @@
-# Handoff (2026-11-27, late)
+# Handoff (2026-11-27, afternoon)
 
 ## Where we left off
-Branch `claude/muninn-completion-status-69017c` (worktree) = main (M0-M25) + M26-M29, all committed, nothing pushed, not merged:
-- M26 name a voice in a note ("Osoba 3" -> "Nevena") + per-call voice fingerprints + Settings "Remembered voices" (2e4eda1; hand fix: inflected names mid-line stay).
-- M27 one-click name SUGGESTIONS on `Osoba N` chips (4626015). Not auto-rename: measured 2026-11-27, different people reach 0.852 cosine, so MATCH_THRESHOLD 0.85 + MATCH_MARGIN 0.05 (table in voices.rs).
-- M28 people table, named action owners (`Nevena:` -> owner person), People page in Meetings (5f4ead3). Index schema 2: rebuilds itself on first start.
-- M29 Add to Reminders for open `Ja:` actions, deduped in `<app data>/reminders.json` (a46dcf9).
-check.sh OK, 606 tests. Job cost M26-M29 $8.29 (ledger $62.20 of $90).
+Branch `claude/muninn-completion-status-69017c` (worktree) = everything: the realtime branch `claude/muninn-realtime-transcription-7f703d` (live transcript, Huginn chat + Auto, the Map, VAD and mic fixes, merged side branches; 56 commits past main) merged with M26-M29:
+- M26 name a voice in a note ("Osoba 3" -> "Nevena") + per-call voice fingerprints + Settings "Remembered voices".
+- M27 one-click name SUGGESTIONS on `Osoba N` chips. Not auto-rename: measured 2026-11-27, different people reach 0.852 cosine, so MATCH_THRESHOLD 0.85 + MATCH_MARGIN 0.05 (table in voices.rs).
+- M28 named action owners (`Nevena:` -> owner person, `owner_name`), People page in Meetings. After the merge it reads the Map's `note_people` table (no second people table); index schema 3.
+- M29 Add to Reminders for open `Ja:` actions, deduped in `<app data>/reminders.json`.
+- Merge fix: a schema bump no longer deletes index.sqlite; it drops only the versioned tables, so the Map's paid Huginn reading (entities) and the Vir queue survive (was an accepted risk).
+check.sh OK, 733 tests. Nothing pushed; main is still M25.
+
+Lesson from today: the installed app came from the realtime branch, not main. Before building or answering "what is installed", check which branch the /Applications build came from (backups in ~/Applications-backup).
 
 ## Not verified (needs the signed app)
-Every new UI (chips, suggestions, Settings lists, People page, Who filter, Reminders buttons), the Reminders permission dialog under the hardened runtime (if no dialog: check entitlements.plist first), a real reminder with a due date, fingerprints on a new call.
+Every M26-M29 UI, the Reminders permission dialog (if none: check entitlements.plist), a real reminder, fingerprints on a new call. From 2026-11-26, still open: Huginn chat + Auto and the graph on a real call; a review pass over 2fbe7c4..0035e1b.
 
 ## Next session: start here
-1. Build the signed release from this branch, swap it into /Applications (L3), and walk the new screens. Name the voices on the 19:57 note: that note has no fingerprint file, so Reprocess it first if "Remember this voice" is missing.
-2. After 2-3 more calls, rerun the real-WAV test with known names and revisit the threshold (it stays a hint).
-3. Merge this branch into main after the walk-through.
-4. Follow-ups in LOG.md: move Brief (M23) onto the people table; ticking a reminder does not tick the note.
+1. Walk the new screens in the installed build; name the voices on the 19:57 note (Reprocess first if "Remember this voice" is missing).
+2. People page vs the Map's person view overlap: decide whether to keep both.
+3. Djole to do (from 2026-11-26): Settings > Language to Serbian; rotate the Speechmatics key; Google in Internet Accounts; confirm the Speechmatics price.
+4. Merge this branch into main once the walk-through passes.

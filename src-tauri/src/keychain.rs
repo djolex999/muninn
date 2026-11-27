@@ -7,6 +7,9 @@ use crate::error::AppError;
 
 const SERVICE: &str = "com.growthqlab.muninn";
 const USER: &str = "anthropic-api-key";
+/// The Speechmatics key for the cloud live transcript (spec 2026-11-25), saved from Settings so
+/// the app owns the Keychain item and reading it never prompts at a meeting's start.
+const SPEECHMATICS_USER: &str = "speechmatics-api-key";
 
 fn keychain_err(e: impl std::fmt::Display) -> AppError {
     AppError::Keychain {
@@ -50,6 +53,18 @@ pub fn clear_key() -> Result<(), AppError> {
     clear_in(USER)
 }
 
+pub fn get_speechmatics_key() -> Result<Option<String>, AppError> {
+    get_in(SPEECHMATICS_USER)
+}
+
+pub fn set_speechmatics_key(key: &str) -> Result<(), AppError> {
+    set_in(SPEECHMATICS_USER, key)
+}
+
+pub fn clear_speechmatics_key() -> Result<(), AppError> {
+    clear_in(SPEECHMATICS_USER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,5 +81,10 @@ mod tests {
         clear_in(&user).unwrap();
         assert_eq!(get_in(&user).unwrap(), None);
         clear_in(&user).unwrap();
+    }
+
+    #[test]
+    fn the_two_keys_never_share_an_item() {
+        assert_ne!(USER, SPEECHMATICS_USER);
     }
 }

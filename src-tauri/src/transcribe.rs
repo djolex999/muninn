@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+    WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::error::AppError;
@@ -24,14 +25,14 @@ const MERGE_GAP_S: f64 = 2.0;
 /// transcribed: on digital silence Whisper invents text ("Thank you", "Hvala što pratite kanal").
 const SILENCE_PEAK: f32 = 0.003;
 /// How many earlier segments of the same track a repeat is checked against.
-const REPEAT_WINDOW: usize = 3;
+pub(crate) const REPEAT_WINDOW: usize = 3;
 /// Shorter texts ("Da.", "Ok.") may honestly repeat, so they are never dropped as a loop.
-const REPEAT_MIN_CHARS: usize = 12;
+pub(crate) const REPEAT_MIN_CHARS: usize = 12;
 /// The same sentence this many times in a row inside one segment is a Whisper loop, however
 /// short it is ("Taka igrađa." x374 on a muted mic, 2026-11-23); the whole run is dropped.
 const LOOP_RUN: usize = 4;
 /// Back-to-back segments of one short sentence: at most this gap between them (seconds) ...
-const SPLIT_LOOP_GAP_S: f64 = 30.0;
+pub(crate) const SPLIT_LOOP_GAP_S: f64 = 30.0;
 /// ... and at least this many copies in total make a loop.
 const SPLIT_LOOP_MIN: usize = 6;
 /// Letters Serbian Latin and English never use: Whisper drifting into Romanian ("Să vă mulțumesc
@@ -77,7 +78,7 @@ impl Language {
         }
     }
 
-    fn code(self) -> Option<&'static str> {
+    pub(crate) fn code(self) -> Option<&'static str> {
         match self {
             Language::Auto => None,
             Language::Sr => Some("sr"),
@@ -144,7 +145,7 @@ pub fn transcription_term_count(vocabulary: &[String]) -> usize {
 
 /// Base prompt plus vocabulary words, the vocabulary capped at `VOCABULARY_MAX_CHARS` on word
 /// boundaries (a word that does not fit ends the list).
-fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
+pub(crate) fn build_prompt(lang: Language, vocabulary: &[String]) -> String {
     let (vocab, _) = fit_vocabulary(vocabulary);
     let base = lang.base_prompt();
     let prompt = match (base.is_empty(), vocab.is_empty()) {
@@ -186,8 +187,8 @@ fn read_track(wav: &Path) -> Result<Vec<f32>, AppError> {
 /// Transcribes one 16 kHz mono i16 WAV. Loads the model for this call and drops it on return, so
 /// two tracks never hold the model (or their audio) at the same time.
 ///
-/// Segment times are in ORIGINAL audio time even with VAD on: whisper.cpp remaps them inside
-/// `whisper_full_get_segment_t0/t1_from_state` (vad_mapping_table), so no remap here.
+/// Only the speech Silero VAD finds is decoded (`speech_only`); segment times are mapped back to
+/// the original audio (`to_original`).
 #[allow(clippy::too_many_arguments)] // signature fixed by the job spec
 pub fn transcribe_track(
     model: &Path,
@@ -207,6 +208,7 @@ pub fn transcribe_track(
         return Ok(Vec::new());
     }
     if speaker == Speaker::Me {
+        boost_quiet(&mut audio);
         gate_quiet(&mut audio);
     }
     let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
@@ -246,10 +248,10 @@ pub fn transcribe_track(
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::TranscribeCancelled);
     }
-    let segments = outcome.map_err(|_| AppError::Transcribe {
+    let raw = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
-    Ok(drop_split_loops(drop_repeats(drop_hallucinations(segments))))
+    Ok(drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw)))))
 }
 
 /// Phrases Whisper is known to invent on silence or noise (YouTube subtitle residue), already in
@@ -319,7 +321,7 @@ fn is_hallucination(sentence: &str) -> bool {
 }
 
 /// Removes hallucinated sentences from every segment; a segment left with no text is dropped.
-fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
+pub(crate) fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
     segments
         .into_iter()
         .filter_map(|mut seg| {
@@ -345,9 +347,58 @@ fn drop_hallucinations(segments: Vec<Segment>) -> Vec<Segment> {
 const GATE_WINDOW: usize = 8_000;
 /// A window this many dB below the track's own loud level (its 95th percentile) is not the
 /// user speaking: it is room noise or the others leaking from the speakers.
-const GATE_BELOW_DB: f32 = 25.0;
+pub(crate) const GATE_BELOW_DB: f32 = 25.0;
 /// With a loud level under this, there is too little speech to judge by: no gating.
-const GATE_MIN_REF_DB: f32 = -40.0;
+pub(crate) const GATE_MIN_REF_DB: f32 = -40.0;
+
+/// dBFS of each `GATE_WINDOW` window (RMS).
+fn window_dbs(audio: &[f32]) -> Vec<f32> {
+    audio
+        .chunks(GATE_WINDOW)
+        .map(|w| {
+            let rms = (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
+            20.0 * rms.max(1e-9).log10()
+        })
+        .collect()
+}
+
+/// The track's loud level: the 95th percentile of its window levels. `None` for no audio.
+fn loud_level_db(dbs: &[f32]) -> Option<f32> {
+    if dbs.is_empty() {
+        return None;
+    }
+    let mut sorted = dbs.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    Some(sorted[(sorted.len() - 1) * 95 / 100])
+}
+
+/// A mic track whose loud level is under this was recorded with the input turned far down.
+const BOOST_BELOW_DB: f32 = -30.0;
+/// Under this there is no speech to raise, only the noise floor: left alone.
+const BOOST_FLOOR_DB: f32 = -70.0;
+/// Where a quiet track's loud level is brought to (normal speech on this Mac sits near -17).
+const BOOST_TARGET_DB: f32 = -20.0;
+/// Never more gain than this.
+const BOOST_MAX_DB: f32 = 40.0;
+
+/// Raises a mic track that was recorded far too quietly, before the gate and VAD see it.
+///
+/// 2026-11-26 09:27 interview on the built-in mic (no AirPods): the whole input sat ~35 dB low
+/// (loud level -53 dBFS, the user's answers no louder than the speaker bleed), so Silero VAD
+/// dropped every answer. Measured on the WAV, see tasks/lessons.md. The gain is one constant for
+/// the whole track, so the gate after it still judges the track against itself.
+fn boost_quiet(audio: &mut [f32]) {
+    let Some(reference) = loud_level_db(&window_dbs(audio)) else {
+        return;
+    };
+    if !(BOOST_FLOOR_DB..BOOST_BELOW_DB).contains(&reference) {
+        return;
+    }
+    let gain = 10f32.powf((BOOST_TARGET_DB - reference).min(BOOST_MAX_DB) / 20.0);
+    for s in audio.iter_mut() {
+        *s = (*s * gain).clamp(-1.0, 1.0);
+    }
+}
 
 /// Mutes the quiet stretches of the mic track before Whisper sees them.
 ///
@@ -357,19 +408,10 @@ const GATE_MIN_REF_DB: f32 = -40.0;
 /// relative to the track's own speech, so a quiet mic is judged against itself; one window either
 /// side of a loud one is kept so word endings survive.
 fn gate_quiet(audio: &mut [f32]) {
-    let dbs: Vec<f32> = audio
-        .chunks(GATE_WINDOW)
-        .map(|w| {
-            let rms = (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt();
-            20.0 * rms.max(1e-9).log10()
-        })
-        .collect();
-    if dbs.is_empty() {
+    let dbs = window_dbs(audio);
+    let Some(reference) = loud_level_db(&dbs) else {
         return;
-    }
-    let mut sorted = dbs.clone();
-    sorted.sort_by(f32::total_cmp);
-    let reference = sorted[(sorted.len() - 1) * 95 / 100];
+    };
     if reference < GATE_MIN_REF_DB {
         return;
     }
@@ -384,12 +426,12 @@ fn gate_quiet(audio: &mut [f32]) {
 }
 
 /// True for an empty track or one whose loudest sample is below `SILENCE_PEAK`.
-fn is_silent(audio: &[f32]) -> bool {
+pub(crate) fn is_silent(audio: &[f32]) -> bool {
     audio.iter().all(|s| s.abs() < SILENCE_PEAK)
 }
 
 /// Lowercase letters and digits only, words joined by one space: the form repeats are compared in.
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
@@ -420,7 +462,7 @@ fn sentences(text: &str) -> Vec<&str> {
 
 /// Whisper's repetition loop: the same sentence over and over inside a segment, and the same
 /// segment again and again. Keeps the first of each run; texts under `REPEAT_MIN_CHARS` stay.
-fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
+pub(crate) fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
     let mut kept: Vec<Segment> = Vec::new();
     let mut recent: Vec<String> = Vec::new();
     for mut seg in segments {
@@ -464,7 +506,7 @@ fn drop_repeats(segments: Vec<Segment>) -> Vec<Segment> {
 /// 2026-11-23): back-to-back segments that are nothing but one short sentence, each within
 /// `SPLIT_LOOP_GAP_S` of the last, are dropped together once the sentence appears
 /// `SPLIT_LOOP_MIN` times in total. A few honest "Da." replies stay.
-fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
+pub(crate) fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
     // The single short sentence a segment consists of (repeated or not), if that is all it is.
     fn only_short(seg: &Segment) -> Option<(String, usize)> {
         let all = sentences(&seg.text);
@@ -501,8 +543,7 @@ fn drop_split_loops(segments: Vec<Segment>) -> Vec<Segment> {
         .collect()
 }
 
-/// Everything that touches whisper: load the model, run, read the segments. The context and
-/// state are dropped when this returns.
+/// Load the model, run, read the segments. The context and state are dropped when this returns.
 #[allow(clippy::too_many_arguments)]
 fn run_whisper(
     model: &Path,
@@ -513,14 +554,68 @@ fn run_whisper(
     prompt: &str,
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
-) -> Result<Vec<Segment>, AppError> {
-    let ctx = WhisperContext::new_with_params(model, WhisperContextParameters::default())
-        .map_err(|e| AppError::Transcribe {
+) -> Result<Vec<RawSegment>, AppError> {
+    let ctx = load_context(model)?;
+    let mut state = new_state(&ctx)?;
+    let mut vad = load_vad(vad_path)?;
+    decode_raw(&mut state, &mut vad, audio, speaker, lang, prompt, pct, abort)
+}
+
+/// Loads a Whisper model (Metal).
+pub(crate) fn load_context(model: &Path) -> Result<WhisperContext, AppError> {
+    WhisperContext::new_with_params(model, WhisperContextParameters::default()).map_err(|e| {
+        AppError::Transcribe {
             message: format!("could not load model {}: {e}", model.display()),
-        })?;
-    let mut state = ctx.create_state().map_err(|e| AppError::Transcribe {
+        }
+    })
+}
+
+pub(crate) fn new_state(ctx: &WhisperContext) -> Result<WhisperState, AppError> {
+    ctx.create_state().map_err(|e| AppError::Transcribe {
         message: format!("could not create whisper state: {e}"),
-    })?;
+    })
+}
+
+/// Loads the Silero VAD model; the live decoder keeps one for the whole call.
+pub(crate) fn load_vad(vad_path: &str) -> Result<WhisperVadContext, AppError> {
+    WhisperVadContext::new(vad_path, WhisperVadContextParams::default()).map_err(|e| AppError::Transcribe {
+        message: format!("could not load VAD model {vad_path}: {e}"),
+    })
+}
+
+/// Runs Whisper on the speech in `audio` with an existing state and reads the segments (times
+/// relative to `audio`), without the ones Whisper rates as not speech. The post-Stop pass and
+/// the live decoder share this.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_into(
+    state: &mut WhisperState,
+    vad: &mut WhisperVadContext,
+    audio: &[f32],
+    speaker: Speaker,
+    lang: Language,
+    prompt: &str,
+    pct: &Arc<AtomicI32>,
+    abort: &Arc<AtomicBool>,
+) -> Result<Vec<Segment>, AppError> {
+    decode_raw(state, vad, audio, speaker, lang, prompt, pct, abort).map(keep_speech)
+}
+
+/// `decode_into` before the no-speech filter.
+#[allow(clippy::too_many_arguments)]
+fn decode_raw(
+    state: &mut WhisperState,
+    vad: &mut WhisperVadContext,
+    audio: &[f32],
+    speaker: Speaker,
+    lang: Language,
+    prompt: &str,
+    pct: &Arc<AtomicI32>,
+    abort: &Arc<AtomicBool>,
+) -> Result<Vec<RawSegment>, AppError> {
+    let (speech, spans) = speech_only(vad, audio)?;
+    if speech.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_no_context(true); // meet.py condition_on_previous_text=False
@@ -528,9 +623,6 @@ fn run_whisper(
     if !prompt.is_empty() {
         params.set_initial_prompt(prompt);
     }
-    params.set_vad_model_path(Some(vad_path));
-    params.enable_vad(true);
-    params.set_vad_params(WhisperVadParams::default());
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_special(false);
@@ -545,7 +637,7 @@ fn run_whisper(
     let abort_cb: Box<dyn FnMut() -> bool> = Box::new(move || abort.load(Ordering::Relaxed));
     params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort_cb);
 
-    state.full(params, audio).map_err(|e| AppError::Transcribe {
+    state.full(params, &speech).map_err(|e| AppError::Transcribe {
         message: format!("transcription failed: {e}"),
     })?;
 
@@ -561,18 +653,148 @@ fn run_whisper(
             })?
             .trim()
             .to_string();
-        if text.is_empty() || seg.no_speech_probability() > NO_SPEECH_MAX {
-            continue;
-        }
-        segments.push(Segment {
-            start_s: seg.start_timestamp() as f64 / 100.0,
-            end_s: seg.end_timestamp() as f64 / 100.0,
-            speaker,
-            text,
-            voice: None,
+        segments.push(RawSegment {
+            seg: Segment {
+                start_s: to_original(seg.start_timestamp() as f64 / 100.0, &spans),
+                end_s: to_original(seg.end_timestamp() as f64 / 100.0, &spans),
+                speaker,
+                text,
+                voice: None,
+            },
+            no_speech: seg.no_speech_probability(),
         });
     }
     Ok(segments)
+}
+
+/// Silence put between two speech stretches in the audio Whisper sees (whisper.cpp uses the same).
+const SPEECH_GAP_S: f64 = 0.1;
+/// Each stretch but the last runs on this far past its end (whisper.cpp `samples_overlap`).
+const SPEECH_OVERLAP_S: f64 = 0.1;
+const SAMPLE_RATE: f64 = 16_000.0;
+
+/// One speech stretch: where it starts in the audio Whisper sees, where it came from, how long.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    at_s: f64,
+    orig_s: f64,
+    len_s: f64,
+}
+
+/// The speech in `audio` (Silero VAD), back to back with `SPEECH_GAP_S` of silence between, plus
+/// where each stretch came from. Empty when there is no speech.
+///
+/// whisper.cpp does this only inside `whisper_full()`; whisper-rs runs `whisper_full_with_state()`,
+/// which skips VAD even with `enable_vad(true)`. Without it, minutes of digital silence on the
+/// others' track (nobody talking yet) went to the decoder, it wrote "Thank you." on every window
+/// and carried that into the first 90 s of real speech (2026-11-26 09:27 call, 04:30-05:58).
+fn speech_only(vad: &mut WhisperVadContext, audio: &[f32]) -> Result<(Vec<f32>, Vec<Span>), AppError> {
+    let found = vad
+        .segments_from_samples(WhisperVadParams::default(), audio)
+        .map_err(|e| AppError::Transcribe {
+            message: format!("voice detection failed: {e}"),
+        })?;
+    // VAD times are centiseconds.
+    let stretches: Vec<(f64, f64)> = found.map(|s| (f64::from(s.start) / 100.0, f64::from(s.end) / 100.0)).collect();
+    Ok(splice(audio, &stretches))
+}
+
+/// Cuts `stretches` (start, end in seconds) out of `audio` and joins them, `SPEECH_GAP_S` apart.
+fn splice(audio: &[f32], stretches: &[(f64, f64)]) -> (Vec<f32>, Vec<Span>) {
+    let to_sample = |t: f64| ((t.max(0.0) * SAMPLE_RATE) as usize).min(audio.len());
+    let gap = vec![0.0; (SPEECH_GAP_S * SAMPLE_RATE) as usize];
+    let mut out = Vec::new();
+    let mut spans = Vec::new();
+    for (i, &(start, end)) in stretches.iter().enumerate() {
+        let last = i + 1 == stretches.len();
+        let (a, b) = (to_sample(start), to_sample(if last { end } else { end + SPEECH_OVERLAP_S }));
+        if b <= a {
+            continue;
+        }
+        if !out.is_empty() {
+            out.extend_from_slice(&gap);
+        }
+        spans.push(Span {
+            at_s: out.len() as f64 / SAMPLE_RATE,
+            orig_s: a as f64 / SAMPLE_RATE,
+            len_s: (b - a) as f64 / SAMPLE_RATE,
+        });
+        out.extend_from_slice(&audio[a..b]);
+    }
+    (out, spans)
+}
+
+/// A time in the spliced audio, in the original audio. A time inside a gap maps to the end of
+/// the stretch before it.
+fn to_original(t: f64, spans: &[Span]) -> f64 {
+    match spans.iter().rev().find(|s| s.at_s <= t) {
+        Some(s) => s.orig_s + (t - s.at_s).min(s.len_s),
+        None => spans.first().map_or(t, |s| s.orig_s),
+    }
+}
+
+/// One segment as Whisper returned it, before any filter.
+#[derive(Debug, Clone)]
+struct RawSegment {
+    seg: Segment,
+    no_speech: f32,
+}
+
+/// Drops empty segments and those Whisper itself rates as probably not speech.
+fn keep_speech(raw: Vec<RawSegment>) -> Vec<Segment> {
+    raw.into_iter()
+        .filter(|r| !r.seg.text.is_empty() && r.no_speech <= NO_SPEECH_MAX)
+        .map(|r| r.seg)
+        .collect()
+}
+
+/// How far around a mic line the others' lines are searched for its source (s).
+const BLEED_PAD_S: f64 = 3.0;
+/// Mic lines with fewer words are never judged: "Makes sense." is a real reply as often as bleed.
+const BLEED_MIN_WORDS: usize = 3;
+/// Share of a mic line's word pairs found in the others' nearby lines that marks it as bleed.
+const BLEED_PAIR_SHARE: f64 = 0.5;
+
+/// Consecutive word pairs of a line, in `normalize` form.
+fn word_pairs(text: &str) -> Vec<String> {
+    let norm = normalize(text);
+    let words: Vec<&str> = norm.split(' ').filter(|w| !w.is_empty()).collect();
+    words.windows(2).map(|p| format!("{} {}", p[0], p[1])).collect()
+}
+
+/// Drops "Ja" lines that are the others leaking from the speakers into the mic (no headphones).
+///
+/// A mic line is bleed when most of its word pairs appear in an "Oni" line within `BLEED_PAD_S`
+/// of it. Word pairs, not words: a real answer right after a long question shares many single
+/// words with it ("I", "it's", "like") but few pairs. Seen on every call without headphones
+/// (2026-11-23 18:10; 2026-11-26 09:27, where the quiet-mic boost made it every Oni sentence).
+pub fn drop_bleed(tracks: Vec<Vec<Segment>>) -> Vec<Vec<Segment>> {
+    let others: Vec<(f64, f64, Vec<String>)> = tracks
+        .iter()
+        .flatten()
+        .filter(|s| s.speaker == Speaker::Others)
+        .map(|s| (s.start_s, s.end_s, word_pairs(&s.text)))
+        .collect();
+    if others.is_empty() {
+        return tracks;
+    }
+    let is_bleed = |seg: &Segment| {
+        let pairs = word_pairs(&seg.text);
+        if pairs.len() + 1 < BLEED_MIN_WORDS {
+            return false;
+        }
+        let near: std::collections::HashSet<&str> = others
+            .iter()
+            .filter(|(start, end, _)| *start <= seg.end_s + BLEED_PAD_S && *end >= seg.start_s - BLEED_PAD_S)
+            .flat_map(|(_, _, p)| p.iter().map(String::as_str))
+            .collect();
+        let found = pairs.iter().filter(|p| near.contains(p.as_str())).count();
+        found as f64 / pairs.len() as f64 >= BLEED_PAIR_SHARE
+    };
+    tracks
+        .into_iter()
+        .map(|track| track.into_iter().filter(|s| s.speaker != Speaker::Me || !is_bleed(s)).collect())
+        .collect()
 }
 
 /// meet.py `merge`: sort by start; same speaker and gap < 2 s becomes one line.
@@ -664,6 +886,107 @@ mod tests {
         assert!(win(6).iter().all(|s| *s == 0.0), "bleed is muted");
         assert!(win(12).iter().any(|s| *s != 0.0), "a soft word within 25 dB stays");
         assert!(win(24).iter().any(|s| *s != 0.0), "speech at the end stays");
+    }
+
+    /// Loud level (p95 of half-second windows) of a track, as `gate_quiet` and `boost_quiet` see it.
+    fn loud_db(audio: &[f32]) -> f32 {
+        loud_level_db(&window_dbs(audio)).expect("non-empty")
+    }
+
+    #[test]
+    fn a_quiet_mic_track_is_raised_to_speech_level() {
+        // The 2026-11-26 09:27 interview: speech and bleed both near -53 dBFS on the built-in mic.
+        let mut audio = [tone(30, 0.003), tone(10, 0.00003)].concat();
+        boost_quiet(&mut audio);
+        let db = loud_db(&audio);
+        assert!((db - BOOST_TARGET_DB).abs() < 1.0, "loud level {db}");
+    }
+
+    fn texts(segs: &[Segment]) -> Vec<&str> {
+        segs.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_mic_line_that_repeats_the_others_nearby_is_dropped_as_bleed() {
+        // 2026-11-26 09:27: the laptop speakers played the interviewer into the built-in mic.
+        let others = vec![seg(
+            1561.0,
+            1567.0,
+            Speaker::Others,
+            "And then, you know, as it grows, we are going to bring those tools to the market as well.",
+        )];
+        let me = vec![
+            seg(1561.5, 1566.0, Speaker::Me, "And then, you know, as it's growth, uh, we are going to bring those tools to the market as well."),
+            seg(1597.0, 1598.0, Speaker::Me, "I would like the details in the email also."),
+        ];
+        let out = drop_bleed(vec![me, others]);
+        assert_eq!(texts(&out[0]), vec!["I would like the details in the email also."]);
+        assert_eq!(out[1].len(), 1, "the others' line itself stays");
+    }
+
+    #[test]
+    fn a_real_answer_after_a_long_question_stays() {
+        // Shares many single words with the question ("I", "it's", "like", "that"), few word pairs.
+        let others = vec![seg(
+            680.0,
+            692.0,
+            Speaker::Others,
+            "So you like Adapty in particular, it's not that you are actively looking for new jobs? I mean, it's fine, like, I'm just asking.",
+        )];
+        let me = vec![seg(
+            693.0,
+            699.0,
+            Speaker::Me,
+            "Yeah, I mean, it's like we are doing similar things, I like that you explore that direction.",
+        )];
+        let out = drop_bleed(vec![me, others]);
+        assert_eq!(out[0].len(), 1);
+    }
+
+    #[test]
+    fn short_replies_and_far_away_repeats_stay() {
+        let others = vec![
+            seg(10.0, 11.0, Speaker::Others, "Okay, makes sense."),
+            seg(100.0, 104.0, Speaker::Others, "We are going to bring those tools to the market."),
+        ];
+        let me = vec![
+            // Two words are too few to judge: the user may well say "makes sense" too.
+            seg(10.2, 11.0, Speaker::Me, "Makes sense."),
+            // The same sentence a minute later is the user quoting it, not bleed.
+            seg(160.0, 164.0, Speaker::Me, "We are going to bring those tools to the market."),
+        ];
+        let out = drop_bleed(vec![me, others]);
+        assert_eq!(out[0].len(), 2);
+    }
+
+    #[test]
+    fn without_an_others_track_nothing_is_dropped() {
+        let me = vec![seg(0.0, 3.0, Speaker::Me, "We are going to bring those tools to the market.")];
+        assert_eq!(drop_bleed(vec![me.clone()]), vec![me]);
+    }
+
+    #[test]
+    fn a_normal_or_dead_mic_track_is_not_boosted() {
+        let normal = tone(20, 0.2);
+        let mut audio = normal.clone();
+        boost_quiet(&mut audio);
+        assert_eq!(audio, normal, "speech at -17 dBFS stays as it is");
+
+        let dead = tone(20, 0.00002);
+        let mut audio = dead.clone();
+        boost_quiet(&mut audio);
+        assert_eq!(audio, dead, "a noise floor near -97 dBFS is not turned into speech");
+    }
+
+    #[test]
+    fn the_boost_is_capped_and_never_clips_past_full_scale() {
+        // Loud level -63 dBFS would need 43 dB; it gets BOOST_MAX_DB. A click must not wrap.
+        let mut audio = tone(20, 0.001);
+        audio[100] = 0.5;
+        boost_quiet(&mut audio);
+        let db = loud_db(&audio);
+        assert!((db - (-63.0 + BOOST_MAX_DB)).abs() < 1.0, "loud level {db}");
+        assert!(audio.iter().all(|s| s.abs() <= 1.0));
     }
 
     #[test]
@@ -777,6 +1100,40 @@ mod tests {
         let out = merge(vec![vec![a, b, c]]);
         assert_eq!(out.len(), 2);
         assert_eq!((out[1].voice, out[1].text.as_str()), (Some(2), "b c"));
+    }
+
+    #[test]
+    fn only_speech_reaches_whisper_and_times_map_back_to_the_call() {
+        // 10 s of audio: speech at 4-5 s and 7-8 s, digital silence elsewhere (the others' track
+        // before anyone talks, 2026-11-26).
+        let mut audio = vec![0.0_f32; 160_000];
+        for s in &mut audio[64_000..80_000] {
+            *s = 0.5;
+        }
+        for s in &mut audio[112_000..128_000] {
+            *s = -0.5;
+        }
+        let (speech, spans) = splice(&audio, &[(4.0, 5.0), (7.0, 8.0)]);
+        // 1 s + 0.1 s overlap, 0.1 s gap, 1 s: the leading 4 s of silence is gone.
+        assert_eq!(speech.len(), 16_000 + 1_600 + 1_600 + 16_000);
+        assert!(speech[..16_000].iter().all(|&s| s == 0.5));
+        assert!(speech[17_600..19_200].iter().all(|&s| s == 0.0), "gap");
+        assert!(speech[19_200..].iter().all(|&s| s == -0.5));
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(to_original(0.0, &spans), 4.0));
+        assert!(near(to_original(0.5, &spans), 4.5));
+        assert!(near(to_original(1.15, &spans), 5.1), "inside the gap: end of the stretch before");
+        assert!(near(to_original(1.2, &spans), 7.0));
+        assert!(near(to_original(1.7, &spans), 7.5));
+        assert!(near(to_original(99.0, &spans), 8.0), "past the end stays at the end");
+    }
+
+    #[test]
+    fn no_speech_means_nothing_to_decode() {
+        let (speech, spans) = splice(&vec![0.0; 16_000], &[]);
+        assert!(speech.is_empty() && spans.is_empty());
+        let (speech, spans) = splice(&vec![0.0; 16_000], &[(3.0, 4.0)]);
+        assert!(speech.is_empty() && spans.is_empty(), "a stretch past the audio is skipped");
     }
 
     #[test]
@@ -960,7 +1317,12 @@ mod tests {
             &models.join(crate::models::VAD.name),
             &wav,
             Speaker::Me,
-            Language::Sr,
+            // MUNINN_LANG=en|auto (default sr): the 2026-11-26 interview was English, app on Auto.
+            match std::env::var("MUNINN_LANG").as_deref() {
+                Ok("en") => Language::En,
+                Ok("auto") => Language::Auto,
+                _ => Language::Sr,
+            },
             &[],
             |_| {},
             &AtomicBool::new(false),
@@ -970,6 +1332,87 @@ mod tests {
             println!("[{:05.1}] {}", s.start_s, s.text);
         }
         println!("{} segments", segs.len());
+    }
+
+    /// Both tracks of a real call through bleed removal; prints every dropped and kept mic line.
+    /// `MUNINN_ME_WAV=<me> MUNINN_THEM_WAV=<them> MUNINN_LANG=auto cargo test --release --lib
+    /// real_bleed -- --ignored --nocapture` (2026-11-26: the 09:27 interview, built-in mic).
+    #[test]
+    #[ignore = "needs the real models and a recorded call"]
+    fn real_bleed_prints_dropped_and_kept_mic_lines() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let lang = match std::env::var("MUNINN_LANG").as_deref() {
+            Ok("en") => Language::En,
+            Ok("auto") => Language::Auto,
+            _ => Language::Sr,
+        };
+        let run = |var: &str, speaker| {
+            let wav = std::path::PathBuf::from(std::env::var(var).expect(var));
+            let (model, vad) = (models.join(crate::models::TURBO.name), models.join(crate::models::VAD.name));
+            transcribe_track(&model, &vad, &wav, speaker, lang, &[], |_| {}, &AtomicBool::new(false)).expect("transcribe")
+        };
+        let me = run("MUNINN_ME_WAV", Speaker::Me);
+        let them = run("MUNINN_THEM_WAV", Speaker::Others);
+        let kept = drop_bleed(vec![me.clone(), them]).remove(0);
+        for s in &me {
+            let tag = if kept.contains(s) { "KEEP" } else { "DROP" };
+            println!("{tag} [{}] {}", fmt_ts(s.start_s), s.text);
+        }
+        println!("{} mic lines, {} kept", me.len(), kept.len());
+    }
+
+    /// The others' track of a real call, filter by filter: every raw Whisper segment with its
+    /// no-speech probability, then which stage drops it. `MUNINN_THEM_WAV=<them> MUNINN_LANG=auto
+    /// [MUNINN_FROM=240 MUNINN_TO=420] cargo test --release --lib real_them_wav -- --ignored
+    /// --nocapture` (2026-11-26: the 09:27 interview, no Oni lines 04:30-05:58 in the note).
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_them_wav_prints_segments_per_filter() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let wav = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("set MUNINN_THEM_WAV"));
+        let lang = match std::env::var("MUNINN_LANG").as_deref() {
+            Ok("en") => Language::En,
+            Ok("sr") => Language::Sr,
+            _ => Language::Auto,
+        };
+        let env_s = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let (from, to) = (env_s("MUNINN_FROM", 0.0), env_s("MUNINN_TO", f64::MAX));
+        let audio = read_track(&wav).expect("read");
+        let vad = models.join(crate::models::VAD.name);
+        let raw = run_whisper(
+            &models.join(crate::models::TURBO.name),
+            vad.to_str().unwrap(),
+            &audio,
+            Speaker::Others,
+            lang,
+            &build_prompt(lang, &[]),
+            &Arc::new(AtomicI32::new(0)),
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .expect("whisper");
+        let speech = keep_speech(raw.clone());
+        let halluc = drop_hallucinations(speech.clone());
+        let rep = drop_repeats(halluc.clone());
+        let fin = drop_split_loops(rep.clone());
+        let has = |v: &[Segment], s: &Segment| v.iter().any(|k| k.start_s == s.start_s);
+        for r in raw.iter().filter(|r| r.seg.start_s >= from && r.seg.start_s <= to) {
+            let s = &r.seg;
+            let stage = if !has(&speech, s) {
+                "NO_SPEECH"
+            } else if !has(&halluc, s) {
+                "HALLUC"
+            } else if !has(&rep, s) {
+                "REPEAT"
+            } else if !has(&fin, s) {
+                "SPLITLOOP"
+            } else {
+                "KEEP"
+            };
+            println!("{stage:9} ns={:.2} [{}-{}] {}", r.no_speech, fmt_ts(s.start_s), fmt_ts(s.end_s), s.text);
+        }
+        println!("{} raw, {} kept", raw.len(), fin.len());
     }
 
     #[test]

@@ -102,6 +102,21 @@ pub fn register_moment(app: &AppHandle) -> Result<(), AppError> {
         .map_err(|e| shortcut_err(MOMENT_SHORTCUT, e))
 }
 
+/// Registers the live Huginn shortcut (a meeting recording only; unregistered at stop).
+pub fn register_live(app: &AppHandle, shortcut: &str) -> Result<(), AppError> {
+    register_with(app, shortcut, |app| {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            // The event already tells the notepad; a refused second press needs no noise.
+            if let Err(e) = crate::live::ask::ask(app, false).await {
+                if !matches!(e, AppError::Busy) {
+                    eprintln!("live Huginn: {e}");
+                }
+            }
+        });
+    })
+}
+
 /// Unregisters the moment shortcut (call when a recording stops or is discarded).
 pub fn unregister_moment(app: &AppHandle) -> Result<(), AppError> {
     unregister(app, MOMENT_SHORTCUT)

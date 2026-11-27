@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { commands, events } from "../bindings";
+import { commands, events, type SessionKind } from "../bindings";
 
 /** `mm:ss`, or `h:mm:ss` from one hour. */
 export function formatClock(totalSeconds: number): string {
@@ -42,6 +42,8 @@ export interface RecordingNow {
   title: string;
   /** Milliseconds already recorded when this was read (for a start-time chip). */
   elapsedMs: number;
+  /** What records (Meeting, InPerson, ...); null when nothing does. */
+  kind: SessionKind | null;
 }
 
 /** Whether a recording runs, from Rust: read once, then kept in step by `RecordingChanged`. */
@@ -52,13 +54,15 @@ export function useRecordingNow(): RecordingNow | null {
     void commands.recordingStatus().then((s) => {
       if (!cancelled) {
         // An event that arrived first is newer than this read.
-        setState((prev) => prev ?? { active: s.active, title: s.title ?? "", elapsedMs: s.elapsed_ms });
+        setState((prev) => prev ?? { active: s.active, title: s.title ?? "", elapsedMs: s.elapsed_ms, kind: s.kind ?? null });
       }
     });
     return () => {
       cancelled = true;
     };
   }, []);
-  useEvent(events.recordingChanged, (p) => setState({ active: p.active, title: p.title ?? "", elapsedMs: 0 }));
+  useEvent(events.recordingChanged, (p) =>
+    setState({ active: p.active, title: p.title ?? "", elapsedMs: 0, kind: p.kind ?? null }),
+  );
   return state;
 }

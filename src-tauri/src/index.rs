@@ -19,7 +19,7 @@ use crate::meetings::{date_of, title_of};
 use crate::notes::{self, Note};
 
 /// Bump when the schema changes: an older database is deleted and rebuilt.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE notes(
@@ -49,11 +49,13 @@ CREATE TABLE actions(
     done INTEGER NOT NULL
 );
 CREATE INDEX actions_note ON actions(note_path);
-CREATE TABLE people(
+CREATE TABLE note_people(
     note_path TEXT NOT NULL,
-    name TEXT NOT NULL
+    name TEXT NOT NULL,
+    key TEXT NOT NULL
 );
-CREATE INDEX people_note ON people(note_path);
+CREATE INDEX note_people_key ON note_people(key);
+CREATE INDEX note_people_note ON note_people(note_path);
 CREATE VIRTUAL TABLE fts USING fts5(
     title, summary, my_notes, transcript, path UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
@@ -78,6 +80,12 @@ fn create(conn: &Connection) -> Result<(), AppError> {
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
     conn.execute_batch(SCHEMA).map_err(db_err)?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(db_err)
+}
+
+/// The file is a database that answers a query (not corrupt), whatever its version.
+fn is_readable(conn: &Connection) -> bool {
+    conn.busy_timeout(std::time::Duration::from_secs(5)).is_ok()
+        && conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_ok()
 }
 
 fn is_current(conn: &Connection) -> bool {
@@ -113,6 +121,11 @@ pub fn open(db_path: &Path) -> Result<Connection, AppError> {
     if db_path.exists() {
         if let Ok(conn) = Connection::open(db_path) {
             if is_current(&conn) {
+                return Ok(conn);
+            }
+            // An older schema that still reads: drop only the versioned tables, so the tables kept
+            // outside the schema (the map's paid Huginn reading, the Vir queue) survive the bump.
+            if is_readable(&conn) && conn.execute_batch(DROP_VERSIONED).is_ok() && create(&conn).is_ok() {
                 return Ok(conn);
             }
         }
@@ -212,6 +225,22 @@ fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(
     )
     .map_err(db_err)?;
 
+    // The meeting map's people (spec 2026-11-26): frontmatter `people` and `invited`, track labels
+    // and unnamed voices dropped, each person once.
+    let mut seen: Vec<String> = Vec::new();
+    for name in note.meta.people.iter().chain(&note.meta.invited).filter_map(|l| crate::people::clean_person(l)) {
+        let key = crate::people::person_key(&name);
+        if seen.contains(&key) {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO note_people(note_path, name, key) VALUES (?1,?2,?3)",
+            params![path_s, name, key],
+        )
+        .map_err(db_err)?;
+        seen.push(key);
+    }
+
     let mut insert = conn
         .prepare(
             "INSERT INTO actions(note_path, line_no, owner, owner_name, text, due, done) \
@@ -232,12 +261,6 @@ fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(
             .map_err(db_err)?;
     }
 
-    let mut insert_person = conn
-        .prepare("INSERT INTO people(note_path, name) VALUES (?1, ?2)")
-        .map_err(db_err)?;
-    for name in people_of(&note.meta.people, &note.meta.invited) {
-        insert_person.execute(params![path_s, name]).map_err(db_err)?;
-    }
     Ok(())
 }
 
@@ -245,42 +268,17 @@ fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(
 /// `nevena` and `Đorđe` = `Djordje`. This is the M22 folding (`queries::fold`) plus `dj`, because
 /// the plain fold alone makes `Đorđe` into `dorde`. Nothing fuzzier than this.
 pub fn person_key(name: &str) -> String {
-    crate::queries::fold(&name.replace(['đ', 'Đ'], "dj"))
-}
-
-/// `Osoba 2`: the transcript's label for a voice nobody named.
-fn is_osoba_label(name: &str) -> bool {
-    let mut parts = name.split_whitespace();
-    parts.next().is_some_and(|w| w.eq_ignore_ascii_case("osoba"))
-        && parts.next().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        && parts.next().is_none()
-}
-
-/// The named people of one note: its `people` list without `Ja`, `Oni` and `Osoba N`, plus the
-/// `invited` names (cleaned), once each per note (compared by `person_key`), in first-seen order.
-fn people_of(people: &[String], invited: &[String]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    let named = people.iter().map(|p| p.trim().to_owned()).filter(|p| {
-        !p.is_empty() && !p.eq_ignore_ascii_case("ja") && !p.eq_ignore_ascii_case("oni") && !is_osoba_label(p)
-    });
-    let invited = invited.iter().map(|n| crate::detect::clean_invited_name(n)).filter(|n| !n.is_empty());
-    for name in named.chain(invited) {
-        if seen.insert(person_key(&name)) {
-            out.push(name);
-        }
-    }
-    out
+    crate::people::person_key(name)
 }
 
 fn delete_file(conn: &Connection, path: &str) -> Result<(), AppError> {
-    conn.execute("DELETE FROM people WHERE note_path = ?1", params![path]).map_err(db_err)?;
     conn.execute(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM notes WHERE path = ?1)",
         params![path],
     )
     .map_err(db_err)?;
     conn.execute("DELETE FROM actions WHERE note_path = ?1", params![path]).map_err(db_err)?;
+    conn.execute("DELETE FROM note_people WHERE note_path = ?1", params![path]).map_err(db_err)?;
     conn.execute("DELETE FROM notes WHERE path = ?1", params![path]).map_err(db_err)?;
     Ok(())
 }
@@ -340,11 +338,15 @@ pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError
     })
 }
 
+/// The tables `SCHEMA` creates (and their indexes go with them). Everything else in the file is
+/// kept on a rebuild or a schema bump.
+const DROP_VERSIONED: &str =
+    "DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS note_people; DROP TABLE IF EXISTS people; DROP TABLE IF EXISTS notes;";
+
 /// Drops everything and indexes the folder again.
 pub fn rebuild(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError> {
     conn.execute_batch(
-        "DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS people; \
-         DROP TABLE IF EXISTS notes;",
+        DROP_VERSIONED,
     )
     .map_err(db_err)?;
     conn.execute_batch(SCHEMA).map_err(db_err)?;
@@ -468,6 +470,58 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         write(dir, "ignored.txt", "x");
     }
 
+    fn with_people(text: &str, people: &str, invited: &str) -> String {
+        let t = text.replacen("people: []", &format!("people: {people}"), 1);
+        if invited.is_empty() {
+            t
+        } else {
+            t.replacen("project: null", &format!("project: null\ninvited: {invited}"), 1)
+        }
+    }
+
+    /// By file name: the index stores the resolved path (/private/var/... for a temp dir).
+    fn people_of(conn: &Connection, path: &Path) -> Vec<String> {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let mut st = conn
+            .prepare("SELECT name FROM note_people WHERE note_path LIKE '%/' || ?1 ORDER BY name")
+            .unwrap();
+        st.query_map(params![name], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn people_and_invited_are_indexed_once_each() {
+        let dir = temp_dir("people");
+        let base = note_text("2026-11-23T19:57:00+01:00", "Game Jam", "meeting", "## Sažetak\n\nNema.", "x");
+        let text = with_people(&base, r#"["Ja", "Oni", "Nevena (Osoba 2)", "Osoba 3"]"#, r#"["Nevena", "Marko Ilić"]"#);
+        let p = write(&dir, "2026-11-23 1957 Game Jam.md", &text);
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        assert_eq!(people_of(&conn, &p), ["Marko Ilić", "Nevena"]);
+        let key: String = conn
+            .query_row("SELECT key FROM note_people WHERE name = 'Marko Ilić'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(key, "marko ilic");
+    }
+
+    #[test]
+    fn reindexing_a_note_replaces_its_people() {
+        let dir = temp_dir("people-re");
+        let base = note_text("2026-11-23T19:57:00+01:00", "Sync", "meeting", "## Sažetak\n\nNema.", "x");
+        let p = write(&dir, "2026-11-23 1957 Sync.md", &with_people(&base, r#"["Ja", "Nevena"]"#, ""));
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        assert_eq!(people_of(&conn, &p), ["Nevena"]);
+        std::fs::write(&p, with_people(&base, r#"["Ja", "Marko"]"#, "")).unwrap();
+        // The app passes the same (resolved) path the index stores.
+        reindex_file(&conn, &p.canonicalize().unwrap()).unwrap();
+        assert_eq!(people_of(&conn, &p), ["Marko"]);
+    }
+
+    #[test]
+    fn schema_version_is_3() {
+        assert_eq!(SCHEMA_VERSION, 3);
+    }
+
     #[test]
     fn reindex_counts_notes_and_skips() {
         let dir = temp_dir("basic");
@@ -533,7 +587,7 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
     }
 
     fn people_rows(conn: &Connection) -> Vec<String> {
-        conn.prepare("SELECT n.title||'|'||p.name FROM people p JOIN notes n ON n.path = p.note_path ORDER BY n.title, p.rowid")
+        conn.prepare("SELECT n.title||'|'||p.name FROM note_people p JOIN notes n ON n.path = p.note_path ORDER BY n.title, p.rowid")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -557,7 +611,7 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         );
         let conn = open_in_memory().unwrap();
         reindex(&conn, &dir).unwrap();
-        assert_eq!(people_rows(&conn), vec!["A|Nevena", "A|Đorđe Marković", "A|Mila Adapty"]);
+        assert_eq!(people_rows(&conn), vec!["A|Nevena", "A|Đorđe Marković", "A|Mila (Adapty)"]);
         // The same file indexed again does not double the rows.
         // (`reindex` stores canonical paths, so the file is named the same way.)
         let canonical = dir.canonicalize().unwrap().join("2026-11-20 1000 A.md");
@@ -578,20 +632,40 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         assert_ne!(person_key("Nevena"), person_key("Nevena Petrović"));
     }
 
-    // M28: version 1 had no `people` table and no `owner_name` column; opening it rebuilds.
+    // M28: the installed realtime build wrote version 2 (note_people, no `owner_name`); opening it
+    // with version 3 rebuilds, so the owner names and the People page work.
     #[test]
-    fn a_version_1_database_is_rebuilt_with_the_people_table() {
+    fn a_schema_bump_keeps_the_tables_outside_the_schema() {
+        let dir = temp_dir("bump-keeps");
+        let db = dir.join("index.sqlite");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE notes(path TEXT); PRAGMA user_version = 2;").unwrap();
+            crate::entities::ensure_tables(&conn).unwrap();
+            conn.execute("INSERT INTO entities(hash, kind, name, key) VALUES ('h','person','Nevena','nevena')", [])
+                .unwrap();
+        }
+        let conn = open(&db).unwrap();
+        assert_eq!(count(&conn, "entities"), 1, "the paid map reading survived the bump");
+        assert_eq!(count(&conn, "notes"), 0);
+        let v: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn an_older_database_is_rebuilt_with_note_people_and_owner_names() {
         let dir = temp_dir("v1");
         let db = dir.join("index.sqlite");
         {
             let conn = Connection::open(&db).unwrap();
             conn.execute_batch(
-                "CREATE TABLE notes(path TEXT); CREATE TABLE actions(owner TEXT, text TEXT); PRAGMA user_version = 1;",
+                "CREATE TABLE notes(path TEXT); CREATE TABLE actions(owner TEXT, text TEXT); \
+                 CREATE TABLE note_people(note_path TEXT, name TEXT, key TEXT); PRAGMA user_version = 2;",
             )
             .unwrap();
         }
         let conn = open(&db).unwrap();
-        assert_eq!(count(&conn, "people"), 0);
+        assert_eq!(count(&conn, "note_people"), 0);
         conn.execute("INSERT INTO actions(note_path, line_no, owner, owner_name, text, done) VALUES ('p',1,'person','N','t',0)", [])
             .unwrap();
     }

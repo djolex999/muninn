@@ -155,6 +155,11 @@ impl Active {
         &self.me_path
     }
 
+    /// The clock both tracks are placed on (the live transcript stamps its lines with it).
+    pub fn clock(&self) -> Arc<SessionClock> {
+        Arc::clone(&self.clock)
+    }
+
     pub fn comment_target(&self) -> Option<&Path> {
         self.comment_target.as_deref()
     }
@@ -433,21 +438,21 @@ impl Rig {
             self.me.device_name, self.me.channels, mic_channel_peaks
         );
         let duration_ms = u32::try_from(end_rel_ns / 1_000_000).unwrap_or(u32::MAX);
-        let mic_issue = if mode == StopMode::Keep {
-            mic_problem(
-                self.me.shared.fatal_errors.load(Ordering::Relaxed),
-                f32::from_bits(self.me.shared.mono_peak.load(Ordering::Relaxed)),
-                &mic_channel_peaks,
-                duration_ms,
-            )
-        } else {
-            None
-        };
         let mic_device = self.me.device_name.clone();
         let mic_channels = self.me.channels;
         let (me_path, them_path) = (self.me.path, self.them_path);
+        let mic_fatal_errors = self.me.shared.fatal_errors.load(Ordering::Relaxed);
+        let mic_peak = f32::from_bits(self.me.shared.mono_peak.load(Ordering::Relaxed));
         let me = self.me.writer.finish(end_rel_ns);
         let them = self.them.map(|t| t.writer.finish(end_rel_ns));
+        // Judged on the written track, so it needs the writer's report. A failed writer is its
+        // own problem (`combine_tracks`), not a quiet mic: it counts as loud here.
+        let loud_windows = me.as_ref().map_or(u32::MAX, |r| r.loud_windows);
+        let mic_issue = if mode == StopMode::Keep {
+            mic_problem(mic_fatal_errors, mic_peak, loud_windows, &mic_channel_peaks, duration_ms)
+        } else {
+            None
+        };
 
         if mode == StopMode::Discard {
             let _ = std::fs::remove_file(&me_path);
@@ -478,19 +483,23 @@ impl Rig {
     }
 }
 
-/// A mono peak below this (about -30 dBFS) over a recording of normal length means the
-/// microphone track holds almost nothing: speech into a working mic peaks far above it. The M1
-/// call that exposed a quiet "Ja" track peaked at 0.024.
+/// Fewer half-second windows at speech level than this (3 s in all) over a recording of normal
+/// length means the microphone track holds almost nothing of the user. Counted on the written
+/// track, not by peak: on the 2026-11-26 09:27 interview the whole input sat ~35 dB low (loudest
+/// window -37 dBFS) but one click peaked at 11.5%, so a peak check (0.03) stayed quiet.
+const QUIET_MIC_MIN_LOUD_WINDOWS: u32 = 6;
+/// A mono peak below this with one channel far louder hints at cancelling channels (A1).
 const QUIET_MIC_PEAK: f32 = 0.03;
 /// Shorter recordings are not judged: a quick Start/Stop proves nothing.
 const QUIET_MIC_MIN_MS: u32 = 10_000;
 
 /// A line for the user when the microphone track cannot be trusted: stream errors that are not
-/// xruns (the device may have stopped delivering), or a track that stayed near silent. `None`
-/// when it looks fine. This only detects; it does not change how the track is mixed.
+/// xruns (the device may have stopped delivering), or a track that never reached speech level.
+/// `None` when it looks fine. This only detects; the transcriber raises a quiet track itself.
 pub(crate) fn mic_problem(
     fatal_errors: u32,
     mono_peak: f32,
+    loud_windows: u32,
     channel_peaks: &[f32],
     duration_ms: u32,
 ) -> Option<String> {
@@ -500,17 +509,19 @@ pub(crate) fn mic_problem(
             "The microphone reported {fatal_errors} stream error(s); parts of your track may be silence."
         ));
     }
-    if duration_ms >= QUIET_MIC_MIN_MS && mono_peak < QUIET_MIC_PEAK {
+    if duration_ms >= QUIET_MIC_MIN_MS && loud_windows < QUIET_MIC_MIN_LOUD_WINDOWS {
         let loudest_channel = channel_peaks.iter().copied().fold(0.0_f32, f32::max);
         let mut text = format!(
             "Your microphone track is almost silent (peak {:.1}% of full scale).",
             mono_peak * 100.0
         );
         // One channel is audible but the mix is not: the channels may be cancelling (A1).
-        if loudest_channel >= QUIET_MIC_PEAK && loudest_channel >= mono_peak * 4.0 {
+        if loudest_channel >= QUIET_MIC_PEAK && loudest_channel >= mono_peak.max(1e-6) * 4.0 {
             text.push_str(" One channel is much louder than the mix, so the channels may be cancelling.");
         }
-        text.push_str(" If you spoke, check the microphone before the next call.");
+        text.push_str(
+            " If you spoke, check the input volume in System Settings > Sound > Input before the next call.",
+        );
         parts.push(text);
     }
     if parts.is_empty() { None } else { Some(parts.join(" ")) }
@@ -624,7 +635,7 @@ mod tests {
     }
 
     fn report(frames: u64) -> Result<WriterReport, AppError> {
-        Ok(WriterReport { out_frames: frames, gaps: 0 })
+        Ok(WriterReport { out_frames: frames, gaps: 0, loud_windows: 0 })
     }
 
     fn broken() -> Result<WriterReport, AppError> {
@@ -670,22 +681,26 @@ mod tests {
     #[test]
     fn a_near_silent_or_erroring_mic_is_reported() {
         let long = 60_000;
-        // Healthy: speech-level peak, no errors.
-        assert_eq!(mic_problem(0, 0.4, &[0.5, 0.4, 0.4], long), None);
+        // Healthy: speech-level windows, no errors.
+        assert_eq!(mic_problem(0, 0.4, 200, &[0.5, 0.4, 0.4], long), None);
         // The M1 recording: peak 794 of 32768, one channel loud, the mix quiet.
-        let quiet = mic_problem(0, 0.024, &[0.3, 0.02, 0.02], long).unwrap();
+        let quiet = mic_problem(0, 0.024, 0, &[0.3, 0.02, 0.02], long).unwrap();
         assert!(quiet.contains("almost silent") && quiet.contains("2.4%"), "{quiet}");
         assert!(quiet.contains("cancelling"), "{quiet}");
+        // The 2026-11-26 interview: a click peaked at 11.5%, nothing reached speech level.
+        let low = mic_problem(0, 0.115, 0, &[0.115], long).unwrap();
+        assert!(low.contains("almost silent") && low.contains("input volume"), "{low}");
+        assert!(!low.contains("cancelling"), "{low}");
         // Silent on every channel: no cancelling hint.
-        let dead = mic_problem(0, 0.0, &[0.0, 0.0], long).unwrap();
+        let dead = mic_problem(0, 0.0, 0, &[0.0, 0.0], long).unwrap();
         assert!(dead.contains("almost silent") && !dead.contains("cancelling"), "{dead}");
         // A short recording is not judged.
-        assert_eq!(mic_problem(0, 0.0, &[0.0], 3_000), None);
+        assert_eq!(mic_problem(0, 0.0, 0, &[0.0], 3_000), None);
         // Fatal stream errors are counted and named, even on a short recording.
-        let broken = mic_problem(2, 0.4, &[0.4], 3_000).unwrap();
+        let broken = mic_problem(2, 0.4, 200, &[0.4], 3_000).unwrap();
         assert!(broken.contains("2 stream error"), "{broken}");
         // Both at once give both sentences.
-        let both = mic_problem(1, 0.0, &[0.0], long).unwrap();
+        let both = mic_problem(1, 0.0, 0, &[0.0], long).unwrap();
         assert!(both.contains("stream error") && both.contains("almost silent"), "{both}");
     }
 

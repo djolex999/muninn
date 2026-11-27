@@ -6,9 +6,11 @@ mod commands;
 mod consent;
 mod controller;
 mod detect;
+mod entities;
 mod error;
 mod index;
 mod keychain;
+mod live;
 mod mail;
 pub mod mcp;
 mod meetings;
@@ -18,6 +20,8 @@ mod notepad;
 mod notes;
 mod notice;
 mod notify;
+mod people;
+mod map;
 mod pipeline;
 mod prompt;
 mod queries;
@@ -58,6 +62,19 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::notepad_remove_line,
             commands::notepad_add_moment,
             commands::notepad_lines,
+            commands::live_lines,
+            commands::live_status,
+            map::map_centers,
+            map::map_for,
+            entities::map_graph,
+            entities::map_read_now,
+            commands::set_live_transcript,
+            commands::huginn_live,
+            commands::current_brief,
+            commands::live_huginn_state,
+            commands::huginn_chat,
+            commands::huginn_chat_state,
+            commands::huginn_nudge,
             commands::models_status,
             commands::download_models,
             commands::cancel_download,
@@ -71,6 +88,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::set_claude_key,
             commands::has_claude_key,
             commands::clear_claude_key,
+            commands::set_speechmatics_key,
+            commands::has_speechmatics_key,
+            commands::clear_speechmatics_key,
             commands::rerun_summary,
             commands::suggest_for_note,
             commands::accept_suggestion,
@@ -121,6 +141,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             calendar::connect_calendar,
             brief::get_brief,
             brief::next_brief_event,
+            brief::upcoming_calls,
             brief::open_brief,
             brief::take_pending_brief,
             watch::set_watch_mode,
@@ -135,6 +156,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             brief::BriefRequested,
             capture::session::Levels,
             consent::ConsentChanged,
+            live::ask::LiveHuginn,
+            live::ask::LiveChat,
+            entities::MapUpdated,
+            live::worker::LiveLine,
+            live::worker::LivePaused,
+            live::worker::LiveLineExtended,
+            live::worker::LivePartial,
+            live::worker::LiveNotice,
             controller::RecordingChanged,
             meetings::NoteRequested,
             models::DownloadProgress,
@@ -180,6 +209,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;
             index::reindex_in_background(app.handle());
+            entities::start(app.handle());
             // A shortcut that cannot be registered (taken, malformed) must not stop the app.
             if let Err(e) = shortcut::register(app.handle(), &shortcut) {
                 eprintln!("global shortcut not registered: {e}");

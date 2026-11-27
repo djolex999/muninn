@@ -54,14 +54,14 @@ pub struct Commitment {
     pub done: bool,
 }
 
-struct Row {
-    c: Commitment,
-    owner: Owner,
-    date_ts: i64,
-    due: Option<NaiveDate>,
+pub(crate) struct Row {
+    pub(crate) c: Commitment,
+    pub(crate) owner: Owner,
+    pub(crate) date_ts: i64,
+    pub(crate) due: Option<NaiveDate>,
 }
 
-fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> {
+pub(crate) fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> {
     let mut stmt = conn
         .prepare(
             "SELECT a.note_path, n.title, n.date_iso, n.date_ts, a.line_no, a.owner, a.owner_name, a.text, a.due, a.done \
@@ -117,7 +117,7 @@ fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> 
 
 /// Open items: overdue first (most overdue first), then by due date, then without a date; ties by
 /// note date, newest first.
-fn open_order(r: &Row) -> (u8, Option<NaiveDate>, std::cmp::Reverse<i64>, u32) {
+pub(crate) fn open_order(r: &Row) -> (u8, Option<NaiveDate>, std::cmp::Reverse<i64>, u32) {
     let group = if r.c.overdue_days.is_some() {
         0
     } else if r.due.is_some() {
@@ -208,7 +208,7 @@ fn people_notes(conn: &Connection) -> Result<Vec<PersonNote>, AppError> {
     let mut stmt = conn
         .prepare(
             "SELECT n.path, n.title, n.date_iso, n.date_ts, p.name \
-             FROM people p JOIN notes n ON n.path = p.note_path \
+             FROM note_people p JOIN notes n ON n.path = p.note_path \
              WHERE n.kind = 'meeting' ORDER BY n.date_ts DESC, n.path, p.rowid",
         )
         .map_err(db_err)?;

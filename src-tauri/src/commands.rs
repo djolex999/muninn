@@ -273,6 +273,29 @@ pub async fn clear_claude_key() -> Result<(), AppError> {
     blocking(keychain::clear_key).await
 }
 
+/// Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_speechmatics_key(key: String) -> Result<(), AppError> {
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Err(AppError::Keychain { message: "the Speechmatics key must not be empty".to_owned() });
+    }
+    blocking(move || keychain::set_speechmatics_key(&key)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn has_speechmatics_key() -> Result<bool, AppError> {
+    blocking(|| keychain::get_speechmatics_key().map(|k| k.is_some_and(|k| !k.trim().is_empty()))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_speechmatics_key() -> Result<(), AppError> {
+    blocking(keychain::clear_speechmatics_key).await
+}
+
 /// Summarizes the transcript stored in the note again and replaces the note's summary. On
 /// failure the note is untouched and the error is returned. `template` (M25) is the one the user
 /// picked in the note view; without it the note's own template is used.
@@ -643,6 +666,104 @@ pub async fn notepad_add_moment(app: AppHandle) -> Result<NoteLine, AppError> {
 #[specta::specta]
 pub fn notepad_lines(state: State<'_, AppState>) -> Result<Vec<NoteLine>, AppError> {
     state.with_notepad(|pad, _| Ok(pad.lines().to_vec()))
+}
+
+/// The live transcript so far (empty when live is off or nothing records), so a re-opened
+/// notepad restores the drawer.
+#[tauri::command]
+#[specta::specta]
+pub fn live_lines(state: State<'_, AppState>) -> Result<Vec<crate::live::worker::LiveLine>, AppError> {
+    Ok(state.live.lock().map_err(lock_err)?.as_ref().map(|h| h.buffer().all()).unwrap_or_default())
+}
+
+/// Which live transcript runs and what the cloud one has cost so far.
+#[tauri::command]
+#[specta::specta]
+pub fn live_status(state: State<'_, AppState>) -> Result<Option<crate::live::LiveStatus>, AppError> {
+    Ok(state.live.lock().map_err(lock_err)?.as_ref().map(crate::live::LiveRun::status))
+}
+
+/// Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
+/// that records now.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_live_transcript(app: AppHandle, on: bool) -> Result<(), AppError> {
+    blocking(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let mut new = state.settings_snapshot();
+        new.live_transcript = on;
+        new.save(&app)?;
+        *state.settings.lock().map_err(lock_err)? = new.clone();
+        if !on {
+            let handle = state.live.lock().map_err(lock_err)?.take();
+            if let Some(h) = handle {
+                h.stop();
+            }
+            return Ok(());
+        }
+        // Check and start under one lock: two quick toggles never start two threads.
+        let mut slot = state.live.lock().map_err(lock_err)?;
+        if slot.is_some() {
+            return Ok(());
+        }
+        let inputs = state
+            .recording
+            .lock()
+            .map_err(lock_err)?
+            .as_ref()
+            .filter(|a| a.kind() == crate::capture::session::SessionKind::Meeting)
+            .map(|a| (a.me_path().to_path_buf(), a.clock()));
+        if let Some((me, clock)) = inputs {
+            match crate::live::start(&app, me, clock, &new) {
+                Ok(handle) => *slot = Some(handle),
+                Err(e) => eprintln!("live transcript not started: {e}"),
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The brief of the calendar event this meeting recording belongs to, for the live notepad.
+#[tauri::command]
+#[specta::specta]
+pub async fn current_brief(app: AppHandle) -> Result<Option<crate::brief::Brief>, AppError> {
+    blocking(move || crate::live::ask::current_brief(&app)).await
+}
+
+/// Huginn's answers and cost so far in this recording, for a notepad opened mid-call.
+#[tauri::command]
+#[specta::specta]
+pub fn live_huginn_state(state: State<'_, AppState>) -> crate::live::ask::LiveHuginnState {
+    state.live_ask.snapshot(&state.settings_snapshot().claude_model)
+}
+
+/// Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same).
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_live(app: AppHandle, wants_catch_up: bool) -> Result<crate::huginn::LiveAnswer, AppError> {
+    crate::live::ask::ask(app, wants_catch_up).await
+}
+
+/// One message to Huginn from the chat window; returns his answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_chat(app: AppHandle, question: String) -> Result<crate::huginn::ChatTurn, AppError> {
+    crate::live::ask::chat(app, question).await
+}
+
+/// Huginn looks at the call on his own (Auto in the Huginn window); true when he said something.
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_nudge(app: AppHandle) -> Result<bool, AppError> {
+    crate::live::ask::nudge(app).await
+}
+
+/// The chat so far (a window opened mid-call restores it).
+#[tauri::command]
+#[specta::specta]
+pub fn huginn_chat_state(state: State<'_, AppState>) -> crate::live::ask::LiveChat {
+    state.live_ask.chat_state(&state.settings_snapshot().claude_model, None, None)
 }
 
 /// Stop and delete both files.
