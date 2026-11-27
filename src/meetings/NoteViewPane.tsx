@@ -307,6 +307,119 @@ function People({ note }: { note: NoteView_Serialize }) {
   );
 }
 
+const VOICE_INFO_KEY = "voice-rename-info";
+
+/** One separated voice (M26): a chip; click it to name the voice across the whole note. */
+function VoiceChip({
+  path,
+  label,
+  fingerprinted,
+  suggestions,
+}: {
+  path: string;
+  label: string;
+  fingerprinted: boolean;
+  suggestions: string[];
+}) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [remember, setRemember] = useState(true);
+  const rename = useMutation({
+    mutationFn: () => commands.renameVoice(path, label, value.trim(), fingerprinted && remember),
+    onSuccess: async () => {
+      setEditing(false);
+      await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
+      await client.invalidateQueries({ queryKey: [VOICE_INFO_KEY, path] });
+      await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+    },
+  });
+  const listId = `voice-names-${label.replace(/\W+/g, "-")}`;
+  if (!editing) {
+    return (
+      <li>
+        <button
+          type="button"
+          className="mt-chip"
+          title="Name this voice"
+          onClick={() => {
+            rename.reset();
+            setValue("");
+            setRemember(true);
+            setEditing(true);
+          }}
+        >
+          {label}
+        </button>
+      </li>
+    );
+  }
+  return (
+    <li className="mt-chip-edit">
+      <input
+        className="mt-people__input"
+        type="text"
+        value={value}
+        autoFocus
+        maxLength={40}
+        placeholder={label}
+        list={listId}
+        aria-label={`Name for ${label}`}
+        disabled={rename.isPending}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && value.trim() !== "" && !rename.isPending) rename.mutate();
+          if (e.key === "Escape") {
+            rename.reset();
+            setEditing(false);
+          }
+        }}
+      />
+      <datalist id={listId}>
+        {suggestions.map((s) => (
+          <option key={s} value={s} />
+        ))}
+      </datalist>
+      {fingerprinted && (
+        <label className="mt-chip-edit__remember">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          Remember this voice
+        </label>
+      )}
+      {rename.error && <span className="mt-error">{describeError(rename.error)}</span>}
+    </li>
+  );
+}
+
+/** The other voices of a call, under the title. `Ja` (me) and `Oni` (everyone, unseparated) are not names. */
+function VoicePeople({ note }: { note: NoteView_Serialize }) {
+  const voices = note.people.filter((p) => p !== "Ja" && p !== "Oni");
+  const shown = note.mode !== "in_person" && voices.length > 0;
+  const info = useQuery({
+    queryKey: [VOICE_INFO_KEY, note.raw_path],
+    queryFn: () => commands.voiceRenameInfo(note.raw_path),
+    enabled: shown,
+  });
+  if (!shown) return null;
+  const fingerprinted = info.data?.fingerprinted ?? [];
+  const suggestions = [...(info.data?.invited ?? []), ...(info.data?.remembered ?? [])].filter(
+    (s, i, all) => all.indexOf(s) === i && !note.people.includes(s),
+  );
+  return (
+    <ul className="mt-chips" aria-label="People">
+      {voices.map((v) => (
+        <VoiceChip
+          key={v}
+          path={note.raw_path}
+          label={v}
+          fingerprinted={fingerprinted.includes(v)}
+          suggestions={suggestions}
+        />
+      ))}
+    </ul>
+  );
+}
+
 /** The title; click it to rename the note (Enter or leaving the field saves, Escape cancels). */
 function NoteTitle({ note }: { note: NoteView_Serialize }) {
   const client = useQueryClient();
@@ -551,6 +664,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
     <header className="mt-note__head">
       <div className="mt-note__titles">
         <NoteTitle note={note} />
+        <VoicePeople note={note} />
         <div className="mt-note__meta">
           {parts.map((p, i) => (
             <span key={p}>

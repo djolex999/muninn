@@ -445,6 +445,55 @@
   font-size: 13px;
 }
 
+/* M26: the other voices under the title, each a chip that turns into a name field */
+.mt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.mt-chip {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-chip:hover,
+.mt-chip:focus-visible {
+  border-color: var(--ink-2);
+}
+
+.mt-chip-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mt-chip-edit__remember {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+@media print {
+  .mt-chips {
+    display: none !important;
+  }
+}
+
 .mt-people__hint {
   margin: 0;
   font-size: 12px;

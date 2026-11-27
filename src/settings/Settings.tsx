@@ -248,6 +248,65 @@ function ClaudeKeyRow() {
   );
 }
 
+// ---------- remembered voices (M26) ----------
+
+const REMEMBERED_VOICES_KEY = ["remembered-voices"];
+
+function RememberedVoiceRow({ name, calls }: { name: string; calls: number }) {
+  const client = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const onForget = async () => {
+    setError(undefined);
+    try {
+      await commands.forgetVoice(name);
+    } catch (e) {
+      setError(describeError(e));
+    }
+    setConfirming(false);
+    await client.invalidateQueries({ queryKey: REMEMBERED_VOICES_KEY });
+  };
+  return (
+    <Row label={name} hint={calls === 1 ? "1 call" : `${calls} calls`} error={error}>
+      {confirming ? (
+        <div className="st-inline">
+          <span className="st-row__hint">Forget {name}&apos;s voice?</span>
+          <button className="st-btn st-btn--danger" onClick={() => void onForget()}>
+            Forget
+          </button>
+          <button className="st-link" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button className="st-link st-link--danger" onClick={() => setConfirming(true)}>
+          Forget
+        </button>
+      )}
+    </Row>
+  );
+}
+
+function RememberedVoices() {
+  const voices = useQuery({
+    queryKey: REMEMBERED_VOICES_KEY,
+    queryFn: () => commands.rememberedVoices(),
+    staleTime: 0,
+  });
+  return (
+    <>
+      <p className="st-voices__note">
+        Voice fingerprints stay on this Mac and are only used to put names on the other voices in your notes.
+      </p>
+      {voices.isError && <p className="st-row__error">{describeError(voices.error)}</p>}
+      {voices.data?.length === 0 && (
+        <p className="st-row__hint">None yet. Name a voice in a note and keep “Remember this voice” checked.</p>
+      )}
+      {voices.data?.map((v) => <RememberedVoiceRow key={v.name} name={v.name} calls={v.calls} />)}
+    </>
+  );
+}
+
 // ---------- shortcut ----------
 
 function ShortcutField(props: {
@@ -926,6 +985,10 @@ export function Settings() {
           error={errors["vocabulary"]}
           onChange={(vocabulary) => commit("vocabulary", { vocabulary })}
         />
+      </Section>
+
+      <Section title="Remembered voices">
+        <RememberedVoices />
       </Section>
 
       <Section title="Integrations">

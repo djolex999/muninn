@@ -163,6 +163,17 @@ body:has(.settings) {
   color: var(--danger);
 }
 
+/* M26: Forget in the confirm step of Remembered voices */
+.st-btn--danger {
+  color: var(--danger);
+}
+
+.st-voices__note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
 .st-input,
 .st-select {
   height: 32px;

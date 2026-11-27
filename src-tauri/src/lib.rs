@@ -29,6 +29,7 @@ mod transcribe;
 mod tray;
 mod vir_hook;
 mod vir_store;
+mod voice_store;
 mod voices;
 mod watch;
 mod windows;
@@ -78,6 +79,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::update_settings,
             commands::list_input_devices,
             commands::pick_folder,
+            commands::voice_rename_info,
+            commands::rename_voice,
+            commands::remembered_voices,
+            commands::forget_voice,
             meetings::list_notes,
             meetings::get_note,
             meetings::rename_speaker,

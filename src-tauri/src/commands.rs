@@ -22,6 +22,7 @@ use crate::pipeline::{self, JobKind, PipelineUpdate};
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::huginn::{self, RerunResult, SuggestSection, Suggestions};
+use crate::voice_store;
 use crate::watch;
 
 #[derive(Debug, Serialize, Type)]
@@ -336,6 +337,95 @@ pub async fn accept_suggestion(
 ) -> Result<(), AppError> {
     let dir = state.settings_snapshot().notes_dir()?;
     blocking(move || huginn::accept_suggestion(&dir, &PathBuf::from(path), section, &text)).await
+}
+
+/// What the note view needs to rename a voice (M26): the labels that have a fingerprint (only
+/// those get "Remember this voice"), and the name suggestions: the invite's, then remembered ones.
+#[derive(Debug, Serialize, Type)]
+pub struct VoiceRenameInfo {
+    pub fingerprinted: Vec<String>,
+    pub invited: Vec<String>,
+    pub remembered: Vec<String>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn voice_rename_info(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+) -> Result<VoiceRenameInfo, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = notes::read_note(&huginn::note_inside(&dir, Path::new(&note_path))?)?;
+        let fingerprinted = voice_store::read_note_voices(&voice_store::sidecar_dir(&app)?, &note.meta.id)
+            .map(|v| v.voices.into_values().map(|v| v.label).collect())
+            .unwrap_or_default();
+        // A broken voices.json only costs the suggestions here; remembering reports it.
+        let remembered = match voice_store::Store::load(&voice_store::store_path(&app)?) {
+            Ok(store) => store.names(),
+            Err(e) => {
+                eprintln!("{e}");
+                Vec::new()
+            }
+        };
+        Ok(VoiceRenameInfo { fingerprinted, invited: note.meta.invited, remembered })
+    })
+    .await
+}
+
+/// Renames a separated voice across the note (`Osoba 3` to `Nevena`, see `notes::rename_voice`),
+/// then its label in the voice sidecar. With `remember` the call's fingerprint is kept under the
+/// new name; without it, this call's sample of the voice is dropped from the remembered voices.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_voice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    from: String,
+    to: String,
+    remember: bool,
+) -> Result<(), AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let path = huginn::note_inside(&dir, Path::new(&note_path))?;
+        let done = notes::rename_voice(&path, &from, &to, Some(&huginn::sidecar_dir(&app)?))?;
+        crate::index::reindex_file(&crate::queries::open_index(&app)?, &path)?;
+        let voices_dir = voice_store::sidecar_dir(&app)?;
+        let kept = voice_store::relabel(&voices_dir, &done.id, from.trim(), &done.to)
+            .and_then(|found| match found {
+                Some((voice, embedding)) => voice_store::update(&voice_store::store_path(&app)?, |s| {
+                    if remember {
+                        s.remember(&done.to, &done.id, voice, embedding);
+                    } else {
+                        s.forget_sample(&done.id, voice);
+                    }
+                }),
+                None => Ok(()),
+            });
+        kept.map_err(|e| AppError::Internal {
+            message: format!("the note now says {}, but the voice could not be remembered: {e}", done.to),
+        })
+    })
+    .await
+}
+
+/// Settings > Remembered voices.
+#[tauri::command]
+#[specta::specta]
+pub async fn remembered_voices(app: AppHandle) -> Result<Vec<voice_store::RememberedVoice>, AppError> {
+    blocking(move || Ok(voice_store::Store::load(&voice_store::store_path(&app)?)?.summary())).await
+}
+
+/// Forgets a remembered person and all their fingerprints.
+#[tauri::command]
+#[specta::specta]
+pub async fn forget_voice(app: AppHandle, name: String) -> Result<(), AppError> {
+    blocking(move || {
+        voice_store::update(&voice_store::store_path(&app)?, |s| s.forget(&name)).map(|_| ())
+    })
+    .await
 }
 
 async fn blocking<T: Send + 'static>(

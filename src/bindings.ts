@@ -97,6 +97,17 @@ export const commands = {
 	 *  so it runs on a blocking worker, never on the UI thread.
 	 */
 	pickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_folder", undefined, options),
+	voiceRenameInfo: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<VoiceRenameInfo>("voice_rename_info", { notePath }, options),
+	/**
+	 *  Renames a separated voice across the note (`Osoba 3` to `Nevena`, see `notes::rename_voice`),
+	 *  then its label in the voice sidecar. With `remember` the call's fingerprint is kept under the
+	 *  new name; without it, this call's sample of the voice is dropped from the remembered voices.
+	 */
+	renameVoice: (notePath: string, from: string, to: string, remember: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_voice", { notePath, from, to, remember }, options),
+	/**  Settings > Remembered voices. */
+	rememberedVoices: (options?: InvokeOptions) => __TAURI_INVOKE<RememberedVoice[]>("remembered_voices", undefined, options),
+	/**  Forgets a remembered person and all their fingerprints. */
+	forgetVoice: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget_voice", { name }, options),
 	/**  Notes in the notes folder, newest first, optionally filtered by `query`. */
 	listNotes: (query: string | null, options?: InvokeOptions) => __TAURI_INVOKE<NoteList_Serialize>("list_notes", { query }, options),
 	getNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<NoteView_Serialize>("get_note", { path }, options),
@@ -820,6 +831,13 @@ export type RecordingStatus_Serialize = {
 	elapsed_ms: number,
 };
 
+/**  One row of Settings > Remembered voices. */
+export type RememberedVoice = {
+	name: string,
+	/**  Distinct calls the fingerprints come from. */
+	calls: number,
+};
+
 export type RerunResult = {
 	engine: string,
 };
@@ -1086,6 +1104,16 @@ export type VirStatus_Serialize = {
 export type VocabularyStatus = {
 	total: number,
 	in_transcription: number,
+};
+
+/**
+ *  What the note view needs to rename a voice (M26): the labels that have a fingerprint (only
+ *  those get "Remember this voice"), and the name suggestions: the invite's, then remembered ones.
+ */
+export type VoiceRenameInfo = {
+	fingerprinted: string[],
+	invited: string[],
+	remembered: string[],
 };
 
 export type WatchStatus = {

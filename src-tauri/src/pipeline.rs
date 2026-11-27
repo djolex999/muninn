@@ -699,6 +699,9 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     // Voice separation (M15) is for the Oni track of a meeting only: not a moment (the dump
     // path), not in-person. Any failure inside leaves the lines as "Oni".
     let separate_voices = settings.separate_voices && matches!(job.kind, JobKind::Meeting);
+    // One fingerprint per voice the note shows (M26), saved under the note's id once it exists.
+    let fingerprints: std::cell::RefCell<Option<std::collections::BTreeMap<u8, Vec<f32>>>> =
+        std::cell::RefCell::new(None);
     let mut transcriber = |speaker: Speaker, wav: &Path, progress: &mut dyn FnMut(u8)| {
         let mut segments = transcribe::transcribe_track(
             &model,
@@ -711,8 +714,22 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             &shared.cancel,
         )?;
         if separate_voices && speaker == Speaker::Others && !segments.is_empty() {
+            let t = std::time::Instant::now();
             let spans = voices::diarize(wav, &models_dir);
+            let diarize_s = t.elapsed().as_secs_f32();
             voices::apply(&mut segments, spans.as_deref());
+            let kept = voices::voices_in(&segments);
+            if let Some(spans) = spans.as_deref().filter(|_| !kept.is_empty()) {
+                let t = std::time::Instant::now();
+                let fps = voices::fingerprints(wav, &models_dir, spans, &kept);
+                eprintln!(
+                    "voices: {} of {} voices fingerprinted in {:.1}s (diarization {diarize_s:.1}s)",
+                    fps.as_ref().map_or(0, std::collections::BTreeMap::len),
+                    kept.len(),
+                    t.elapsed().as_secs_f32()
+                );
+                *fingerprints.borrow_mut() = fps;
+            }
         }
         Ok(segments)
     };
@@ -797,6 +814,13 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             // Only when Huginn wrote one: a failed summary leaves the previous copy in place.
             if let (Some(dir), Some(raw)) = (huginn_dir.as_deref(), raw_summary.borrow().as_deref()) {
                 huginn::save_sidecar(dir, &path, raw);
+            }
+            // The voice fingerprints, under the same id; a reprocess overwrites (or removes) them.
+            if separate_voices {
+                match crate::voice_store::sidecar_dir(app) {
+                    Ok(dir) => crate::voice_store::save_for_note(&dir, &path, fingerprints.borrow().as_ref()),
+                    Err(e) => eprintln!("voice fingerprints not saved: {e}"),
+                }
             }
             if let Some(notice) = notepad_notice(job) {
                 if let Ok(mut notices) = shared.notices.lock() {
