@@ -81,6 +81,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pick_folder,
             commands::voice_rename_info,
             commands::rename_voice,
+            commands::dismiss_voice_suggestion,
             commands::remembered_voices,
             commands::forget_voice,
             meetings::list_notes,

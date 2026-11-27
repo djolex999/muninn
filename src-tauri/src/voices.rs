@@ -29,13 +29,11 @@ pub const CLUSTER_THRESHOLD: f32 = 0.55;
 /// - the same team on two calls (Game Jam 18:10 vs 19:57): best per row 0.926, 0.868, 0.846.
 ///
 /// The ranges overlap, so a match is a hint for one click, and `MATCH_MARGIN` must also hold.
-#[allow(dead_code)] // read by M27 (suggest_names); remove the allow then
 pub const MATCH_THRESHOLD: f32 = 0.85;
 
 /// How far the best pair must beat the runner-up (the voice's second-best name AND the name's
 /// second-best voice). Measured with the same runs: the different-people 0.852 led its runner-up
 /// by only 0.032; the 0.926 same-team match led by 0.058 (column) and 0.109 (row).
-#[allow(dead_code)] // read by M27 (suggest_names); remove the allow then
 pub const MATCH_MARGIN: f32 = 0.05;
 
 /// Threads for segmentation and embedding. The sherpa-onnx default (1) took 7.5 min on an 18-min
@@ -250,7 +248,6 @@ pub fn mean_normalized(vectors: &[Vec<f32>]) -> Option<Vec<f32>> {
 }
 
 /// Cosine similarity of two vectors; 0 for different lengths or a zero vector.
-#[allow(dead_code)] // M27 matches new voices with it; the real-WAV test prints it today.
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;

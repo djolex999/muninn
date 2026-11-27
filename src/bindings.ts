@@ -104,6 +104,8 @@ export const commands = {
 	 *  new name; without it, this call's sample of the voice is dropped from the remembered voices.
 	 */
 	renameVoice: (notePath: string, from: string, to: string, remember: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_voice", { notePath, from, to, remember }, options),
+	/**  The (x) on a name suggestion (M27): that voice of this note is not suggested again. */
+	dismissVoiceSuggestion: (notePath: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_voice_suggestion", { notePath, label }, options),
 	/**  Settings > Remembered voices. */
 	rememberedVoices: (options?: InvokeOptions) => __TAURI_INVOKE<RememberedVoice[]>("remembered_voices", undefined, options),
 	/**  Forgets a remembered person and all their fingerprints. */
@@ -1169,6 +1171,14 @@ export type VoiceRenameInfo = {
 	fingerprinted: string[],
 	invited: string[],
 	remembered: string[],
+	/**  M27: a remembered name for a voice still called `Osoba N`. One click accepts it. */
+	suggested: VoiceSuggestion[],
+};
+
+/**  "Osoba 3 might be Nevena". The score is not sent: it is a hint, not a number to read. */
+export type VoiceSuggestion = {
+	label: string,
+	name: string,
 };
 
 export type WatchStatus = {

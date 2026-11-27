@@ -498,6 +498,30 @@
   color: var(--ink);
 }
 
+/* M27: "Nevena?" after an `Osoba N` chip: one click names the voice, the x hides the hint */
+.mt-chip__suggest {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px dashed var(--ink-3);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-chip__suggest:hover,
+.mt-chip__suggest:focus-visible {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.mt-chip__suggest:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .mt-chip-edit {
   display: flex;
   flex-wrap: wrap;

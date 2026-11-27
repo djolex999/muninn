@@ -162,11 +162,20 @@ pub struct Person {
 pub struct Store {
     pub version: u32,
     pub people: Vec<Person>,
+    /// Suggestions the user dismissed (M27): that voice of that note is not suggested again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dismissed: Vec<Dismissed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dismissed {
+    pub note_id: String,
+    pub voice: u8,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Self { version: VERSION, people: Vec::new() }
+        Self { version: VERSION, people: Vec::new(), dismissed: Vec::new() }
     }
 }
 
@@ -265,10 +274,114 @@ impl Store {
     pub fn names(&self) -> Vec<String> {
         self.people.iter().map(|p| p.name.clone()).collect()
     }
+
+    /// Hides the suggestion for this voice of this note for good.
+    pub fn dismiss(&mut self, note_id: &str, voice: u8) {
+        if !self.is_dismissed(note_id, voice) {
+            self.dismissed.push(Dismissed { note_id: note_id.to_owned(), voice });
+        }
+    }
+
+    pub fn is_dismissed(&self, note_id: &str, voice: u8) -> bool {
+        self.dismissed.iter().any(|d| d.note_id == note_id && d.voice == voice)
+    }
+
+    /// Each remembered person's centroid, leaving out the samples that came from `note_id` (a note
+    /// must not match its own fingerprints). A person with nothing left is skipped.
+    pub fn known_centroids(&self, note_id: &str) -> Vec<(String, Vec<f32>)> {
+        self.people
+            .iter()
+            .filter_map(|p| {
+                let others = Person {
+                    name: p.name.clone(),
+                    samples: p.samples.iter().filter(|s| s.note_id != note_id).cloned().collect(),
+                };
+                centroid(&others).map(|c| (p.name.clone(), c))
+            })
+            .collect()
+    }
+}
+
+/// A name offered for one voice of a call (M27). The score stays inside: the user sees a hint,
+/// not a number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suggestion {
+    pub voice: u8,
+    pub name: String,
+    pub score: f32,
+}
+
+/// Second-highest of `scores`, skipping the entry at `skip`; `None` when there is no other.
+fn runner_up(scores: impl Iterator<Item = f32>, skip: usize) -> Option<f32> {
+    scores.enumerate().filter(|(i, _)| *i != skip).map(|(_, s)| s).reduce(f32::max)
+}
+
+/// Which remembered name each voice of a call may carry. Cosine of every voice against every
+/// centroid; a pair qualifies at `MATCH_THRESHOLD` when it also beats the voice's runner-up name
+/// and the name's runner-up voice by `MATCH_MARGIN`; then the best pairs are taken one-to-one.
+/// A hint, never a fact: different people measured up to 0.852 (see `voices::MATCH_THRESHOLD`).
+pub fn suggest_names(call: &[(u8, Vec<f32>)], known: &[(String, Vec<f32>)]) -> Vec<Suggestion> {
+    let scores: Vec<Vec<f32>> = call
+        .iter()
+        .map(|(_, v)| known.iter().map(|(_, k)| voices::cosine(v, k)).collect())
+        .collect();
+    let mut pairs = Vec::new();
+    for (vi, row) in scores.iter().enumerate() {
+        for (ni, &score) in row.iter().enumerate() {
+            if score < voices::MATCH_THRESHOLD {
+                continue;
+            }
+            let beats = |other: Option<f32>| other.is_none_or(|o| score - o >= voices::MATCH_MARGIN);
+            let over_names = runner_up(row.iter().copied(), ni);
+            let over_voices = runner_up(scores.iter().map(|r| r[ni]), vi);
+            if beats(over_names) && beats(over_voices) {
+                pairs.push((vi, ni, score));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut taken_voice = vec![false; call.len()];
+    let mut taken_name = vec![false; known.len()];
+    let mut out = Vec::new();
+    for (vi, ni, score) in pairs {
+        if taken_voice[vi] || taken_name[ni] {
+            continue;
+        }
+        taken_voice[vi] = true;
+        taken_name[ni] = true;
+        out.push(Suggestion { voice: call[vi].0, name: known[ni].0.clone(), score });
+    }
+    out
+}
+
+/// True for a label the note still shows as `Osoba N`.
+pub fn is_unnamed(label: &str) -> bool {
+    label.strip_prefix("Osoba ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The suggestions for one note: only voices still called `Osoba N`, not matched against this
+/// note's own samples or against a name the note already uses, and not dismissed. Dismissing a
+/// voice hides it after matching, so it never changes what the other voices get.
+pub fn suggestions_for_note(store: &Store, note_id: &str, saved: &NoteVoices) -> Vec<Suggestion> {
+    let used: Vec<String> = saved.voices.values().map(|v| v.label.to_lowercase()).collect();
+    let call: Vec<(u8, Vec<f32>)> = saved
+        .voices
+        .iter()
+        .filter(|(_, v)| is_unnamed(&v.label))
+        .filter_map(|(n, v)| Some((n.parse().ok()?, v.embedding.clone())))
+        .collect();
+    let known: Vec<(String, Vec<f32>)> = store
+        .known_centroids(note_id)
+        .into_iter()
+        .filter(|(name, _)| !used.contains(&name.to_lowercase()))
+        .collect();
+    suggest_names(&call, &known)
+        .into_iter()
+        .filter(|s| !store.is_dismissed(note_id, s.voice))
+        .collect()
 }
 
 /// The mean of a person's fingerprints, normalized: what M27 compares a new voice against.
-#[allow(dead_code)] // used by M27
 pub fn centroid(person: &Person) -> Option<Vec<f32>> {
     let all: Vec<Vec<f32>> = person.samples.iter().map(|s| s.embedding.clone()).collect();
     voices::mean_normalized(&all)
@@ -394,6 +507,111 @@ mod tests {
         assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Osoba 7", "X").unwrap(), None);
         assert_eq!(relabel(&dir, "no-such-note", "Osoba 1", "X").unwrap(), None);
         assert!(write_note_voices(&dir, "../escape", &NoteVoices::from_fingerprints(&fps)).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A unit vector with cosine `c` to the x axis, leaning into axis `axis` (1 or 2).
+    fn at(c: f32, axis: usize) -> Vec<f32> {
+        let mut v = vec![c, 0.0, 0.0];
+        v[axis] = (1.0 - c * c).sqrt();
+        v
+    }
+    fn x() -> Vec<f32> {
+        vec![1.0, 0.0, 0.0]
+    }
+    fn names(s: &[Suggestion]) -> Vec<(u8, &str)> {
+        s.iter().map(|s| (s.voice, s.name.as_str())).collect()
+    }
+
+    #[test]
+    fn a_match_needs_the_threshold() {
+        let known = vec![("Nevena".to_owned(), x())];
+        let just_over = voices::MATCH_THRESHOLD + 0.01;
+        let just_under = voices::MATCH_THRESHOLD - 0.01;
+        assert_eq!(names(&suggest_names(&[(3, at(just_over, 1))], &known)), [(3, "Nevena")]);
+        assert!(suggest_names(&[(3, at(just_under, 1))], &known).is_empty());
+        assert!(suggest_names(&[(3, x())], &[]).is_empty(), "nobody remembered yet");
+        assert!(suggest_names(&[], &known).is_empty());
+    }
+
+    #[test]
+    fn two_close_names_for_one_voice_give_no_suggestion() {
+        // The voice is 0.92 from Nevena and 0.88 from Marko: only 0.04 apart, under the margin.
+        let known = vec![("Nevena".to_owned(), at(0.92, 1)), ("Marko".to_owned(), at(0.88, 2))];
+        assert!(suggest_names(&[(1, x())], &known).is_empty());
+        // 0.06 apart is enough: Nevena only.
+        let known = vec![("Nevena".to_owned(), at(0.92, 1)), ("Marko".to_owned(), at(0.86, 2))];
+        assert_eq!(names(&suggest_names(&[(1, x())], &known)), [(1, "Nevena")]);
+    }
+
+    #[test]
+    fn two_close_voices_for_one_name_give_no_suggestion() {
+        let known = vec![("Nevena".to_owned(), x())];
+        let close = [(1, at(0.92, 1)), (2, at(0.88, 2))];
+        assert!(suggest_names(&close, &known).is_empty());
+        // Voice 1 clears voice 2 by 0.06: voice 1 only (voice 2 is under the threshold anyway).
+        let apart = [(1, at(0.92, 1)), (2, at(0.86, 2))];
+        assert_eq!(names(&suggest_names(&apart, &known)), [(1, "Nevena")]);
+    }
+
+    #[test]
+    fn suggestions_are_one_to_one_best_first() {
+        // Two voices, two names, each pair clear of the cross pairs.
+        let y = vec![0.0, 1.0, 0.0];
+        let known = vec![("Nevena".to_owned(), x()), ("Marko".to_owned(), y.clone())];
+        let call = [(2, y), (1, x())];
+        let got = suggest_names(&call, &known);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().any(|s| s.voice == 1 && s.name == "Nevena"));
+        assert!(got.iter().any(|s| s.voice == 2 && s.name == "Marko"));
+        assert!(got[0].score >= got[1].score);
+    }
+
+    #[test]
+    fn a_note_never_matches_its_own_samples() {
+        let mut s = Store::default();
+        s.remember("Nevena", "note-a", 1, x());
+        let saved = NoteVoices::from_fingerprints(&BTreeMap::from([(1u8, x())]));
+        assert!(suggestions_for_note(&s, "note-a", &saved).is_empty(), "only its own sample");
+        assert_eq!(names(&suggestions_for_note(&s, "note-b", &saved)), [(1, "Nevena")]);
+        // With a sample from another call as well, only that one counts for note-a.
+        s.remember("Nevena", "note-c", 2, x());
+        assert_eq!(names(&suggestions_for_note(&s, "note-a", &saved)), [(1, "Nevena")]);
+    }
+
+    #[test]
+    fn dismissed_and_renamed_voices_get_no_suggestion() {
+        let mut s = Store::default();
+        s.remember("Nevena", "old", 1, x());
+        let fps = BTreeMap::from([(2u8, x()), (4u8, at(0.1, 1))]);
+        let mut saved = NoteVoices::from_fingerprints(&fps);
+        assert_eq!(names(&suggestions_for_note(&s, "new", &saved)), [(2, "Nevena")]);
+        // The user dismissed it for this note: gone, also for the same voice of another note? No.
+        s.dismiss("new", 2);
+        s.dismiss("new", 2);
+        assert_eq!(s.dismissed.len(), 1);
+        assert!(suggestions_for_note(&s, "new", &saved).is_empty());
+        assert_eq!(names(&suggestions_for_note(&s, "other", &saved)), [(2, "Nevena")]);
+        // A voice already renamed (not `Osoba N`) is not matched, and its name is not offered twice.
+        let mut s = Store::default();
+        s.remember("Nevena", "old", 1, x());
+        saved.voices.get_mut("2").unwrap().label = "Jelena".into();
+        assert!(suggestions_for_note(&s, "new", &saved).is_empty());
+        saved.voices.get_mut("2").unwrap().label = "Osoba 2".into();
+        saved.voices.get_mut("4").unwrap().label = "nevena".into();
+        assert!(suggestions_for_note(&s, "new", &saved).is_empty(), "the note already has a Nevena");
+        assert!(is_unnamed("Osoba 12") && !is_unnamed("Osoba") && !is_unnamed("Osoba x") && !is_unnamed("Nevena"));
+    }
+
+    #[test]
+    fn dismissals_persist_and_an_old_file_still_loads() {
+        let dir = temp_dir("dismiss");
+        let path = dir.join("voices.json");
+        update(&path, |s| s.dismiss("n1", 3)).unwrap();
+        assert!(Store::load(&path).unwrap().is_dismissed("n1", 3));
+        assert!(!Store::load(&path).unwrap().is_dismissed("n1", 2));
+        std::fs::write(&path, r#"{"version":1,"people":[]}"#).unwrap();
+        assert_eq!(Store::load(&path).unwrap(), Store::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

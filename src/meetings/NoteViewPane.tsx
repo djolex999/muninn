@@ -315,26 +315,40 @@ function VoiceChip({
   label,
   fingerprinted,
   suggestions,
+  suggestedName,
   onOpenPerson,
 }: {
   path: string;
   label: string;
   fingerprinted: boolean;
   suggestions: string[];
+  /** M27: a remembered name this voice sounds like; nothing is renamed until it is clicked. */
+  suggestedName?: string;
   onOpenPerson?: (name: string) => void;
 }) {
   const client = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [remember, setRemember] = useState(true);
+  const refresh = async () => {
+    await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
+    await client.invalidateQueries({ queryKey: [VOICE_INFO_KEY, path] });
+    await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+  };
   const rename = useMutation({
     mutationFn: () => commands.renameVoice(path, label, value.trim(), fingerprinted && remember),
     onSuccess: async () => {
       setEditing(false);
-      await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
-      await client.invalidateQueries({ queryKey: [VOICE_INFO_KEY, path] });
-      await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+      await refresh();
     },
+  });
+  const accept = useMutation({
+    mutationFn: (name: string) => commands.renameVoice(path, label, name, true),
+    onSuccess: refresh,
+  });
+  const dismiss = useMutation({
+    mutationFn: () => commands.dismissVoiceSuggestion(path, label),
+    onSuccess: refresh,
   });
   const listId = `voice-names-${label.replace(/\W+/g, "-")}`;
   if (!editing) {
@@ -353,6 +367,30 @@ function VoiceChip({
         >
           {label}
         </button>
+        {suggestedName !== undefined && (
+          <>
+            <button
+              type="button"
+              className="mt-chip__suggest"
+              title={`Name this voice ${suggestedName} and remember it`}
+              disabled={accept.isPending || dismiss.isPending}
+              onClick={() => accept.mutate(suggestedName)}
+            >
+              · {suggestedName}?
+            </button>
+            <button
+              type="button"
+              className="mt-chip__page"
+              title="Not this person"
+              aria-label={`Dismiss the suggestion ${suggestedName}`}
+              disabled={accept.isPending || dismiss.isPending}
+              onClick={() => dismiss.mutate()}
+            >
+              ×
+            </button>
+          </>
+        )}
+        {(accept.error ?? dismiss.error) && <span className="mt-error">{describeError(accept.error ?? dismiss.error)}</span>}
         {/* A named voice has a page; `Osoba N` is not a person yet. */}
         {onOpenPerson !== undefined && !/^Osoba \d+$/.test(label) && (
           <button
@@ -434,6 +472,7 @@ function VoicePeople({
           label={v}
           fingerprinted={fingerprinted.includes(v)}
           suggestions={suggestions}
+          suggestedName={info.data?.suggested.find((s) => s.label === v)?.name}
           onOpenPerson={onOpenPerson}
         />
       ))}

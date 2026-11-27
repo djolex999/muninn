@@ -346,6 +346,15 @@ pub struct VoiceRenameInfo {
     pub fingerprinted: Vec<String>,
     pub invited: Vec<String>,
     pub remembered: Vec<String>,
+    /// M27: a remembered name for a voice still called `Osoba N`. One click accepts it.
+    pub suggested: Vec<VoiceSuggestion>,
+}
+
+/// "Osoba 3 might be Nevena". The score is not sent: it is a hint, not a number to read.
+#[derive(Debug, Serialize, Type)]
+pub struct VoiceSuggestion {
+    pub label: String,
+    pub name: String,
 }
 
 #[tauri::command]
@@ -358,18 +367,26 @@ pub async fn voice_rename_info(
     let dir = state.settings_snapshot().notes_dir()?;
     blocking(move || {
         let note = notes::read_note(&huginn::note_inside(&dir, Path::new(&note_path))?)?;
-        let fingerprinted = voice_store::read_note_voices(&voice_store::sidecar_dir(&app)?, &note.meta.id)
-            .map(|v| v.voices.into_values().map(|v| v.label).collect())
-            .unwrap_or_default();
+        let saved = voice_store::read_note_voices(&voice_store::sidecar_dir(&app)?, &note.meta.id);
         // A broken voices.json only costs the suggestions here; remembering reports it.
-        let remembered = match voice_store::Store::load(&voice_store::store_path(&app)?) {
-            Ok(store) => store.names(),
+        let (remembered, suggested) = match voice_store::Store::load(&voice_store::store_path(&app)?) {
+            Ok(store) => {
+                let suggested = saved
+                    .as_ref()
+                    .map(|s| voice_store::suggestions_for_note(&store, &note.meta.id, s))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| VoiceSuggestion { label: format!("Osoba {}", s.voice), name: s.name })
+                    .collect();
+                (store.names(), suggested)
+            }
             Err(e) => {
                 eprintln!("{e}");
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
-        Ok(VoiceRenameInfo { fingerprinted, invited: note.meta.invited, remembered })
+        let fingerprinted = saved.map(|v| v.voices.into_values().map(|v| v.label).collect()).unwrap_or_default();
+        Ok(VoiceRenameInfo { fingerprinted, invited: note.meta.invited, remembered, suggested })
     })
     .await
 }
@@ -407,6 +424,28 @@ pub async fn rename_voice(
         kept.map_err(|e| AppError::Internal {
             message: format!("the note now says {}, but the voice could not be remembered: {e}", done.to),
         })
+    })
+    .await
+}
+
+/// The (x) on a name suggestion (M27): that voice of this note is not suggested again.
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_voice_suggestion(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    label: String,
+) -> Result<(), AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = notes::read_note(&huginn::note_inside(&dir, Path::new(&note_path))?)?;
+        let saved = voice_store::read_note_voices(&voice_store::sidecar_dir(&app)?, &note.meta.id);
+        // No fingerprint for that label: nothing was suggested, nothing to hide.
+        if let Some((voice, _)) = saved.as_ref().and_then(|s| s.by_label(&label)) {
+            voice_store::update(&voice_store::store_path(&app)?, |s| s.dismiss(&note.meta.id, voice))?;
+        }
+        Ok(())
     })
     .await
 }
