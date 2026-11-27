@@ -1,14 +1,14 @@
-# Handoff (2026-11-23, late evening, after the 19:57 call)
+# Handoff (2026-11-27, night, paused by the user)
 
 ## Where we left off
-Muninn M0-M18 are on `build/m2-m7` (main is still the M1 baseline, nothing pushed); the signed release with everything (41d1602) is installed in /Applications, 467 tests, check.sh OK. Tonight added: M14 Huginn suggests for filled sections + hints, M15 voice split (sherpa-onnx, threshold 0.55, 5 voices on the 19:57 call), M16 rename, M17 English recording notice on the clipboard, M18 Reprocess + Export PDF (summary-first, no Odluke/Akcije). The 19:57 "Sastanak" whisper loop ("Taka igrađa" x374) was traced to speaker bleed on the mic passing VAD and fixed at the cause with a relative mic gate (verified on the real WAV). The 19:57 note was reprocessed, cleaned and renamed by the user ("Game Jam Sastanak").
+Main = M0-M25 (192084a). This worktree's branch `claude/muninn-completion-status-69017c` adds the specs for M26-M29 (8b08886) and M26 itself (2e4eda1): name a voice in a note ("Osoba 3" -> "Nevena"), a fingerprint per voice per call in `<app data>/voices/<id>.json`, and remembered voices in `<app data>/voices.json` with a Settings list. M26 cost $4.49 (ledger total $58.40 of $90). One fix by hand: an inflected name in the middle of a line stays ("ugovor Neveni"). check.sh OK, 581 tests. Not installed in /Applications, and the UI has not been looked at.
 
 ## In flight
-- Nothing running. Recording notice (M17) and the mic gate are untried on a live call.
-
-## Blockers
-- None. Open decisions: cloud transcription option (compare services first), M10-style voice matching across calls, Vir auto-enable, frontend test runner.
+- Nothing running. The threshold tuning run was stopped before it printed anything.
 
 ## Next session: start here
-1. After the next real call: check the note for loops/junk (gate), voice count, how long the note took after Stop, and that ⌘V pastes the English notice.
-2. Then tasks/todo.md: voice-model download button, Reprocess keeping hand-added lines, narrow Opus /klin:verify, merge build/m2-m7 into main, rotate the API key.
+1. Tune M27's `MATCH_THRESHOLD` (lesson L16). It takes a few minutes per call:
+   `MUNINN_VOICES_A=~/Meetings/raw/2026-11-23_1810_them.wav MUNINN_VOICES_B=~/Meetings/raw/2026-11-23_1957_them.wav cargo test --release --manifest-path src-tauri/Cargo.toml --lib real_wav_fingerprints -- --ignored --nocapture`
+   Then run the same with A=1957 and B=2026-11-26_0927 (Adapty: different people, so a negative pair). Pick a value between the same-person and different-person scores, and add `pub const MATCH_THRESHOLD` with the measured table to voices.rs.
+2. Run the jobs one at a time with `tasks/jobs/run.sh m27`, then m28 (people page and named owners), then m29 (Reminders). chain.sh does not work from a worktree, because it switches to build/m2-m7. So after each job, run `./scripts/check.sh` and `cargo test` by hand and commit.
+3. Install the signed build. Look at the People chips, Settings > Remembered voices, the Person page and the Reminders button.
