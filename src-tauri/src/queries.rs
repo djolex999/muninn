@@ -43,6 +43,10 @@ pub struct Commitment {
     pub note_date_iso: String,
     pub line_no: u32,
     pub text: String,
+    /// `me`, `oni`, `other` or `person`.
+    pub owner: String,
+    /// The name of a `person` owner (`Nevena`, `Osoba 2`); `None` for the others.
+    pub owner_name: Option<String>,
     /// `YYYY-MM-DD`.
     pub due_iso: Option<String>,
     /// Days past the due date; only for open items that are overdue.
@@ -60,7 +64,7 @@ struct Row {
 fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> {
     let mut stmt = conn
         .prepare(
-            "SELECT a.note_path, n.title, n.date_iso, n.date_ts, a.line_no, a.owner, a.text, a.due, a.done \
+            "SELECT a.note_path, n.title, n.date_iso, n.date_ts, a.line_no, a.owner, a.owner_name, a.text, a.due, a.done \
              FROM actions a JOIN notes n ON n.path = a.note_path",
         )
         .map_err(db_err)?;
@@ -73,16 +77,18 @@ fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> 
                 r.get::<_, i64>(3)?,
                 r.get::<_, u32>(4)?,
                 r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, bool>(8)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, bool>(9)?,
             ))
         })
         .map_err(db_err)?;
     let mut out = Vec::new();
     for row in rows {
-        let (note_path, note_title, note_date_iso, date_ts, line_no, owner, text, due_s, done) =
+        let (note_path, note_title, note_date_iso, date_ts, line_no, owner, owner_name, text, due_s, done) =
             row.map_err(db_err)?;
+        let owner = Owner::from_columns(&owner, owner_name);
         let due = due_s.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
         let overdue_days = match due {
             Some(d) if !done && d < today => u32::try_from((today - d).num_days()).ok(),
@@ -95,11 +101,13 @@ fn load_rows(conn: &Connection, today: NaiveDate) -> Result<Vec<Row>, AppError> 
                 note_date_iso,
                 line_no,
                 text,
+                owner: owner.as_str().to_owned(),
+                owner_name: owner.name().map(str::to_owned),
                 due_iso: due_s,
                 overdue_days,
                 done,
             },
-            owner: Owner::from_str(&owner),
+            owner,
             date_ts,
             due,
         });
@@ -151,6 +159,132 @@ pub fn list_commitments_in(
         }),
     }
     Ok(picked.into_iter().map(|r| r.c).collect())
+}
+
+// ---------- people ----------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PersonSummary {
+    pub name: String,
+    pub meetings: u32,
+    /// `date_iso` of their newest meeting.
+    pub last_date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PersonMeeting {
+    pub path: String,
+    pub title: String,
+    pub date_iso: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PersonQuestion {
+    pub text: String,
+    pub note_path: String,
+    pub note_title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct PersonView {
+    pub name: String,
+    /// Newest first.
+    pub meetings: Vec<PersonMeeting>,
+    /// Open actions with this person as the owner (`Nevena:`), from any note.
+    pub their_actions: Vec<Commitment>,
+    /// My open actions (`Ja:`) from meetings they were in.
+    pub my_actions: Vec<Commitment>,
+    /// The last 3 open questions, from the newest meetings they were in.
+    pub questions: Vec<PersonQuestion>,
+}
+
+const PERSON_QUESTIONS: usize = 3;
+
+/// A meeting a person was in: (path, title, date_iso, date_ts, the name as that note spells it).
+type PersonNote = (String, String, String, i64, String);
+
+/// Every (meeting, person name) pair of the index, newest meeting first.
+fn people_notes(conn: &Connection) -> Result<Vec<PersonNote>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT n.path, n.title, n.date_iso, n.date_ts, p.name \
+             FROM people p JOIN notes n ON n.path = p.note_path \
+             WHERE n.kind = 'meeting' ORDER BY n.date_ts DESC, n.path, p.rowid",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .map_err(db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+}
+
+/// Everyone who was in a meeting, newest meeting first. People are the same person when
+/// `index::person_key` agrees; the name shown is the newest spelling.
+pub fn people_list_in(conn: &Connection) -> Result<Vec<PersonSummary>, AppError> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_key: std::collections::HashMap<String, PersonSummary> = std::collections::HashMap::new();
+    for (_path, _title, date_iso, _ts, name) in people_notes(conn)? {
+        let key = index::person_key(&name);
+        match by_key.get_mut(&key) {
+            Some(p) => p.meetings += 1,
+            None => {
+                order.push(key.clone());
+                by_key.insert(key, PersonSummary { name, meetings: 1, last_date: date_iso });
+            }
+        }
+    }
+    // Rows came newest first, so `order` is already by last meeting.
+    Ok(order.into_iter().filter_map(|k| by_key.remove(&k)).collect())
+}
+
+pub fn person_in(conn: &Connection, name: &str, today: NaiveDate) -> Result<PersonView, AppError> {
+    let key = index::person_key(name);
+    let mut shown = name.trim().to_owned();
+    let mut meetings: Vec<PersonMeeting> = Vec::new();
+    for (path, title, date_iso, _ts, spelled) in people_notes(conn)? {
+        if index::person_key(&spelled) != key {
+            continue;
+        }
+        if meetings.is_empty() {
+            shown = spelled;
+        }
+        meetings.push(PersonMeeting { path, title, date_iso });
+    }
+
+    let rows = load_rows(conn, today)?;
+    let in_their_meetings = |path: &str| meetings.iter().any(|m| m.path == path);
+    let mut their: Vec<Row> = Vec::new();
+    let mut mine: Vec<Row> = Vec::new();
+    for r in rows.into_iter().filter(|r| !r.c.done) {
+        match &r.owner {
+            Owner::Person(owner) if index::person_key(owner) == key => their.push(r),
+            Owner::Me if in_their_meetings(&r.c.note_path) => mine.push(r),
+            _ => {}
+        }
+    }
+    let sorted = |mut v: Vec<Row>| {
+        v.sort_by(|a, b| open_order(a).cmp(&open_order(b)).then_with(|| a.c.note_path.cmp(&b.c.note_path)));
+        v.into_iter().map(|r| r.c).collect::<Vec<_>>()
+    };
+
+    // The summary in the index has no `<!--L:n-->` links; `open_questions` reads its section.
+    let mut questions: Vec<PersonQuestion> = Vec::new();
+    let mut stmt = conn
+        .prepare("SELECT fts.summary FROM notes n JOIN fts ON fts.rowid = n.rowid WHERE n.path = ?1")
+        .map_err(db_err)?;
+    for m in &meetings {
+        if questions.len() >= PERSON_QUESTIONS {
+            break;
+        }
+        let summary: String = stmt.query_row(params![m.path], |r| r.get(0)).map_err(db_err)?;
+        for text in crate::brief::open_questions(&summary) {
+            if questions.len() < PERSON_QUESTIONS {
+                questions.push(PersonQuestion { text, note_path: m.path.clone(), note_title: m.title.clone() });
+            }
+        }
+    }
+
+    Ok(PersonView { name: shown, meetings, their_actions: sorted(their), my_actions: sorted(mine), questions })
 }
 
 // ---------- search ----------
@@ -579,10 +713,11 @@ pub fn ask_context_in(conn: &Connection, question: &str, today: NaiveDate) -> Re
                 ctx.sources.len()
             }
         };
-        let who = match r.owner {
+        let who = match &r.owner {
             Owner::Me => "Ja",
             Owner::Oni => "Oni",
             Owner::Other => "Drugi",
+            Owner::Person(name) => name.as_str(),
         };
         let due = r.c.due_iso.as_deref().map(|d| format!(" (rok: {d})")).unwrap_or_default();
         let line = format!("- {who}: {}{due} [{n}]\n", r.c.text);
@@ -627,6 +762,18 @@ pub async fn rebuild_index(app: AppHandle, state: State<'_, AppState>) -> Result
 #[specta::specta]
 pub async fn list_commitments(app: AppHandle, tab: CommitmentTab) -> Result<Vec<Commitment>, AppError> {
     blocking(move || list_commitments_in(&open_index(&app)?, tab, belgrade_today())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn people_list(app: AppHandle) -> Result<Vec<PersonSummary>, AppError> {
+    blocking(move || people_list_in(&open_index(&app)?)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn person(app: AppHandle, name: String) -> Result<PersonView, AppError> {
+    blocking(move || person_in(&open_index(&app)?, &name, belgrade_today())).await
 }
 
 /// Ticks or unticks one action in its note file, then reads that file into the index again.
@@ -736,12 +883,94 @@ mod tests {
         let (conn, _dir) = fixture();
         let they = list_commitments_in(&conn, CommitmentTab::TheyOwe, d(2026, 11, 19)).unwrap();
         // An owner that is neither `Ja:` nor `Oni:` is somebody else's: it shows under "They owe",
-        // with the name kept in the text (C2).
-        assert_eq!(texts(&they), vec!["they late", "they later", "Someone: other owner"]);
+        // with the name in `owner_name` (M28; it used to stay in the text, C2).
+        assert_eq!(texts(&they), vec!["they late", "they later", "other owner"]);
+        assert_eq!(they[2].owner, "person");
+        assert_eq!(they[2].owner_name.as_deref(), Some("Someone"));
+        assert_eq!((they[0].owner.as_str(), they[0].owner_name.as_deref()), ("oni", None));
         assert_eq!(they[0].overdue_days, Some(7));
         let done = list_commitments_in(&conn, CommitmentTab::Done, d(2026, 11, 19)).unwrap();
-        assert_eq!(texts(&done), vec!["finished", "Someone: other done"]);
+        assert_eq!(texts(&done), vec!["finished", "other done"]);
         assert!(done.iter().all(|c| c.done && c.overdue_days.is_none()));
+    }
+
+    /// Two meetings share Nevena (spelled `Nevena` and `nevena`); a third has Mila only.
+    fn people_fixture() -> Connection {
+        use crate::index::tests::note_with_people;
+        let dir = temp_dir("people-q");
+        write(
+            &dir,
+            "a.md",
+            &note_with_people(
+                "Prvi",
+                "2026-11-10T10:00:00+01:00",
+                "\"Ja\", \"Osoba 2\", \"Nevena\"",
+                "",
+                "## Akcije\n- [ ] Ja: Pošalji ponudu\n- [ ] Nevena: Pošalje ugovor (rok: 2026-11-12)\n- [x] Nevena: Gotovo\n\n## Otvorena pitanja\n- Ko plaća?\n- Kada ide?\n",
+            ),
+        );
+        write(
+            &dir,
+            "b.md",
+            &note_with_people(
+                "Drugi",
+                "2026-11-18T09:00:00+01:00",
+                "\"Ja\", \"Oni\"",
+                "\"nevena\", \"Mila\"",
+                "## Akcije\n- [ ] Ja: Javi se Mili\n- [ ] Osoba 2: Nije Nevena\n\n## Otvorena pitanja\n- Rok za pilot?\n- Cena?\n",
+            ),
+        );
+        write(
+            &dir,
+            "c.md",
+            &note_with_people(
+                "Treći",
+                "2026-11-19T09:00:00+01:00",
+                "\"Mila\"",
+                "",
+                "## Akcije\n- [ ] Ja: Samo sa Milom\n- [ ] NEVENA: velika slova\n\n## Otvorena pitanja\nNema.\n",
+            ),
+        );
+        let conn = index::open_in_memory().unwrap();
+        index::reindex(&conn, &dir).unwrap();
+        conn
+    }
+
+    #[test]
+    fn people_list_groups_by_folded_name_newest_meeting_first() {
+        let conn = people_fixture();
+        let list = people_list_in(&conn).unwrap();
+        let got: Vec<_> = list.iter().map(|p| (p.name.as_str(), p.meetings, p.last_date.get(..10))).collect();
+        assert_eq!(
+            got,
+            vec![("Mila", 2, Some("2026-11-19")), ("nevena", 2, Some("2026-11-18"))],
+            "newest spelling is shown; Ja, Oni and Osoba N are not people"
+        );
+    }
+
+    #[test]
+    fn person_page_has_meetings_actions_and_the_last_three_questions() {
+        let conn = people_fixture();
+        let v = person_in(&conn, "NEVENA", d(2026, 11, 19)).unwrap();
+        assert_eq!(v.name, "nevena");
+        let titles: Vec<_> = v.meetings.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, vec!["Drugi", "Prvi"]);
+        // Open, owned by her (any spelling), from any note: the ticked one and Osoba 2 are out.
+        assert_eq!(texts(&v.their_actions), vec!["Pošalje ugovor", "velika slova"]);
+        assert_eq!(v.their_actions[0].overdue_days, Some(7));
+        // Mine, from her meetings only (not the one with Mila alone), undated: newest note first.
+        assert_eq!(texts(&v.my_actions), vec!["Javi se Mili", "Pošalji ponudu"]);
+        // The newest meeting's questions first, then the older one, 3 in all.
+        let qs: Vec<_> = v.questions.iter().map(|q| (q.text.as_str(), q.note_title.as_str())).collect();
+        assert_eq!(qs, vec![("Rok za pilot?", "Drugi"), ("Cena?", "Drugi"), ("Ko plaća?", "Prvi")]);
+    }
+
+    #[test]
+    fn an_unknown_person_is_an_empty_page_not_an_error() {
+        let conn = people_fixture();
+        let v = person_in(&conn, "Nikola", d(2026, 11, 19)).unwrap();
+        assert_eq!(v.name, "Nikola");
+        assert!(v.meetings.is_empty() && v.their_actions.is_empty() && v.my_actions.is_empty() && v.questions.is_empty());
     }
 
     #[test]

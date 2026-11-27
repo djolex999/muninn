@@ -15,6 +15,13 @@ const TABS: { tab: CommitmentTab; label: string; counted: boolean }[] = [
 const listKey = (tab: CommitmentTab) => [INDEX_KEY, "commitments", tab] as const;
 const rowKey = (c: Commitment_Serialize) => `${c.note_path}:${c.line_no}`;
 
+/** Who owns a commitment, as the list shows it: `Ja`, `Oni`, a name, or `Other` for a free line. */
+function ownerLabel(c: Commitment_Serialize): string {
+  if (c.owner === "me") return "Ja";
+  if (c.owner === "oni") return "Oni";
+  return c.owner_name ?? "Other";
+}
+
 function isStale(e: unknown): boolean {
   return (e as Partial<AppError> | null)?.kind === "StaleAction";
 }
@@ -28,6 +35,7 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
   const client = useQueryClient();
   const [tab, setTab] = useState<CommitmentTab>("IOwe");
   const [notice, setNotice] = useState<string | null>(null);
+  const [who, setWho] = useState<string | null>(null);
   const indexError = useIndexRefresh();
 
   const results = useQueries({
@@ -37,7 +45,12 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
     })),
   });
   const active = results[TABS.findIndex((t) => t.tab === tab)];
-  const rows = active?.data ?? [];
+  const allRows = active?.data ?? [];
+  // "I owe" is all Ja; the other tabs can be narrowed to one owner (Oni, a name).
+  const showWho = tab !== "IOwe";
+  const owners = showWho ? [...new Set(allRows.map(ownerLabel))] : [];
+  const activeWho = who !== null && owners.includes(who) ? who : null;
+  const rows = activeWho === null ? allRows : allRows.filter((c) => ownerLabel(c) === activeWho);
 
   const tick = useMutation({
     mutationFn: ({ commitment }: TickVars) =>
@@ -91,6 +104,21 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
         </div>
       </header>
 
+      {owners.length > 1 && (
+        <div className="cm__who" role="group" aria-label="Owner">
+          {[null, ...owners].map((o) => (
+            <button
+              key={o ?? "all"}
+              className={o === activeWho ? "cm__tab cm__tab--active" : "cm__tab"}
+              aria-pressed={o === activeWho}
+              onClick={() => setWho(o)}
+            >
+              {o ?? "Everyone"}
+            </button>
+          ))}
+        </div>
+      )}
+
       {indexError !== null && <p className="cm__error">Could not read the notes folder: {indexError}</p>}
       {active?.isError && <p className="cm__error">{describeError(active.error)}</p>}
       {notice !== null && (
@@ -111,6 +139,7 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
                 <th scope="col" className="cm__check">
                   <span className="mt-visually-hidden">Done</span>
                 </th>
+                {showWho && <th scope="col">Who</th>}
                 <th scope="col">Commitment</th>
                 <th scope="col">From meeting</th>
                 <th scope="col">Due</th>
@@ -131,6 +160,7 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
                         onChange={() => tick.mutate({ commitment: c, tab })}
                       />
                     </td>
+                    {showWho && <td className="cm__who-cell">{ownerLabel(c)}</td>}
                     <td className="cm__text">{c.text}</td>
                     <td>
                       <button className="cm__link" onClick={() => onOpenNote(c.note_path)}>

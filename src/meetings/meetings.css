@@ -473,6 +473,31 @@
   border-color: var(--ink-2);
 }
 
+.mt-chips > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* M28: the small arrow next to a named chip opens that person's page */
+.mt-chip__page {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mt-chip__page:hover,
+.mt-chip__page:focus-visible {
+  color: var(--ink);
+}
+
 .mt-chip-edit {
   display: flex;
   flex-wrap: wrap;

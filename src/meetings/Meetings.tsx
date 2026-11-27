@@ -13,15 +13,17 @@ import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
 import { BriefPane } from "./BriefPane";
 import { NoteViewPane } from "./NoteViewPane";
+import { PeopleSection } from "./PersonPane";
 import "./meetings.css";
 
 const GROUPS: DayGroup[] = ["Today", "Yesterday", "Earlier"];
 
-type Section = "meetings" | "brief" | "commitments" | "digest" | "ask";
+type Section = "meetings" | "brief" | "people" | "commitments" | "digest" | "ask";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "meetings", label: "Meetings" },
   { id: "brief", label: "Brief" },
+  { id: "people", label: "People" },
   { id: "commitments", label: "Commitments" },
   { id: "digest", label: "Digest" },
   { id: "ask", label: "Ask" },
@@ -56,6 +58,8 @@ export function Meetings() {
   const searchRef = useRef<HTMLInputElement>(null);
   // The calendar event the Brief pane shows; null is the next upcoming call.
   const [briefEvent, setBriefEvent] = useState<string | null>(null);
+  // The person the People section shows; null is the one met most recently.
+  const [person, setPerson] = useState<string | null>(null);
   const notes = useNotes(query);
   useRefreshNotesOnDone();
 
@@ -155,6 +159,7 @@ export function Meetings() {
       </nav>
 
       {section === "brief" && <BriefPane eventId={briefEvent} onOpenNote={openNote} />}
+      {section === "people" && <PeopleSection selected={person} onSelect={setPerson} onOpenNote={openNote} />}
       {section === "commitments" && <Commitments onOpenNote={openNote} />}
       {section === "digest" && (
         <Digest onOpenNote={openNote} onOpenCommitments={() => setSection("commitments")} />
@@ -208,7 +213,14 @@ export function Meetings() {
       </aside>
 
       {effective !== null ? (
-        <NoteViewPane key={effective} path={effective} />
+        <NoteViewPane
+          key={effective}
+          path={effective}
+          onOpenPerson={(name) => {
+            setPerson(name);
+            setSection("people");
+          }}
+        />
       ) : (
         <main className="mt-note">
           <EmptyState

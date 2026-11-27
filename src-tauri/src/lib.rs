@@ -97,6 +97,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             queries::rebuild_index,
             queries::list_commitments,
             queries::tick_commitment,
+            queries::people_list,
+            queries::person,
             queries::search,
             queries::weekly_digest,
             vir_hook::vir_status,

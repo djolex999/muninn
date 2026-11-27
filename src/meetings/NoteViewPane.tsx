@@ -315,11 +315,13 @@ function VoiceChip({
   label,
   fingerprinted,
   suggestions,
+  onOpenPerson,
 }: {
   path: string;
   label: string;
   fingerprinted: boolean;
   suggestions: string[];
+  onOpenPerson?: (name: string) => void;
 }) {
   const client = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -351,6 +353,18 @@ function VoiceChip({
         >
           {label}
         </button>
+        {/* A named voice has a page; `Osoba N` is not a person yet. */}
+        {onOpenPerson !== undefined && !/^Osoba \d+$/.test(label) && (
+          <button
+            type="button"
+            className="mt-chip__page"
+            title={`Open ${label}'s page`}
+            aria-label={`Open ${label}'s page`}
+            onClick={() => onOpenPerson(label)}
+          >
+            ↗
+          </button>
+        )}
       </li>
     );
   }
@@ -392,7 +406,13 @@ function VoiceChip({
 }
 
 /** The other voices of a call, under the title. `Ja` (me) and `Oni` (everyone, unseparated) are not names. */
-function VoicePeople({ note }: { note: NoteView_Serialize }) {
+function VoicePeople({
+  note,
+  onOpenPerson,
+}: {
+  note: NoteView_Serialize;
+  onOpenPerson?: (name: string) => void;
+}) {
   const voices = note.people.filter((p) => p !== "Ja" && p !== "Oni");
   const shown = note.mode !== "in_person" && voices.length > 0;
   const info = useQuery({
@@ -414,6 +434,7 @@ function VoicePeople({ note }: { note: NoteView_Serialize }) {
           label={v}
           fingerprinted={fingerprinted.includes(v)}
           suggestions={suggestions}
+          onOpenPerson={onOpenPerson}
         />
       ))}
     </ul>
@@ -591,7 +612,15 @@ function PrintNotes({ note }: { note: NoteView_Serialize }) {
   );
 }
 
-function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: SuggestState) => void }) {
+function Header({
+  note,
+  onSuggest,
+  onOpenPerson,
+}: {
+  note: NoteView_Serialize;
+  onSuggest: (s: SuggestState) => void;
+  onOpenPerson?: (name: string) => void;
+}) {
   const client = useQueryClient();
   const reprocess = useReprocess(note);
   const [confirmingReprocess, setConfirmingReprocess] = useState(false);
@@ -664,7 +693,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
     <header className="mt-note__head">
       <div className="mt-note__titles">
         <NoteTitle note={note} />
-        <VoicePeople note={note} />
+        <VoicePeople note={note} onOpenPerson={onOpenPerson} />
         <div className="mt-note__meta">
           {parts.map((p, i) => (
             <span key={p}>
@@ -831,7 +860,13 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
   );
 }
 
-export function NoteViewPane({ path }: { path: string }) {
+export function NoteViewPane({
+  path,
+  onOpenPerson,
+}: {
+  path: string;
+  onOpenPerson?: (name: string) => void;
+}) {
   const note = useQuery({
     queryKey: [NOTE_KEY, path],
     queryFn: () => commands.getNote(path),
@@ -849,7 +884,7 @@ export function NoteViewPane({ path }: { path: string }) {
 
   return (
     <main className="mt-note">
-      <Header note={n} onSuggest={setSuggested} />
+      <Header note={n} onSuggest={setSuggested} onOpenPerson={onOpenPerson} />
       <div className="mt-note__body" lang={n.language === "en" ? "en" : "sr"}>
         {suggest !== null && suggest.data.hints.length > 0 && (
           <HintsBox

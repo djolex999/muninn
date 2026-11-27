@@ -62,6 +62,19 @@
   color: var(--ink);
 }
 
+/* M28: narrow They owe / Done to one owner */
+.cm__who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.cm__who-cell {
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
 .cm__table-wrap {
   overflow-x: auto;
   border: 1px solid var(--line);

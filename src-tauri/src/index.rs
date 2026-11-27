@@ -19,7 +19,7 @@ use crate::meetings::{date_of, title_of};
 use crate::notes::{self, Note};
 
 /// Bump when the schema changes: an older database is deleted and rebuilt.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE notes(
@@ -43,11 +43,17 @@ CREATE TABLE actions(
     note_path TEXT NOT NULL,
     line_no INTEGER NOT NULL,
     owner TEXT NOT NULL,
+    owner_name TEXT,
     text TEXT NOT NULL,
     due TEXT,
     done INTEGER NOT NULL
 );
 CREATE INDEX actions_note ON actions(note_path);
+CREATE TABLE people(
+    note_path TEXT NOT NULL,
+    name TEXT NOT NULL
+);
+CREATE INDEX people_note ON people(note_path);
 CREATE VIRTUAL TABLE fts USING fts5(
     title, summary, my_notes, transcript, path UNINDEXED,
     tokenize = 'unicode61 remove_diacritics 2'
@@ -207,7 +213,10 @@ fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(
     .map_err(db_err)?;
 
     let mut insert = conn
-        .prepare("INSERT INTO actions(note_path, line_no, owner, text, due, done) VALUES (?1,?2,?3,?4,?5,?6)")
+        .prepare(
+            "INSERT INTO actions(note_path, line_no, owner, owner_name, text, due, done) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        )
         .map_err(db_err)?;
     for a in actions::parse_actions(&text) {
         insert
@@ -215,16 +224,57 @@ fn index_file(conn: &Connection, path: &Path, mtime: i64, size: i64) -> Result<(
                 path_s,
                 a.line_no,
                 a.owner.as_str(),
+                a.owner.name(),
                 a.text,
                 a.due.map(|d| d.format("%Y-%m-%d").to_string()),
                 a.done,
             ])
             .map_err(db_err)?;
     }
+
+    let mut insert_person = conn
+        .prepare("INSERT INTO people(note_path, name) VALUES (?1, ?2)")
+        .map_err(db_err)?;
+    for name in people_of(&note.meta.people, &note.meta.invited) {
+        insert_person.execute(params![path_s, name]).map_err(db_err)?;
+    }
     Ok(())
 }
 
+/// The key two spellings of a name share: lowercase, no diacritics, `đ` as `dj`, so `Nevena` =
+/// `nevena` and `Đorđe` = `Djordje`. This is the M22 folding (`queries::fold`) plus `dj`, because
+/// the plain fold alone makes `Đorđe` into `dorde`. Nothing fuzzier than this.
+pub fn person_key(name: &str) -> String {
+    crate::queries::fold(&name.replace(['đ', 'Đ'], "dj"))
+}
+
+/// `Osoba 2`: the transcript's label for a voice nobody named.
+fn is_osoba_label(name: &str) -> bool {
+    let mut parts = name.split_whitespace();
+    parts.next().is_some_and(|w| w.eq_ignore_ascii_case("osoba"))
+        && parts.next().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && parts.next().is_none()
+}
+
+/// The named people of one note: its `people` list without `Ja`, `Oni` and `Osoba N`, plus the
+/// `invited` names (cleaned), once each per note (compared by `person_key`), in first-seen order.
+fn people_of(people: &[String], invited: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let named = people.iter().map(|p| p.trim().to_owned()).filter(|p| {
+        !p.is_empty() && !p.eq_ignore_ascii_case("ja") && !p.eq_ignore_ascii_case("oni") && !is_osoba_label(p)
+    });
+    let invited = invited.iter().map(|n| crate::detect::clean_invited_name(n)).filter(|n| !n.is_empty());
+    for name in named.chain(invited) {
+        if seen.insert(person_key(&name)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 fn delete_file(conn: &Connection, path: &str) -> Result<(), AppError> {
+    conn.execute("DELETE FROM people WHERE note_path = ?1", params![path]).map_err(db_err)?;
     conn.execute(
         "DELETE FROM fts WHERE rowid IN (SELECT rowid FROM notes WHERE path = ?1)",
         params![path],
@@ -293,7 +343,8 @@ pub fn reindex(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError
 /// Drops everything and indexes the folder again.
 pub fn rebuild(conn: &Connection, folder: &Path) -> Result<IndexReport, AppError> {
     conn.execute_batch(
-        "DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS notes;",
+        "DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS actions; DROP TABLE IF EXISTS people; \
+         DROP TABLE IF EXISTS notes;",
     )
     .map_err(db_err)?;
     conn.execute_batch(SCHEMA).map_err(db_err)?;
@@ -429,9 +480,8 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         assert_eq!(count(&conn, "actions"), 2);
     }
 
-    /// M15: owners other than Ja / Oni are free text. `Osoba 2: ...` and `Isidora (Osoba 2): ...`
-    /// are not Ja or Oni, so they index as owner `other` with the whole line text, and a tick
-    /// changes exactly one byte.
+    /// M28: `Osoba 2: ...` and `Isidora (Osoba 2): ...` index as owner `person` with the name in
+    /// `owner_name` and the text after the colon, and a tick changes exactly one byte.
     #[test]
     fn osoba_action_lines_index_as_free_text_and_tick_without_other_changes() {
         let dir = temp_dir("osoba");
@@ -444,7 +494,7 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         let conn = open_in_memory().unwrap();
         reindex(&conn, &dir).unwrap();
         let rows: Vec<String> = conn
-            .prepare("SELECT owner||'|'||text||'|'||ifnull(due,'-')||'|'||done FROM actions ORDER BY line_no")
+            .prepare("SELECT owner||'|'||ifnull(owner_name,'-')||'|'||text||'|'||ifnull(due,'-')||'|'||done FROM actions ORDER BY line_no")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -453,16 +503,16 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         assert_eq!(
             rows,
             vec![
-                "me|Pošalji ponudu|-|0",
-                "other|Osoba 2: Pošalje račun|2026-11-25|0",
-                "other|Isidora (Osoba 2): Javi se klijentu|-|0",
+                "me|-|Pošalji ponudu|-|0",
+                "person|Osoba 2|Pošalje račun|2026-11-25|0",
+                "person|Isidora|Javi se klijentu|-|0",
             ]
         );
 
         let before = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<(u32, String)> = actions::parse_actions(&before)
             .into_iter()
-            .filter(|a| a.owner == actions::Owner::Other)
+            .filter(|a| a.owner.name().is_some())
             .map(|a| (a.line_no, a.text))
             .collect();
         assert_eq!(lines.len(), 2);
@@ -473,6 +523,77 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
             assert_eq!(diff, 1, "only the checkbox byte changes: {text}");
             assert_eq!(actions::with_action_done(&ticked, line_no, &text, false).unwrap(), before);
         }
+    }
+
+    /// A contract note with a `people` list and optional `invited` names.
+    pub fn note_with_people(title: &str, date: &str, people: &str, invited: &str, summary: &str) -> String {
+        let base = note_text(date, title, "meeting", summary, "[00:01] Ja: x");
+        let extra = if invited.is_empty() { String::new() } else { format!("invited: [{invited}]\n") };
+        base.replacen("people: []\n", &format!("people: [{people}]\n{extra}"), 1)
+    }
+
+    fn people_rows(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT n.title||'|'||p.name FROM people p JOIN notes n ON n.path = p.note_path ORDER BY n.title, p.rowid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn people_come_from_people_and_invited_without_ja_oni_osoba_and_duplicates() {
+        let dir = temp_dir("people");
+        write(
+            &dir,
+            "2026-11-20 1000 A.md",
+            &note_with_people(
+                "A",
+                "2026-11-20T10:00:00+01:00",
+                "\"Ja\", \"Oni\", \"Osoba 2\", \"osoba 10\", \"Nevena\", \"nevena\"",
+                "\"NEVENA\", \"Đorđe  Marković\", \"Djordje Marković\", \"Mila (Adapty)\"",
+                "## Akcije\nNema.\n",
+            ),
+        );
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        assert_eq!(people_rows(&conn), vec!["A|Nevena", "A|Đorđe Marković", "A|Mila Adapty"]);
+        // The same file indexed again does not double the rows.
+        // (`reindex` stores canonical paths, so the file is named the same way.)
+        let canonical = dir.canonicalize().unwrap().join("2026-11-20 1000 A.md");
+        reindex_file(&conn, &canonical).unwrap();
+        assert_eq!(people_rows(&conn).len(), 3);
+        // A note that is gone takes its people with it.
+        std::fs::remove_file(dir.join("2026-11-20 1000 A.md")).unwrap();
+        reindex(&conn, &dir).unwrap();
+        assert!(people_rows(&conn).is_empty());
+    }
+
+    #[test]
+    fn person_keys_fold_case_and_diacritics_only() {
+        assert_eq!(person_key("Nevena"), person_key("nevena"));
+        assert_eq!(person_key("Đorđe"), person_key("Djordje"));
+        assert_eq!(person_key("Šošić"), person_key("sosic"));
+        assert_ne!(person_key("Nevena"), person_key("Neven"));
+        assert_ne!(person_key("Nevena"), person_key("Nevena Petrović"));
+    }
+
+    // M28: version 1 had no `people` table and no `owner_name` column; opening it rebuilds.
+    #[test]
+    fn a_version_1_database_is_rebuilt_with_the_people_table() {
+        let dir = temp_dir("v1");
+        let db = dir.join("index.sqlite");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes(path TEXT); CREATE TABLE actions(owner TEXT, text TEXT); PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let conn = open(&db).unwrap();
+        assert_eq!(count(&conn, "people"), 0);
+        conn.execute("INSERT INTO actions(note_path, line_no, owner, owner_name, text, done) VALUES ('p',1,'person','N','t',0)", [])
+            .unwrap();
     }
 
     #[test]

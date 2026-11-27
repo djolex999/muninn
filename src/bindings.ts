@@ -144,6 +144,8 @@ export const commands = {
 	 *  `AppError::StaleAction` when the note changed under the UI (it should refetch).
 	 */
 	tickCommitment: (notePath: string, lineNo: number, expectedText: string, done: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("tick_commitment", { notePath, lineNo, expectedText, done }, options),
+	peopleList: (options?: InvokeOptions) => __TAURI_INVOKE<PersonSummary[]>("people_list", undefined, options),
+	person: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<PersonView_Serialize>("person", { name }, options),
 	search: (query: string, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<SearchHit[]>("search", { query, limit }, options),
 	/**
 	 *  The week (Monday to Sunday, Belgrade) that starts on or contains `week_start`; the current
@@ -319,6 +321,10 @@ export type Commitment_Deserialize = {
 	note_date_iso: string,
 	line_no: number,
 	text: string,
+	/**  `me`, `oni`, `other` or `person`. */
+	owner: string,
+	/**  The name of a `person` owner (`Nevena`, `Osoba 2`); `None` for the others. */
+	owner_name?: string | null,
 	/**  `YYYY-MM-DD`. */
 	due_iso?: string | null,
 	/**  Days past the due date; only for open items that are overdue. */
@@ -332,6 +338,10 @@ export type Commitment_Serialize = {
 	note_date_iso: string,
 	line_no: number,
 	text: string,
+	/**  `me`, `oni`, `other` or `person`. */
+	owner: string,
+	/**  The name of a `person` owner (`Nevena`, `Osoba 2`); `None` for the others. */
+	owner_name: string | null,
 	/**  `YYYY-MM-DD`. */
 	due_iso: string | null,
 	/**  Days past the due date; only for open items that are overdue. */
@@ -682,6 +692,51 @@ export type ParsedNoteLine_Serialize = {
 	tag: Tag | null,
 	kind: LineKind,
 	text: string,
+};
+
+export type PersonMeeting = {
+	path: string,
+	title: string,
+	date_iso: string,
+};
+
+export type PersonQuestion = {
+	text: string,
+	note_path: string,
+	note_title: string,
+};
+
+export type PersonSummary = {
+	name: string,
+	meetings: number,
+	/**  `date_iso` of their newest meeting. */
+	last_date: string,
+};
+
+export type PersonView = PersonView_Serialize | PersonView_Deserialize;
+
+export type PersonView_Deserialize = {
+	name: string,
+	/**  Newest first. */
+	meetings: PersonMeeting[],
+	/**  Open actions with this person as the owner (`Nevena:`), from any note. */
+	their_actions: Commitment_Deserialize[],
+	/**  My open actions (`Ja:`) from meetings they were in. */
+	my_actions: Commitment_Deserialize[],
+	/**  The last 3 open questions, from the newest meetings they were in. */
+	questions: PersonQuestion[],
+};
+
+export type PersonView_Serialize = {
+	name: string,
+	/**  Newest first. */
+	meetings: PersonMeeting[],
+	/**  Open actions with this person as the owner (`Nevena:`), from any note. */
+	their_actions: Commitment_Serialize[],
+	/**  My open actions (`Ja:`) from meetings they were in. */
+	my_actions: Commitment_Serialize[],
+	/**  The last 3 open questions, from the newest meetings they were in. */
+	questions: PersonQuestion[],
 };
 
 export type PingReply = {

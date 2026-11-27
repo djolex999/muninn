@@ -619,6 +619,8 @@ mod tests {
             note_date_iso: "d".to_owned(),
             line_no: line,
             text: text.to_owned(),
+            owner: "me".to_owned(),
+            owner_name: None,
             due_iso: None,
             overdue_days: None,
             done: false,
