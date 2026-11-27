@@ -21,6 +21,7 @@ mod notify;
 mod pipeline;
 mod prompt;
 mod queries;
+mod reminders;
 mod settings;
 mod shortcut;
 mod state;
@@ -84,6 +85,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::dismiss_voice_suggestion,
             commands::remembered_voices,
             commands::forget_voice,
+            commands::reminders_status,
+            commands::connect_reminders,
+            commands::reminders_sent,
+            commands::add_to_reminders,
+            commands::add_all_to_reminders,
             meetings::list_notes,
             meetings::get_note,
             meetings::rename_speaker,

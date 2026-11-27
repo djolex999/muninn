@@ -110,6 +110,21 @@ export const commands = {
 	rememberedVoices: (options?: InvokeOptions) => __TAURI_INVOKE<RememberedVoice[]>("remembered_voices", undefined, options),
 	/**  Forgets a remembered person and all their fingerprints. */
 	forgetVoice: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget_voice", { name }, options),
+	/**  Current Reminders access, for the Settings row. */
+	remindersStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("reminders_status", undefined, options),
+	/**
+	 *  The "Connect Reminders" button: asks for access when it was never asked, and waits for the
+	 *  answer. Returns the access state after asking.
+	 */
+	connectReminders: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("connect_reminders", undefined, options),
+	remindersSent: (notePaths: string[], options?: InvokeOptions) => __TAURI_INVOKE<SentAction[]>("reminders_sent", { notePaths }, options),
+	/**
+	 *  Sends one open `Ja:` action to Reminders. A second click on the same action adds nothing and
+	 *  reports `already_there`. Asks for access the first time.
+	 */
+	addToReminders: (notePath: string, lineNo: number, options?: InvokeOptions) => __TAURI_INVOKE<AddReport>("add_to_reminders", { notePath, lineNo }, options),
+	/**  Sends every open `Ja:` action of a note that is not in Reminders yet. */
+	addAllToReminders: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<AddReport>("add_all_to_reminders", { notePath }, options),
 	/**  Notes in the notes folder, newest first, optionally filtered by `query`. */
 	listNotes: (query: string | null, options?: InvokeOptions) => __TAURI_INVOKE<NoteList_Serialize>("list_notes", { query }, options),
 	getNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<NoteView_Serialize>("get_note", { path }, options),
@@ -228,6 +243,17 @@ export const events = {
 };
 
 /* Types */
+/**  What the Reminders buttons report back to the UI. */
+export type AddReport = {
+	/**
+	 *  `Authorized` when the reminders could be written, `Denied` or `NotDetermined` when the person
+	 *  said no or has not answered the dialog: nothing was added then.
+	 */
+	access: CalAuth,
+	added: number,
+	already_there: number,
+};
+
 export type Answer = {
 	/**  Markdown; a `[k]` marker means `citations[k - 1]`, markers of unknown notes are removed. */
 	text_md: string,
@@ -905,6 +931,12 @@ export type SearchHit = {
 	date_iso: string,
 	/**  A text excerpt; the matched words sit between `\u{1}` and `\u{2}`. */
 	snippet: string,
+};
+
+/**  Which open `Ja:` actions of these notes are already in Reminders, as `(note_path, line_no)`. */
+export type SentAction = {
+	note_path: string,
+	line_no: number,
 };
 
 /**

@@ -8,6 +8,10 @@
   <string>Muninn reads your calendar to know when a meeting starts and what it is called. It never changes your calendar.</string>
   <key>NSCalendarsUsageDescription</key>
   <string>Muninn reads your calendar to know when a meeting starts and what it is called. It never changes your calendar.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>Muninn adds your own action items to Reminders when you click Add to Reminders. It never reads or changes other reminders.</string>
+  <key>NSRemindersUsageDescription</key>
+  <string>Muninn adds your own action items to Reminders when you click Add to Reminders. It never reads or changes other reminders.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Muninn asks your browser for the title and address of the page you save as a moment. Nothing else is read or changed.</string>
   <key>NSAudioCaptureUsageDescription</key>

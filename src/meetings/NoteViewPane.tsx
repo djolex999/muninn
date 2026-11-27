@@ -11,6 +11,7 @@ import {
   type Suggestions_Serialize,
   type Template,
 } from "../bindings";
+import { REMINDERS_KEY, reminderNotice } from "../commitments/reminders";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
 import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
@@ -205,11 +206,50 @@ function HintsBox({ hints, onDismiss }: { hints: string[]; onDismiss: () => void
   );
 }
 
+const OPEN_MINE = /^\s*[-*] \[ \] Ja:/gm;
+
+/** "Add my actions to Reminders" for the Akcije section: one click, never automatic. */
+function RemindersButton({ notePath, body }: { notePath: string; body: string }) {
+  const client = useQueryClient();
+  const [notice, setNotice] = useState<string | null>(null);
+  const open = (body.match(OPEN_MINE) ?? []).length;
+  const sent = useQuery({
+    queryKey: [REMINDERS_KEY, [notePath]],
+    queryFn: () => commands.remindersSent([notePath]),
+    enabled: open > 0,
+  });
+  const add = useMutation({
+    mutationFn: () => commands.addAllToReminders(notePath),
+    onMutate: () => setNotice(null),
+    onSuccess: async (report) => {
+      setNotice(reminderNotice(report));
+      await client.invalidateQueries({ queryKey: [REMINDERS_KEY] });
+    },
+    onError: (e) => setNotice(`Could not add to Reminders: ${describeError(e)}`),
+  });
+  if (open === 0) return null;
+  const allSent = sent.data !== undefined && sent.data.length >= open;
+  return (
+    <div className="mt-sec__tools">
+      {notice !== null && (
+        <span className="mt-sec__note" role="status">
+          {notice}
+        </span>
+      )}
+      <button className="mt-btn mt-btn--small" onClick={() => add.mutate()} disabled={add.isPending || allSent}>
+        {allSent ? "My actions are in Reminders" : "Add my actions to Reminders"}
+      </button>
+    </div>
+  );
+}
+
 function Summary({
+  notePath,
   markdown,
   suggest,
   onSuggestionDone,
 }: {
+  notePath: string;
   markdown: string;
   suggest: SuggestState | null;
   onSuggestionDone: (section: SuggestSection, text: string) => void;
@@ -236,6 +276,7 @@ function Summary({
                     {copied ? "Copied" : "Copy"}
                   </button>
                 )}
+                {s.heading === "Akcije" && <RemindersButton notePath={notePath} body={s.body} />}
               </div>
             )}
             <div className="mt-md">
@@ -931,7 +972,7 @@ export function NoteViewPane({
             onDismiss={() => setSuggested((s) => (s === null ? s : { ...s, data: { ...s.data, hints: [] } }))}
           />
         )}
-        <Summary markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
+        <Summary notePath={n.raw_path} markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
         <PrintNotes note={n} />
         <People note={n} />
         <details className="mt-transcript">

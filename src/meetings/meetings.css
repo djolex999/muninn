@@ -1057,3 +1057,14 @@
 .mt-brief__q {
   font-size: 14px;
 }
+
+.mt-sec__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mt-sec__note {
+  font-size: 12px;
+  color: var(--ink-2);
+}

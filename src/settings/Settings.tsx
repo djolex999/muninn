@@ -465,6 +465,48 @@ function CalendarRow() {
   );
 }
 
+const REMINDERS_TEXT: Record<CalAuth, string> = {
+  NotDetermined: "Reminders not connected. Add to Reminders asks the first time, or connect it here",
+  Authorized: "Reminders connected. Muninn only adds the actions you send, one click at a time",
+  Denied: "Reminders access denied: allow it in System Settings > Privacy & Security > Reminders",
+};
+
+function RemindersRow() {
+  const client = useQueryClient();
+  const status = useQuery({
+    queryKey: ["reminders-status"],
+    queryFn: () => commands.remindersStatus(),
+    // Re-read when the window gains focus: the user may have changed it in System Settings.
+    staleTime: 0,
+  });
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const connect = async () => {
+    setError(undefined);
+    try {
+      await commands.connectReminders();
+    } catch (e) {
+      setError(describeError(e));
+    }
+    await client.invalidateQueries({ queryKey: ["reminders-status"] });
+  };
+
+  const auth = status.data;
+  return (
+    <Row
+      label="Reminders"
+      hint={auth === undefined ? "Checking…" : REMINDERS_TEXT[auth]}
+      error={error ?? (status.isError ? describeError(status.error) : undefined)}
+    >
+      {auth === "NotDetermined" && (
+        <button className="st-btn" onClick={() => void connect()}>
+          Connect Reminders
+        </button>
+      )}
+    </Row>
+  );
+}
+
 // ---------- vocabulary ----------
 
 function Vocabulary(props: { words: string[]; error?: string | undefined; onChange: (words: string[]) => Promise<boolean> }) {
@@ -927,6 +969,7 @@ export function Settings() {
           />
         </Row>
         <CalendarRow />
+        <RemindersRow />
         <Row
           label="Brief 10 minutes before a meeting"
           hint="A notification with your last notes and open commitments for a calendar call. Needs the calendar"

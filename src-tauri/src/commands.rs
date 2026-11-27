@@ -22,6 +22,7 @@ use crate::pipeline::{self, JobKind, PipelineUpdate};
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::huginn::{self, RerunResult, SuggestSection, Suggestions};
+use crate::reminders;
 use crate::voice_store;
 use crate::watch;
 
@@ -465,6 +466,139 @@ pub async fn forget_voice(app: AppHandle, name: String) -> Result<(), AppError> 
         voice_store::update(&voice_store::store_path(&app)?, |s| s.forget(&name)).map(|_| ())
     })
     .await
+}
+
+// ---------- Apple Reminders (M29) ----------
+
+/// A note read for Reminders: its id, title, date and parsed actions.
+struct ReminderNote {
+    id: String,
+    title: String,
+    date: chrono::NaiveDate,
+    actions: Vec<crate::actions::Action>,
+}
+
+fn read_reminder_note(notes_dir: &Path, note_path: &str) -> Result<ReminderNote, AppError> {
+    let path = huginn::note_inside(notes_dir, Path::new(note_path))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let note = notes::parse_note_loose(&text)?;
+    Ok(ReminderNote {
+        id: note.meta.id.clone(),
+        title: meetings::title_of(&note, &path),
+        date: meetings::date_of(&note, &path).date_naive(),
+        actions: crate::actions::parse_actions(&text),
+    })
+}
+
+/// Makes sure Reminders access is granted, asking once when it was never asked. Returns the state.
+fn ensure_reminders_access() -> Result<crate::calendar::CalAuth, AppError> {
+    match reminders::authorization() {
+        crate::calendar::CalAuth::NotDetermined => reminders::request_access(),
+        other => Ok(other),
+    }
+}
+
+/// Current Reminders access, for the Settings row.
+#[tauri::command]
+#[specta::specta]
+pub fn reminders_status() -> crate::calendar::CalAuth {
+    reminders::authorization()
+}
+
+/// The "Connect Reminders" button: asks for access when it was never asked, and waits for the
+/// answer. Returns the access state after asking.
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_reminders() -> Result<crate::calendar::CalAuth, AppError> {
+    blocking(ensure_reminders_access).await
+}
+
+/// Which open `Ja:` actions of these notes are already in Reminders, as `(note_path, line_no)`.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SentAction {
+    pub note_path: String,
+    pub line_no: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reminders_sent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_paths: Vec<String>,
+) -> Result<Vec<SentAction>, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let store = reminders::store_path(&app)?;
+        let mut out = Vec::new();
+        for note_path in note_paths {
+            let note = read_reminder_note(&dir, &note_path)?;
+            for line_no in reminders::already_sent(&store, &note.id, &note.actions)? {
+                out.push(SentAction { note_path: note_path.clone(), line_no });
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// Sends one open `Ja:` action to Reminders. A second click on the same action adds nothing and
+/// reports `already_there`. Asks for access the first time.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_to_reminders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    line_no: u32,
+) -> Result<reminders::AddReport, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = read_reminder_note(&dir, &note_path)?;
+        let action = note
+            .actions
+            .iter()
+            .find(|a| a.line_no == line_no)
+            .ok_or(AppError::StaleAction)?;
+        if !reminders::qualifies(action) {
+            return Err(AppError::Note {
+                message: "Only an open action of yours (Ja:) can go to Reminders".to_owned(),
+            });
+        }
+        send_to_reminders(&app, &note, &[action])
+    })
+    .await
+}
+
+/// Sends every open `Ja:` action of a note that is not in Reminders yet.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_all_to_reminders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+) -> Result<reminders::AddReport, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = read_reminder_note(&dir, &note_path)?;
+        let mine: Vec<&crate::actions::Action> = note.actions.iter().filter(|a| reminders::qualifies(a)).collect();
+        send_to_reminders(&app, &note, &mine)
+    })
+    .await
+}
+
+fn send_to_reminders(
+    app: &AppHandle,
+    note: &ReminderNote,
+    actions: &[&crate::actions::Action],
+) -> Result<reminders::AddReport, AppError> {
+    let access = ensure_reminders_access()?;
+    if access != crate::calendar::CalAuth::Authorized {
+        return Ok(reminders::AddReport { access, added: 0, already_there: 0 });
+    }
+    let (added, already_there) =
+        reminders::send_actions(&reminders::store_path(app)?, &note.id, &note.title, note.date, actions, reminders::add)?;
+    Ok(reminders::AddReport { access, added, already_there })
 }
 
 async fn blocking<T: Send + 'static>(

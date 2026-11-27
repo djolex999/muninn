@@ -1,9 +1,10 @@
-import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { commands, type AppError, type CommitmentTab, type Commitment_Serialize } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { belgradeToday, commitmentStatus, formatDueDate } from "../shared/format";
 import { INDEX_KEY, useIndexRefresh } from "../shared/useIndex";
+import { REMINDERS_KEY, reminderNotice } from "./reminders";
 import "./commitments.css";
 
 const TABS: { tab: CommitmentTab; label: string; counted: boolean }[] = [
@@ -76,6 +77,25 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
     onSettled: () => client.invalidateQueries({ queryKey: [INDEX_KEY] }),
   });
 
+  // Only your own open actions can go to Reminders; ask which of them already did.
+  const mineOpen = rows.filter((c) => c.owner === "me" && !c.done);
+  const minePaths = [...new Set(mineOpen.map((c) => c.note_path))].sort();
+  const sent = useQuery({
+    queryKey: [REMINDERS_KEY, minePaths],
+    queryFn: () => commands.remindersSent(minePaths),
+    enabled: minePaths.length > 0,
+  });
+  const sentKeys = new Set((sent.data ?? []).map((s) => `${s.note_path}:${s.line_no}`));
+  const remind = useMutation({
+    mutationFn: (c: Commitment_Serialize) => commands.addToReminders(c.note_path, c.line_no),
+    onMutate: () => setNotice(null),
+    onSuccess: async (report) => {
+      setNotice(reminderNotice(report));
+      await client.invalidateQueries({ queryKey: [REMINDERS_KEY] });
+    },
+    onError: (e) => setNotice(`Could not add to Reminders: ${describeError(e)}`),
+  });
+
   const today = belgradeToday(new Date());
 
   return (
@@ -144,6 +164,9 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
                 <th scope="col">From meeting</th>
                 <th scope="col">Due</th>
                 <th scope="col">Status</th>
+                <th scope="col">
+                  <span className="mt-visually-hidden">Reminders</span>
+                </th>
               </tr>
             </thead>
             <tbody lang="sr">
@@ -172,6 +195,21 @@ export function Commitments({ onOpenNote }: { onOpenNote: (path: string) => void
                     </td>
                     <td>
                       <span className={`cm__status cm__status--${status.kind}`}>{status.label}</span>
+                    </td>
+                    <td className="cm__remind-cell">
+                      {c.owner === "me" && !c.done && (
+                        sentKeys.has(rowKey(c)) ? (
+                          <span className="cm__remind cm__remind--done">In Reminders</span>
+                        ) : (
+                          <button
+                            className="cm__remind"
+                            disabled={remind.isPending}
+                            onClick={() => remind.mutate(c)}
+                          >
+                            Add to Reminders
+                          </button>
+                        )
+                      )}
                     </td>
                   </tr>
                 );
