@@ -11,6 +11,7 @@ import {
 } from "../bindings";
 import { useEvent } from "../notepad/hooks";
 import { describeError } from "../popover/useRecorder";
+import { usePlatform } from "../shared/platform";
 import { useNotes } from "../shared/useNotes";
 import { useTheme, type Theme } from "../shared/theme";
 import { SETTINGS_KEY, useSettings } from "../shared/useSettings";
@@ -370,7 +371,92 @@ function ScreenshotRow() {
   );
 }
 
+/** Windows has no system calendar: the user pastes the calendar's secret ICS address. */
+function CalendarFeedRow() {
+  const client = useQueryClient();
+  const status = useQuery({
+    queryKey: ["calendar-status"],
+    queryFn: () => commands.calendarStatus(),
+    staleTime: 0,
+  });
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const refresh = () => client.invalidateQueries({ queryKey: ["calendar-status"] });
+
+  const onSave = async () => {
+    const url = value;
+    // The address is a secret: it leaves React state right away, like the API key.
+    setValue("");
+    setBusy(true);
+    setError(undefined);
+    try {
+      await commands.setCalendarFeed(url);
+    } catch (e) {
+      setError(describeError(e));
+    }
+    setBusy(false);
+    await refresh();
+  };
+
+  const onRemove = async () => {
+    setError(undefined);
+    try {
+      await commands.clearCalendarFeed();
+    } catch (e) {
+      setError(describeError(e));
+    }
+    await refresh();
+  };
+
+  const connected = status.data === "Authorized";
+  return (
+    <Row
+      label="Calendar"
+      hint={
+        status.data === undefined
+          ? "Checking…"
+          : connected
+            ? "Feed connected"
+            : "Paste your calendar's secret ICS address. Google Calendar: Settings, your calendar, Integrate calendar, Secret address in iCal format. Outlook: Settings, Calendar, Shared calendars, Publish a calendar, ICS link."
+      }
+      error={error ?? (status.isError ? describeError(status.error) : undefined)}
+    >
+      {connected ? (
+        <button className="st-link st-link--danger" onClick={() => void onRemove()}>
+          Remove
+        </button>
+      ) : (
+        <div className="st-inline">
+          <input
+            className="st-input st-input--mono"
+            type="password"
+            autoComplete="off"
+            aria-label="Calendar ICS address"
+            placeholder="https://…"
+            value={value}
+            disabled={busy}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && value.trim() !== "" && !busy) void onSave();
+            }}
+          />
+          <button className="st-btn" onClick={() => void onSave()} disabled={busy || value.trim() === ""}>
+            {busy ? "Checking…" : "Connect"}
+          </button>
+        </div>
+      )}
+    </Row>
+  );
+}
+
 function CalendarRow() {
+  const platform = usePlatform();
+  return platform === "windows" ? <CalendarFeedRow /> : <SystemCalendarRow />;
+}
+
+function SystemCalendarRow() {
   const client = useQueryClient();
   const status = useQuery({
     queryKey: ["calendar-status"],

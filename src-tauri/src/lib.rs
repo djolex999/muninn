@@ -2,7 +2,17 @@ mod actions;
 mod brief;
 #[cfg(target_os = "macos")]
 mod calendar;
-#[cfg(not(target_os = "macos"))]
+// Windows: the calendar is an ICS feed. The parser (calendar_ics) and the module with the cache
+// (calendar_windows) are also built under test on the other platforms, so the Mac runs their tests.
+#[cfg(any(windows, test))]
+mod calendar_ics;
+#[cfg(windows)]
+#[path = "calendar_windows.rs"]
+mod calendar;
+#[cfg(all(test, not(windows)))]
+#[path = "calendar_windows.rs"]
+mod calendar_windows;
+#[cfg(not(any(target_os = "macos", windows)))]
 #[path = "calendar_stub.rs"]
 mod calendar;
 mod capture;
@@ -110,6 +120,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             prompt::take_pending_in_person,
             calendar::calendar_status,
             calendar::connect_calendar,
+            calendar::set_calendar_feed,
+            calendar::clear_calendar_feed,
+            commands::app_platform,
             brief::get_brief,
             brief::next_brief_event,
             brief::open_brief,

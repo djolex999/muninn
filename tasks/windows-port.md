@@ -15,6 +15,9 @@ Branch: claude/windows-port-timeline-fb57a6. macOS behaviour must not change in 
   Muninn's own pid with include_tree = false captures every app except Muninn, regardless of the
   output device (the Windows equivalent of our global Core Audio tap, see lesson L1).
 - Order: win3, then win4, then the rest.
+- 2026-11-30: win6 uses the `rrule` crate (0.14.0, all platforms so the ICS parser's tests run on the Mac),
+  approved by the user, to expand recurring meetings in ICS feeds.
+- Order for the rest: win6 and win5 in parallel (different files), then win8, then win9 (both touch Settings.tsx).
 
 ## Jobs
 | Job | Model | What | Depends on |
@@ -25,5 +28,6 @@ Branch: claude/windows-port-timeline-fb57a6. macOS behaviour must not change in 
 | win4 | **Opus** | System audio: WASAPI loopback capture replacing `capture/tap.rs`, same clock/resample/writer path as the Mac tap | win2 green, new crate (`wasapi` or `windows`) needs approval |
 | win5 | **Opus** | Meeting detection: which apps use the mic (CapabilityAccessManager registry or audio sessions), Teams/Zoom/browser edge cases | win2 green |
 | win6 | Sonnet | Calendar on Windows: ICS feed URL in Settings (no system calendar API) | win1 |
-| win7 | Sonnet (Opus if it stalls) | Moments on Windows: foreground window title / browser URL via UI Automation, screenshot | win2 green; or drop |
+| win8 | Sonnet | Windows wording in the UI (⌘ → Ctrl, Finder → Explorer, Trash → Recycle Bin, "this Mac") | win6 (platform helper) |
+| win9 | Sonnet (Opus if it stalls) | Moments on Windows: foreground window title, screenshot (no browser URL yet) | win8 (Settings.tsx) |
 | debug | **Opus** | Fixing what real calls on the Windows PC show (silent tracks, drift, missed detection) | a Windows PC |

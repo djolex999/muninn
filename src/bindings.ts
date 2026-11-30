@@ -166,6 +166,15 @@ export const commands = {
 	/**  The "Connect calendar" button. Returns the access state after asking. */
 	connectCalendar: (options?: InvokeOptions) => __TAURI_INVOKE<CalAuth>("connect_calendar", undefined, options),
 	/**
+	 *  Windows: saves the calendar's secret ICS address after checking that it downloads and parses.
+	 *  The Mac reads the system calendar and answers with an error; the command exists so the
+	 *  bindings are the same on every platform.
+	 */
+	setCalendarFeed: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_calendar_feed", { url }, options),
+	/**  Windows: forgets the stored ICS address. The Mac has none and answers with an error. */
+	clearCalendarFeed: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_calendar_feed", undefined, options),
+	appPlatform: (options?: InvokeOptions) => __TAURI_INVOKE<AppPlatform>("app_platform", undefined, options),
+	/**
 	 *  The brief for one event, or for the next call when `event_id` is `None`. `None` when the
 	 *  calendar is not connected or the event is gone.
 	 */
@@ -221,7 +230,10 @@ export type Answer = {
 };
 
 /**  Error returned by commands. Serialized as `{ kind: "..." }` so the UI can branch on it. */
-export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+export type AppError = { kind: "EmptyName" } | { kind: "AlreadyRecording" } | { kind: "NotRecording" } | { kind: "Capture"; message: string } | { kind: "Download"; message: string } | { kind: "DownloadInProgress" } | { kind: "DownloadCancelled" } | { kind: "Transcribe"; message: string } | { kind: "TranscribeCancelled" } | { kind: "Summarize"; message: string } | { kind: "Keychain"; message: string } | { kind: "Calendar"; message: string } | { kind: "Note"; message: string } | { kind: "StaleAction" } | { kind: "Busy" } | { kind: "Settings"; message: string } | { kind: "Io"; message: string } | { kind: "Internal"; message: string };
+
+/**  Which OS the app runs on, for the few places where the UI differs (Settings' calendar row). */
+export type AppPlatform = "macos" | "windows" | "other";
 
 export type AppWindow = "meetings" | "settings" | "notepad";
 

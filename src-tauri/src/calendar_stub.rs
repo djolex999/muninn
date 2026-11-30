@@ -45,3 +45,24 @@ pub fn connect_calendar() -> Result<CalAuth, AppError> {
     }
     Ok(authorization())
 }
+
+/// Windows: saves the calendar's secret ICS address after checking that it downloads and parses.
+/// The Mac reads the system calendar and answers with an error; the command exists so the
+/// bindings are the same on every platform.
+#[tauri::command]
+#[specta::specta]
+#[allow(unused_variables)]
+pub async fn set_calendar_feed(url: String) -> Result<(), AppError> {
+    Err(AppError::Calendar {
+        message: "Calendar feeds are only supported on Windows.".to_owned(),
+    })
+}
+
+/// Windows: forgets the stored ICS address. The Mac has none and answers with an error.
+#[tauri::command]
+#[specta::specta]
+pub fn clear_calendar_feed() -> Result<(), AppError> {
+    Err(AppError::Calendar {
+        message: "Calendar feeds are only supported on Windows.".to_owned(),
+    })
+}
