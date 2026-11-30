@@ -902,12 +902,12 @@ export function Settings() {
           Not active yet: for now Muninn keeps the audio whatever this is set to.
         </p>
         <Row
-          label="Separate voices (Osoba 1, 2, …)"
-          hint={`Tells the other people on the call apart in the transcript. Runs on ${THIS_COMPUTER}; needs the speaker models from the model download. In the note they appear as Osoba 1, 2, … (person 1, 2, …). Off: everyone else is one label, “Oni” (them).`}
+          label="Stormr: separate voices (Osoba 1, 2, …)"
+          hint={`Stormr tells the other people on the call apart in the transcript. Runs on ${THIS_COMPUTER}; needs the speaker models from the model download. In the note they appear as Osoba 1, 2, … (person 1, 2, …). Off: everyone else is one label, “Oni” (them).`}
           error={errors["separate_voices"]}
         >
           <Switch
-            label="Separate voices (Osoba 1, 2, …)"
+            label="Stormr: separate voices (Osoba 1, 2, …)"
             checked={s.separate_voices}
             onChange={(separate_voices) => void commit("separate_voices", { separate_voices })}
           />
