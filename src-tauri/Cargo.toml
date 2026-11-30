@@ -49,3 +49,7 @@ objc2-core-foundation = "0.3.1"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
 objc2-event-kit = "0.3.2"
 block2 = "0.6.2"
+
+# Windows only: system audio by WASAPI process loopback (capture/tap_windows.rs, win4).
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28.0"
