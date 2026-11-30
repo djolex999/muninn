@@ -386,8 +386,42 @@ fn move_to_trash(path: &Path) -> Result<(), AppError> {
         .map_err(|e| AppError::io(format!("could not move {} to the Trash: {}", path.display(), e.localizedDescription())))
 }
 
-/// No Recycle Bin support yet. Never falls back to deleting the file.
-#[cfg(not(target_os = "macos"))]
+/// The fixed PowerShell script of `move_to_trash` on Windows. The path comes in through the
+/// `MUNINN_TRASH_PATH` environment variable of the child and is never part of the script text, so
+/// no file name can inject a command.
+#[cfg(windows)]
+const RECYCLE_SCRIPT: &str = "Add-Type -AssemblyName Microsoft.VisualBasic; \
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:MUNINN_TRASH_PATH, 'OnlyErrorDialogs', 'SendToRecycleBin')";
+
+/// Sends the file to the Recycle Bin through the VisualBasic file API (`SendToRecycleBin`). A
+/// failure, a timeout or a file that is still there is an error; it never falls back to a
+/// permanent delete.
+#[cfg(windows)]
+fn move_to_trash(path: &Path) -> Result<(), AppError> {
+    use std::ffi::OsString;
+    use std::time::Duration;
+
+    let fail = |why: String| AppError::io(format!("could not move {} to the Recycle Bin: {why}", path.display()));
+    let args: Vec<OsString> = ["-NoProfile", "-NonInteractive", "-Command", RECYCLE_SCRIPT].map(OsString::from).to_vec();
+    let target = path.as_os_str().to_owned();
+    // From the system folder, never a PATH lookup (same rule as clip.exe in notice.rs).
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let powershell = std::path::PathBuf::from(root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    crate::moment::run_with_env(
+        &powershell.to_string_lossy(),
+        &args,
+        &[("MUNINN_TRASH_PATH", &target)],
+        Duration::from_secs(30),
+    )
+    .map_err(|e| fail(e.to_string()))?;
+    if path.exists() {
+        return Err(fail("the file is still there after the Recycle Bin call".to_owned()));
+    }
+    Ok(())
+}
+
+/// No Recycle Bin support on this platform. Never falls back to deleting the file.
+#[cfg(not(any(target_os = "macos", windows)))]
 fn move_to_trash(path: &Path) -> Result<(), AppError> {
     Err(AppError::io(format!(
         "could not move {} to the Trash: moving to the Recycle Bin is not available on this platform yet",

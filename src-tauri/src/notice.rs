@@ -1,9 +1,9 @@
 //! The recording notice (M17): when an online meeting recording starts, a short text goes on the
 //! clipboard so the user can paste it into the call chat. Never fails or delays a recording.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use std::io::Write;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use std::process::{Command, Stdio};
 
 use tauri::AppHandle;
@@ -42,8 +42,50 @@ fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     }
 }
 
+/// What `clip.exe` reads from stdin: UTF-16LE with a byte order mark, so it takes the text as
+/// Unicode instead of the OEM code page (which would garble "🔴", "č", "š").
+#[cfg(any(windows, test))]
+fn clip_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// `clip.exe` from the system folder (`%SystemRoot%`, falling back to `C:\Windows`), never a
+/// PATH lookup.
+#[cfg(windows)]
+fn clip_exe() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    std::path::PathBuf::from(root).join("System32").join("clip.exe")
+}
+
+#[cfg(windows)]
+fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let mut child = Command::new(clip_exe())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(crate::moment::CREATE_NO_WINDOW)
+        .spawn()?;
+    // Dropping the handle closes stdin, which is what lets clip.exe finish.
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("clip.exe has no stdin"))?
+        .write_all(&clip_bytes(text))?;
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("clip.exe exited with {status}")))
+    }
+}
+
 /// No clipboard access on this platform yet: the caller logs the error and the recording goes on.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn copy_to_clipboard(_text: &str) -> std::io::Result<()> {
     Err(std::io::Error::other("copying to the clipboard is not available on this platform yet"))
 }
@@ -83,6 +125,14 @@ mod tests {
         let got = notice_to_copy(&s, SessionKind::Meeting).unwrap();
         assert!(got.contains("recording this call with Muninn"), "{got}");
         assert_eq!(notice_to_copy(&settings(true, "  Hi  "), SessionKind::Meeting).as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn clip_bytes_are_utf16le_with_a_bom() {
+        assert_eq!(clip_bytes("Hi"), [0xFF, 0xFE, b'H', 0, b'i', 0]);
+        // "č" is U+010D; "🔴" is U+1F534, a surrogate pair D83D DD34.
+        assert_eq!(clip_bytes("č"), [0xFF, 0xFE, 0x0D, 0x01]);
+        assert_eq!(clip_bytes("🔴"), [0xFF, 0xFE, 0x3D, 0xD8, 0x34, 0xDD]);
     }
 
     #[test]

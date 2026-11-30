@@ -330,15 +330,36 @@ pub fn check_screen_access(app: &AppHandle) -> bool {
     allowed
 }
 
+/// Win32 process creation flag: start the child without a console window.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Runs `program` and returns its stdout; kills it when `timeout` passes. A non-zero exit is an error.
 pub fn run_with_timeout(program: &str, args: &[OsString], timeout: Duration) -> Result<String, AppError> {
-    let mut child = Command::new(program)
+    run_with_env(program, args, &[], timeout)
+}
+
+/// `run_with_timeout` with extra environment variables on the child. On Windows the child gets no
+/// console window (CREATE_NO_WINDOW), so a tool started from the tray app never flashes one.
+pub fn run_with_env(
+    program: &str,
+    args: &[OsString],
+    env: &[(&str, &OsString)],
+    timeout: Duration,
+) -> Result<String, AppError> {
+    let mut command = Command::new(program);
+    command
         .args(args)
+        .envs(env.iter().map(|(k, v)| (*k, *v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AppError::capture(format!("{program}: {e}")))?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|e| AppError::capture(format!("{program}: {e}")))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(|e| AppError::capture(format!("{program}: {e}")))? {
