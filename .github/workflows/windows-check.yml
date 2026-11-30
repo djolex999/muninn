@@ -1,4 +1,5 @@
-# Windows port (tasks/windows-port.md): proves the crate compiles on Windows. It does not run the app.
+# Windows port (tasks/windows-port.md): proves the crate compiles and its tests pass on Windows, and
+# builds an unsigned NSIS installer for manual testing (download it from the run's Artifacts).
 name: windows-check
 
 on:
@@ -6,14 +7,15 @@ on:
     branches: ["claude/windows-**", "windows/**"]
   workflow_dispatch:
 
+env:
+  # Match sherpa-onnx's /MT static libs (see src-tauri/.cargo/config.toml).
+  CMAKE_POLICY_DEFAULT_CMP0091: NEW
+  CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+
 jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      # Match sherpa-onnx's /MT static libs (see src-tauri/.cargo/config.toml).
-      CMAKE_POLICY_DEFAULT_CMP0091: NEW
-      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +42,38 @@ jobs:
       - name: clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
-      - name: build tests (not run yet)
+      - name: tests
         working-directory: src-tauri
-        run: cargo test --no-run
+        run: cargo test
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      # Runs `pnpm build` itself (beforeBuildCommand); tauri.windows.conf.json picks the NSIS target.
+      - name: build installer
+        run: pnpm tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muninn-windows-installer
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
