@@ -1,7 +1,8 @@
 //! Meeting detection (M8). It only ever ASKS: nothing in this file starts a recording. The answer
 //! path lives in `prompt.rs`, the only code between detection and a recording.
 //!
-//! Two sources: another app holding the microphone (Core Audio process list), and calendar
+//! Two sources: another app holding the microphone (Core Audio process list on macOS, audio
+//! sessions on the capture endpoints on Windows, `detect_windows.rs`), and calendar
 //! events (see `calendar.rs`). `Detector::step` is the pure state machine, `read_mic_users` and
 //! `start` are the thin real-world edges.
 
@@ -60,6 +61,9 @@ pub enum AppKind {
     FaceTime,
     Slack,
     Browser,
+    /// Windows only for now (`EXE_TABLE`); the macOS table is unchanged.
+    Discord,
+    Webex,
 }
 
 impl AppKind {
@@ -70,6 +74,8 @@ impl AppKind {
             Self::FaceTime => "FaceTime",
             Self::Slack => "Slack",
             Self::Browser => "Browser",
+            Self::Discord => "Discord",
+            Self::Webex => "Webex",
         }
     }
 
@@ -109,10 +115,36 @@ fn has_id_prefix(id: &str, prefix: &str) -> bool {
         && (id.len() == prefix.len() || id[prefix.len()] == b'.')
 }
 
+/// Windows exe file name -> app (win5). On Windows `MicUser.bundle_id` is the lowercase exe name of
+/// the capturing process or its first known ancestor (`detect_windows.rs` walks helpers such as a
+/// WebView2 child up to their app), so this is an exact, case-insensitive match. Names were not
+/// checked against real calls on Windows (see tasks/jobs/LOG.md); `ms-teams_modulehost.exe`
+/// (new Teams' media host) and the Webex hosts are the least certain. macOS ids never end in
+/// `.exe`, so the macOS table above behaves exactly as before.
+const EXE_TABLE: &[(&str, AppKind)] = &[
+    ("zoom.exe", AppKind::Zoom),
+    ("ms-teams.exe", AppKind::Teams),
+    ("ms-teams_modulehost.exe", AppKind::Teams),
+    ("teams.exe", AppKind::Teams),
+    ("slack.exe", AppKind::Slack),
+    ("discord.exe", AppKind::Discord),
+    ("webex.exe", AppKind::Webex),
+    ("ciscocollabhost.exe", AppKind::Webex),
+    ("atmgr.exe", AppKind::Webex),
+    ("chrome.exe", AppKind::Browser),
+    ("msedge.exe", AppKind::Browser),
+    ("firefox.exe", AppKind::Browser),
+    ("brave.exe", AppKind::Browser),
+    ("opera.exe", AppKind::Browser),
+    ("vivaldi.exe", AppKind::Browser),
+    ("arc.exe", AppKind::Browser),
+];
+
 pub fn classify(bundle_id: &str) -> Option<AppKind> {
     APP_TABLE
         .iter()
         .find(|(prefix, _)| has_id_prefix(bundle_id, prefix))
+        .or_else(|| EXE_TABLE.iter().find(|(exe, _)| bundle_id.eq_ignore_ascii_case(exe)))
         .map(|(_, kind)| *kind)
 }
 
@@ -505,8 +537,21 @@ pub fn read_mic_users() -> Result<Vec<MicUser>, AppError> {
     Ok(users)
 }
 
-/// No mic-user detection on this platform yet: no app ever counts as a call.
-#[cfg(not(target_os = "macos"))]
+// ---------- Windows: audio sessions on the capture endpoints ----------
+
+// Pure parts are built for tests on every platform; the OS calls inside are cfg(windows).
+#[cfg(any(windows, test))]
+#[path = "detect_windows.rs"]
+mod mic_windows;
+
+/// Apps with a running stream on any active capture endpoint (see `detect_windows.rs`).
+#[cfg(windows)]
+pub fn read_mic_users() -> Result<Vec<MicUser>, AppError> {
+    mic_windows::read_mic_users()
+}
+
+/// No mic-user detection on this platform: no app ever counts as a call.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn read_mic_users() -> Result<Vec<MicUser>, AppError> {
     Ok(Vec::new())
 }
@@ -700,6 +745,42 @@ mod tests {
         assert_eq!(classify("com.google.ChromeRemoteDesktop"), None);
         assert_eq!(classify("us.zoom.xosx"), None);
         assert_eq!(classify(OWN_BUNDLE_ID), None);
+    }
+
+    #[test]
+    fn classify_maps_windows_exe_names_exactly() {
+        for (exe, kind) in [
+            ("Zoom.exe", AppKind::Zoom),
+            ("ms-teams.exe", AppKind::Teams),
+            ("ms-teams_modulehost.exe", AppKind::Teams),
+            ("Teams.exe", AppKind::Teams),
+            ("slack.exe", AppKind::Slack),
+            ("Discord.exe", AppKind::Discord),
+            ("CiscoCollabHost.exe", AppKind::Webex),
+            ("atmgr.exe", AppKind::Webex),
+            ("chrome.exe", AppKind::Browser),
+            ("msedge.exe", AppKind::Browser),
+            ("firefox.exe", AppKind::Browser),
+            ("brave.exe", AppKind::Browser),
+        ] {
+            assert_eq!(classify(exe), Some(kind), "{exe}");
+        }
+        // WebView2 is resolved to its host app before classification; Muninn is never an app.
+        for other in ["msedgewebview2.exe", "muninn.exe", "zoom.exe.bak", "zoom", "notzoom.exe", ".exe"] {
+            assert_eq!(classify(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_windows_name_prompts_like_its_mac_twin() {
+        let mut d = Detector::new(OWN);
+        let prompts = poll(&mut d, 0, 12, &[user("zoom.exe")], &[]);
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].1.body, "Zoom is using your mic.");
+        assert_eq!(prompts[0].1.source, "mic:Zoom");
+        let mut d = Detector::new(OWN);
+        let prompts = poll(&mut d, 0, 12, &[user("discord.exe")], &[]);
+        assert_eq!(prompts[0].1.body, "Discord is using your mic.");
     }
 
     #[test]
@@ -1013,9 +1094,10 @@ mod tests {
 
     // ----- the real Core Audio list -----
 
-    /// Needs a real Mac with Core Audio (no permission). `cargo test -- --ignored`.
+    /// Needs a real Mac (Core Audio) or Windows PC (audio sessions); no permission either way.
+    /// `cargo test -- --ignored read_mic_users_smoke --nocapture`.
     #[test]
-    #[ignore = "reads the real Core Audio process list"]
+    #[ignore = "reads the real OS list of processes with the mic open"]
     fn read_mic_users_smoke() {
         let users = read_mic_users().expect("the process list is readable");
         eprintln!("processes with the mic open: {users:?}");
@@ -1028,6 +1110,7 @@ mod tests {
         for (name, source) in [
             ("detect.rs", include_str!("detect.rs")),
             ("calendar.rs", include_str!("calendar.rs")),
+            ("detect_windows.rs", include_str!("detect_windows.rs")),
         ] {
             // E12: not only `controller::start`. Any mention of the controller or the recorder
             // session (an aliased import, `start_idea`), and any route through `prompt::answer`,
