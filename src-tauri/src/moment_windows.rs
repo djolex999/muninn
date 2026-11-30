@@ -125,14 +125,16 @@ pub fn clean_browser_title(title: &str, browser: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_owned())
 }
 
-/// What the note needs from the foreground window. The title is kept for browsers only (as on the
-/// Mac, where only a tab's title is read); every other app is named by the app.
+/// What the note needs from the foreground window. As on the Mac, the title and the window bounds
+/// (so the screenshot) are kept for browsers only; every other app is named by the app and gets no
+/// picture, so a password manager or banking app in front is never captured or sent to Claude.
 pub fn context_from_window(exe_path: &str, window_title: &str, bounds: Option<Bounds>) -> Context {
-    let mut ctx = Context { app: app_name(exe_path), bounds, ..Context::default() };
+    let mut ctx = Context { app: app_name(exe_path), ..Context::default() };
     let stem = exe_stem(exe_path).to_lowercase();
     ctx.bundle = Some(stem).filter(|s| !s.is_empty());
     if let Some(k) = known(exe_path).filter(|k| k.browser) {
         ctx.title = clean_browser_title(window_title, k.name);
+        ctx.bounds = bounds;
     }
     ctx
 }
@@ -437,7 +439,7 @@ mod tests {
 
     #[test]
     fn another_app_is_named_by_the_app_not_its_window_title() {
-        let ctx = context_from_window("C:\\x\\Zoom.exe", "Zoom Meeting", None);
+        let ctx = context_from_window("C:\\x\\Zoom.exe", "Zoom Meeting", Some(Bounds { x: 0, y: 0, w: 800, h: 600 }));
         assert_eq!(ctx.app.as_deref(), Some("Zoom"));
         assert_eq!(ctx.title, None);
         assert_eq!(ctx.bounds, None);

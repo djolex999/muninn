@@ -52,7 +52,7 @@ a non-default headset mic, Muninn's own recording never prompting, Discord/Webex
 | # | Do | Pass |
 |---|---|---|
 | 5.1 | During watch mode, press the moment shortcut in Chrome, Edge, Firefox | Note title = tab title without the browser name; PNG of only that window in `Moments/`; URL empty |
-| 5.2 | Same in Zoom/Teams, VS Code, Notepad | Title = app name; PNG of that window only |
+| 5.2 | Same in Zoom/Teams, VS Code, Notepad, a password manager | Title = app name; NO picture (browsers only, as on the Mac) |
 | 5.3 | 150% scaling; a second monitor left of the primary; mixed DPI | PNG matches the window exactly (not shifted or cropped) |
 | 5.4 | Minimized window or locked screen | Moment saves without a picture, no error |
 | 5.5 | Throughout | No PowerShell window ever flashes; no "Screen Recording" row or notice |
