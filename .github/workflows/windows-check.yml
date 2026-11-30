@@ -1,0 +1,39 @@
+# Windows port (tasks/windows-port.md): proves the crate compiles on Windows. It does not run the app.
+name: windows-check
+
+on:
+  push:
+    branches: ["claude/windows-**", "windows/**"]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # tauri::generate_context! needs ../dist to exist at compile time.
+      - run: pnpm build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: build tests (not run yet)
+        working-directory: src-tauri
+        run: cargo test --no-run

@@ -128,12 +128,12 @@ impl Default for Settings {
 }
 
 fn expand_home(folder: &str) -> Result<PathBuf, AppError> {
-    let home = || std::env::var_os("HOME").ok_or_else(|| AppError::io("HOME is not set"));
+    let home = || crate::paths::home_dir().ok_or_else(|| AppError::io("HOME is not set"));
     if folder == "~" {
-        return Ok(PathBuf::from(home()?));
+        return home();
     }
     match folder.strip_prefix("~/") {
-        Some(rest) => Ok(PathBuf::from(home()?).join(rest)),
+        Some(rest) => Ok(home()?.join(rest)),
         None => Ok(PathBuf::from(folder)),
     }
 }
@@ -462,12 +462,12 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(abs.notes_dir().unwrap(), PathBuf::from("/tmp/notes"));
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = crate::paths::home_dir() {
             let p = Settings::default().notes_dir().unwrap();
-            assert_eq!(p, PathBuf::from(&home).join("Obsidian/Meetings"));
+            assert_eq!(p, home.join("Obsidian/Meetings"));
             // normalize stores the expanded path.
             let n = Settings::default().normalize().unwrap();
-            assert_eq!(PathBuf::from(&n.notes_folder), PathBuf::from(home).join("Obsidian/Meetings"));
+            assert_eq!(PathBuf::from(&n.notes_folder), home.join("Obsidian/Meetings"));
         }
     }
 

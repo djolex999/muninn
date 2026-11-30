@@ -1,7 +1,9 @@
 //! The recording notice (M17): when an online meeting recording starts, a short text goes on the
 //! clipboard so the user can paste it into the call chat. Never fails or delays a recording.
 
+#[cfg(target_os = "macos")]
 use std::io::Write;
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 
 use tauri::AppHandle;
@@ -20,6 +22,7 @@ pub fn notice_to_copy(settings: &Settings, kind: SessionKind) -> Option<String> 
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+#[cfg(target_os = "macos")]
 fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     let mut child = Command::new("/usr/bin/pbcopy")
         // A Finder-launched app has no LANG; without it pbcopy reads the bytes as MacRoman (🔴 garbles).
@@ -37,6 +40,12 @@ fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::other(format!("pbcopy exited with {status}")))
     }
+}
+
+/// No clipboard access on this platform yet: the caller logs the error and the recording goes on.
+#[cfg(not(target_os = "macos"))]
+fn copy_to_clipboard(_text: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other("copying to the clipboard is not available on this platform yet"))
 }
 
 /// Copies the notice (if any) on a background thread and says so. A failure is only logged.

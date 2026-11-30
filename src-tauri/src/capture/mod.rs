@@ -1,5 +1,9 @@
 pub mod clock;
 pub mod input;
 pub mod session;
+#[cfg(target_os = "macos")]
+pub mod tap;
+#[cfg(not(target_os = "macos"))]
+#[path = "tap_stub.rs"]
 pub mod tap;
 pub mod writer;

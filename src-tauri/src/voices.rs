@@ -208,8 +208,7 @@ mod tests {
     }
 
     fn dirs_models() -> std::path::PathBuf {
-        let home = std::env::var("HOME").unwrap();
-        std::path::PathBuf::from(home).join("Library/Application Support/com.growthqlab.muninn/models")
+        crate::paths::app_support_dir().unwrap().join("com.growthqlab.muninn/models")
     }
 
     use super::*;

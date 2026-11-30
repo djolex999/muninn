@@ -1,5 +1,9 @@
 mod actions;
 mod brief;
+#[cfg(target_os = "macos")]
+mod calendar;
+#[cfg(not(target_os = "macos"))]
+#[path = "calendar_stub.rs"]
 mod calendar;
 mod capture;
 mod commands;
@@ -18,6 +22,7 @@ mod notepad;
 mod notes;
 mod notice;
 mod notify;
+mod paths;
 mod pipeline;
 mod prompt;
 mod queries;
@@ -163,6 +168,7 @@ pub fn run() {
             let pipeline = pipeline::Pipeline::start(app.handle().clone())?;
             app.manage(state::AppState::new(pipeline, settings));
             // Menu bar app: no Dock icon, no app menu.
+            #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             tray::setup(app.handle())?;
             index::reindex_in_background(app.handle());

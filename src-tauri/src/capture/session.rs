@@ -589,8 +589,8 @@ fn path_string(p: &Path) -> String {
 
 /// Same raw-audio folder as meet.py.
 pub(crate) fn raw_dir() -> Result<PathBuf, AppError> {
-    let home = std::env::var_os("HOME").ok_or_else(|| AppError::io("HOME is not set"))?;
-    Ok(PathBuf::from(home).join("Meetings").join("raw"))
+    let home = crate::paths::home_dir().ok_or_else(|| AppError::io("HOME is not set"))?;
+    Ok(home.join("Meetings").join("raw"))
 }
 
 #[cfg(test)]

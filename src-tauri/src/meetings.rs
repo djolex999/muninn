@@ -283,8 +283,7 @@ pub fn vaults_from_obsidian_json(json: &str) -> Option<Vec<PathBuf>> {
 
 /// Obsidian's registered vaults, or `None` when its vault list cannot be read.
 fn registered_vaults() -> Option<Vec<PathBuf>> {
-    let home = std::env::var_os("HOME")?;
-    let file = Path::new(&home).join("Library/Application Support/obsidian/obsidian.json");
+    let file = crate::paths::obsidian_config_file()?;
     vaults_from_obsidian_json(&std::fs::read_to_string(file).ok()?)
 }
 
@@ -378,12 +377,22 @@ pub fn trash_note_in(dir: &Path, path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn move_to_trash(path: &Path) -> Result<(), AppError> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, None)
         .map_err(|e| AppError::io(format!("could not move {} to the Trash: {}", path.display(), e.localizedDescription())))
+}
+
+/// No Recycle Bin support yet. Never falls back to deleting the file.
+#[cfg(not(target_os = "macos"))]
+fn move_to_trash(path: &Path) -> Result<(), AppError> {
+    Err(AppError::io(format!(
+        "could not move {} to the Trash: moving to the Recycle Bin is not available on this platform yet",
+        path.display()
+    )))
 }
 
 /// Moves a note to the Trash and refreshes the index (search, commitments).

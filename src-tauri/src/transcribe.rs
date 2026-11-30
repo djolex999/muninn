@@ -952,8 +952,7 @@ mod tests {
     #[test]
     #[ignore = "needs the real models and a recorded WAV"]
     fn real_me_wav_prints_segments() {
-        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
-        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let models = crate::paths::app_support_dir().unwrap().join("com.growthqlab.muninn/models");
         let wav = std::path::PathBuf::from(std::env::var("MUNINN_ME_WAV").expect("set MUNINN_ME_WAV"));
         let segs = transcribe_track(
             &models.join(crate::models::TURBO.name),
@@ -975,11 +974,11 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_transcribe() {
-        let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        let Some(home) = crate::paths::home_dir() else {
             println!("skip: HOME not set");
             return;
         };
-        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let models = crate::paths::app_support_dir().unwrap().join("com.growthqlab.muninn/models");
         let model = models.join(crate::models::TURBO.name);
         let vad = models.join(crate::models::VAD.name);
         if !model.exists() || !vad.exists() {

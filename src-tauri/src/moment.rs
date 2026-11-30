@@ -7,6 +7,11 @@
 //!
 //! The parsers and command builders are pure functions (tested with canned strings); only
 //! `run_with_timeout` touches the system.
+//!
+//! macOS only for now: the frontmost-app lookup (osascript) and the Screen Recording permission
+//! (CoreGraphics). Elsewhere they are stubs, so no screenshot and no context is taken.
+// The AppleScript helpers are pure and tested on every platform, but only macOS calls them yet.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -157,6 +162,7 @@ pub fn parse_context(output: &str) -> Context {
 
 /// The frontmost app and, for a known browser, its tab and window. Soft: whatever fails (no
 /// Automation permission, an app that is not scriptable, a timeout) leaves its fields empty.
+#[cfg(target_os = "macos")]
 pub fn frontmost_context() -> Context {
     let front = match run_with_timeout(OSASCRIPT, &osascript_args(&frontmost_script()), OSASCRIPT_TIMEOUT) {
         Ok(out) => out,
@@ -178,6 +184,12 @@ pub fn frontmost_context() -> Context {
         }
     }
     parse_context(&output)
+}
+
+/// No frontmost-app lookup on this platform yet: an empty context.
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_context() -> Context {
+    Context::default()
 }
 
 // ---------- screenshot ----------
@@ -259,6 +271,7 @@ fn image_for_claude(png: &Path, tmp_jpg: &Path) -> Option<String> {
 
 // ---------- Screen Recording permission (M20) ----------
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
@@ -266,9 +279,16 @@ extern "C" {
 }
 
 /// Whether Muninn may capture the screen. Without it `screencapture` writes the wallpaper only.
+#[cfg(target_os = "macos")]
 pub fn screen_capture_allowed_now() -> bool {
     // SAFETY: a plain CoreGraphics call with no arguments and no pointers.
     unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// Screenshots are not available on this platform yet.
+#[cfg(not(target_os = "macos"))]
+pub fn screen_capture_allowed_now() -> bool {
+    false
 }
 
 #[tauri::command]
@@ -281,8 +301,15 @@ pub fn screen_capture_allowed() -> bool {
 #[tauri::command]
 #[specta::specta]
 pub fn request_screen_capture() -> bool {
-    // SAFETY: as above.
-    unsafe { CGRequestScreenCaptureAccess() }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: as above.
+        unsafe { CGRequestScreenCaptureAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 pub const SCREEN_OFF_NOTICE: &str = "Screen Recording is off for Muninn: moments are saved without a screenshot. Turn it on in System Settings, Privacy & Security, Screen Recording.";
@@ -852,6 +879,7 @@ mod tests {
         assert!(!moments.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_command_that_hangs_is_killed_at_the_timeout() {
         let t = Instant::now();

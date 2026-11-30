@@ -6,16 +6,20 @@
 //! `start` are the thin real-world edges.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "macos")]
 use std::ffi::c_void;
+#[cfg(target_os = "macos")]
 use std::ptr::NonNull;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "macos")]
 use objc2_core_audio::{
     kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
     kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyPID, AudioObjectGetPropertyData,
     AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
 };
+#[cfg(target_os = "macos")]
 use objc2_core_foundation::{CFRetained, CFString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -404,6 +408,7 @@ fn in_person_prompt(event: &CalEvent) -> PromptSpec {
 
 // ---------- Core Audio: which processes have the mic open ----------
 
+#[cfg(target_os = "macos")]
 fn address(selector: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
@@ -414,6 +419,7 @@ fn address(selector: u32) -> AudioObjectPropertyAddress {
 
 /// One plain-old-data property (a `u32`, an `i32`, a pointer) of an audio object. `Err` carries
 /// the OSStatus.
+#[cfg(target_os = "macos")]
 fn read_property<T: Copy + Default>(object: AudioObjectID, selector: u32) -> Result<T, i32> {
     let address = address(selector);
     let mut value = T::default();
@@ -436,6 +442,7 @@ fn read_property<T: Copy + Default>(object: AudioObjectID, selector: u32) -> Res
     }
 }
 
+#[cfg(target_os = "macos")]
 fn process_objects() -> Result<Vec<AudioObjectID>, AppError> {
     let system = kAudioObjectSystemObject as AudioObjectID;
     let address = address(kAudioHardwarePropertyProcessObjectList);
@@ -471,6 +478,7 @@ fn process_objects() -> Result<Vec<AudioObjectID>, AppError> {
 
 /// Processes that have audio INPUT running right now. Needs no permission. A process that exits
 /// between the list and its properties is skipped.
+#[cfg(target_os = "macos")]
 pub fn read_mic_users() -> Result<Vec<MicUser>, AppError> {
     let mut users = Vec::new();
     for object in process_objects()? {
@@ -495,6 +503,12 @@ pub fn read_mic_users() -> Result<Vec<MicUser>, AppError> {
         });
     }
     Ok(users)
+}
+
+/// No mic-user detection on this platform yet: no app ever counts as a call.
+#[cfg(not(target_os = "macos"))]
+pub fn read_mic_users() -> Result<Vec<MicUser>, AppError> {
+    Ok(Vec::new())
 }
 
 // ---------- the poller ----------
