@@ -457,11 +457,12 @@ mod tests {
 
     #[test]
     fn absolute_folder_is_kept_and_tilde_is_expanded() {
+        let abs_path = std::env::temp_dir().join("notes");
         let abs = Settings {
-            notes_folder: "/tmp/notes".to_owned(),
+            notes_folder: abs_path.to_string_lossy().into_owned(),
             ..Settings::default()
         };
-        assert_eq!(abs.notes_dir().unwrap(), PathBuf::from("/tmp/notes"));
+        assert_eq!(abs.notes_dir().unwrap(), abs_path);
         if let Some(home) = crate::paths::home_dir() {
             let p = Settings::default().notes_dir().unwrap();
             assert_eq!(p, home.join("Obsidian/Meetings"));

@@ -757,6 +757,8 @@ mod tests {
         assert_eq!(count(&format!("SELECT COUNT(*) FROM actions WHERE note_path = '{new_path}' AND done = 1")), 1);
         assert_eq!(count("SELECT COUNT(*) FROM fts WHERE fts MATCH 'dogovor'"), 1);
         assert_eq!(count("SELECT COUNT(*) FROM fts"), 1);
+        // Windows cannot delete a folder while the index file inside it is still open.
+        drop(conn);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
