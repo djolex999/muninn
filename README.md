@@ -128,7 +128,7 @@ The Keychain may ask once per build to allow access to the Claude key: choose "A
 
 Muninn also builds for Windows 10 (version 2004 or newer) and Windows 11, x64. It compiles and its tests pass on Windows CI, but it has **not been tried on a real Windows PC yet**: expect rough edges. The test plan is [`tasks/windows-test-plan.md`](tasks/windows-test-plan.md).
 
-**Get it.** On GitHub, open Actions > `windows-check`, pick the latest green run, and download the `muninn-windows-installer` artifact (a zip with `Muninn_<version>_x64-setup.exe`). The installer is not signed, so SmartScreen warns: click "More info", then "Run anyway". It installs WebView2 if it is missing. There are no permission prompts; just make sure Settings > Privacy & security > Microphone > "Let desktop apps access your microphone" is on.
+**Get it.** On GitHub, open Releases > **Windows beta (untested)** (tag `windows-beta`, rebuilt by the `windows-check` workflow) and download `Muninn_<version>_x64-setup.exe`. The installer is not signed, so SmartScreen warns: click "More info", then "Run anyway". It installs WebView2 if it is missing. There are no permission prompts; just make sure Settings > Privacy & security > Microphone > "Let desktop apps access your microphone" is on.
 
 **Build it yourself** (instead of the artifact): Rust (stable, MSVC), Visual Studio Build Tools with C++, CMake, LLVM, Node and pnpm. Then, in PowerShell:
 

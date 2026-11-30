@@ -5,9 +5,9 @@ Windows machine. A VM on Apple Silicon is not enough for audio and detection. Re
 on a fail, the exact text, a screenshot, and the console output if there is one.
 
 ## 0. Get the installer and install (Windows 10 2004+ or 11, x64)
-1. On GitHub: repo > Actions > "windows-check" > the latest green run on branch
-   `claude/windows-port-timeline-fb57a6` > Artifacts > `muninn-windows-installer` (a zip with
-   `Muninn_0.1.0_x64-setup.exe`). No build tools needed on the test PC. (To build it yourself instead:
+1. On GitHub: repo > Releases > "Windows beta (untested)" (tag `windows-beta`) > download
+   `Muninn_0.1.0_x64-setup.exe`. A new build replaces it; Actions > windows-check > "Run workflow" on
+   `main` makes a fresh one. No build tools needed on the test PC. (To build it yourself instead:
    Rust MSVC, VS Build Tools C++, CMake, LLVM, Node 22, pnpm 12; set
    `$env:CMAKE_POLICY_DEFAULT_CMP0091="NEW"; $env:CMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded"`; then
    `pnpm install` and `pnpm tauri build`.)
