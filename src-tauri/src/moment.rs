@@ -8,8 +8,9 @@
 //! The parsers and command builders are pure functions (tested with canned strings); only
 //! `run_with_timeout` touches the system.
 //!
-//! macOS only for now: the frontmost-app lookup (osascript) and the Screen Recording permission
-//! (CoreGraphics). Elsewhere they are stubs, so no screenshot and no context is taken.
+//! macOS: the frontmost-app lookup (osascript) and the Screen Recording permission (CoreGraphics).
+//! Windows: `moment_windows.rs` (user32 FFI for the window, PowerShell for the picture; no permission
+//! exists). Elsewhere they are stubs, so no screenshot and no context is taken.
 // The AppleScript helpers are pure and tested on every platform, but only macOS calls them yet.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -35,6 +36,11 @@ use crate::notify::notify;
 use crate::pipeline::{JobKind, MomentCtx};
 use crate::state::AppState;
 use crate::watch;
+
+// The Windows side (pure helpers are also built under test, so the Mac runs their tests).
+#[cfg(any(windows, test))]
+#[path = "moment_windows.rs"]
+mod win;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const SCREENCAPTURE: &str = "/usr/sbin/screencapture";
@@ -186,8 +192,14 @@ pub fn frontmost_context() -> Context {
     parse_context(&output)
 }
 
+/// The foreground window's app and, for a browser, its tab title (the URL stays empty).
+#[cfg(windows)]
+pub fn frontmost_context() -> Context {
+    win::frontmost_context()
+}
+
 /// No frontmost-app lookup on this platform yet: an empty context.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn frontmost_context() -> Context {
     Context::default()
 }
@@ -247,12 +259,28 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// The screenshot as a base64 JPEG for Claude, or `None` (with the reason logged) when sips fails
+/// A smaller JPEG copy of the PNG: sips on the Mac, System.Drawing in PowerShell on Windows.
+#[cfg(target_os = "macos")]
+fn resize_to_jpeg(png: &Path, jpg: &Path) -> Result<(), AppError> {
+    run_with_timeout(SIPS, &sips_args(png, jpg), SIPS_TIMEOUT).map(|_| ())
+}
+
+#[cfg(windows)]
+fn resize_to_jpeg(png: &Path, jpg: &Path) -> Result<(), AppError> {
+    win::resize_to_jpeg(png, jpg, IMAGE_MAX_SIDE)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn resize_to_jpeg(_png: &Path, _jpg: &Path) -> Result<(), AppError> {
+    Err(AppError::capture("no image resizer on this platform"))
+}
+
+/// The screenshot as a base64 JPEG for Claude, or `None` (with the reason logged) when the resize fails
 /// or the copy is too big. The temporary copy is always removed.
 fn image_for_claude(png: &Path, tmp_jpg: &Path) -> Option<String> {
-    let result = run_with_timeout(SIPS, &sips_args(png, tmp_jpg), SIPS_TIMEOUT);
+    let result = resize_to_jpeg(png, tmp_jpg);
     let bytes = match result {
-        Ok(_) => std::fs::metadata(tmp_jpg).ok().and_then(|m| {
+        Ok(()) => std::fs::metadata(tmp_jpg).ok().and_then(|m| {
             if m.len() > IMAGE_MAX_BYTES {
                 eprintln!("moment: image not sent: {} bytes is over the limit", m.len());
                 None
@@ -285,8 +313,14 @@ pub fn screen_capture_allowed_now() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
+/// Windows has no screen-recording permission: any app may capture the screen.
+#[cfg(windows)]
+pub fn screen_capture_allowed_now() -> bool {
+    true
+}
+
 /// Screenshots are not available on this platform yet.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn screen_capture_allowed_now() -> bool {
     false
 }
@@ -306,7 +340,12 @@ pub fn request_screen_capture() -> bool {
         // SAFETY: as above.
         unsafe { CGRequestScreenCaptureAccess() }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        // Nothing to ask for on Windows.
+        true
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         false
     }
@@ -502,6 +541,23 @@ pub fn save(app: &AppHandle) -> Result<MomentSaved, AppError> {
     Ok(saved)
 }
 
+/// Writes the window's rectangle to `png`: `screencapture` on the Mac, PowerShell on Windows.
+#[cfg(target_os = "macos")]
+fn capture_png(window: Bounds, png: &Path) -> Result<(), AppError> {
+    let args = screenshot_args(Some(window), png).ok_or_else(|| AppError::capture("no screenshot arguments"))?;
+    run_with_timeout(SCREENCAPTURE, &args, SCREENSHOT_TIMEOUT).map(|_| ())
+}
+
+#[cfg(windows)]
+fn capture_png(window: Bounds, png: &Path) -> Result<(), AppError> {
+    win::capture_png(window, png)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn capture_png(_window: Bounds, _png: &Path) -> Result<(), AppError> {
+    Err(AppError::capture("screenshots are not available on this platform yet"))
+}
+
 /// Takes the screenshot into `moments_dir`; `None` (and no empty file left) if anything fails. Without
 /// the Screen Recording permission macOS still writes a picture, only with the wallpaper alone.
 fn take_screenshot(
@@ -511,7 +567,7 @@ fn take_screenshot(
     bounds: Option<Bounds>,
 ) -> Option<PathBuf> {
     // Checked before anything is created: no window bounds, no picture.
-    bounds?;
+    let window = bounds?;
     if let Err(e) = std::fs::create_dir_all(moments_dir) {
         eprintln!("moment: {}: {e}", moments_dir.display());
         return None;
@@ -519,8 +575,7 @@ fn take_screenshot(
     let name = notes::note_file_name(title, started);
     let base = name.strip_suffix(".md").unwrap_or(&name);
     let png = moments_dir.join(format!("{}.png", free_stem(moments_dir, base)));
-    let args = screenshot_args(bounds, &png)?;
-    let result = run_with_timeout(SCREENCAPTURE, &args, SCREENSHOT_TIMEOUT);
+    let result = capture_png(window, &png);
     let has_picture = std::fs::metadata(&png).is_ok_and(|m| m.len() > 0);
     match (result, has_picture) {
         (Ok(_), true) => Some(png),
