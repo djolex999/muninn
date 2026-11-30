@@ -31,3 +31,9 @@ Branch: claude/windows-port-timeline-fb57a6. macOS behaviour must not change in 
 | win8 | Sonnet | Windows wording in the UI (⌘ → Ctrl, Finder → Explorer, Trash → Recycle Bin, "this Mac") | win6 (platform helper) |
 | win9 | Sonnet (Opus if it stalls) | Moments on Windows: foreground window title, screenshot (no browser URL yet) | win8 (Settings.tsx) |
 | debug | **Opus** | Fixing what real calls on the Windows PC show (silent tracks, drift, missed detection) | a Windows PC |
+
+## Status (2026-11-30)
+All coding jobs done and pushed: win1 to win6, win8, win9 (win7 was renumbered win9). Mac: check.sh OK,
+632 tests. Windows: compile-checked by CI only. Next: run `tasks/windows-test-plan.md` on a real Windows
+PC; failures go to Opus ("debug" row). Open: Whisper GPU on Windows (CPU only), browser tab URLs in
+moments (needs UI Automation), code signing (SmartScreen warns on the unsigned installer).
