@@ -41,7 +41,10 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The startup retry waits this long so launch stays quick.
 const STARTUP_RETRY_DELAY: Duration = Duration::from_secs(30);
 const ERROR_TEXT_CHARS: usize = 500;
+// The login-shell lookup runs on unix only; the parser stays tested everywhere.
+#[cfg_attr(not(unix), allow(dead_code))]
 const VIR_MARK: &str = "__MUNINN_VIR__";
+#[cfg_attr(not(unix), allow(dead_code))]
 const PATH_MARK: &str = "__MUNINN_PATH__";
 #[cfg(unix)]
 const DETECT_SCRIPT: &str =
@@ -60,6 +63,7 @@ pub struct Detected {
 /// Reads only the marked lines: rc files may print anything. The marker is searched inside the
 /// line, so output that had no trailing newline before ours does not hide it. `command -v` can
 /// also print an alias or function text, so only an absolute path counts as `vir`.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn parse_login_shell_output(out: &str) -> Detected {
     let marked = |mark: &str| {
         out.lines()
@@ -236,6 +240,7 @@ struct Exited {
 /// Spawns without a shell, stdin null, output captured on reader threads (a full pipe cannot
 /// stall the child), killed after `timeout`. A grandchild that keeps a pipe open cannot hold us
 /// up: the readers are given 2 s after the exit and then abandoned.
+#[cfg(unix)]
 fn exec(
     program: &Path,
     args: &[String],

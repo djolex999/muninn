@@ -159,6 +159,8 @@ pub fn reprocess(
 }
 
 /// What `reprocess_note` would run, or why it cannot.
+// Short-lived; only over clippy's size limit with Windows' larger PathBuf.
+#[allow(clippy::large_enum_variant)]
 enum ReprocessPlan {
     Ready {
         old: PathBuf,

@@ -11,6 +11,11 @@ use crate::error::AppError;
 
 pub struct SystemTap;
 
+// Mirrors the macOS tap, whose Drop stops the audio; callers drop it explicitly.
+impl Drop for SystemTap {
+    fn drop(&mut self) {}
+}
+
 impl SystemTap {
     pub fn new() -> Result<Self, AppError> {
         Err(AppError::capture("system audio capture is not available on this platform yet"))
