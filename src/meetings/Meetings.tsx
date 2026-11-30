@@ -9,6 +9,7 @@ import {
 } from "../shared/dates";
 import { Commitments } from "../commitments/Commitments";
 import { Digest } from "../digest/Digest";
+import { hasModKey } from "../shared/platform";
 import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
 import { BriefPane } from "./BriefPane";
@@ -109,10 +110,10 @@ export function Meetings() {
     };
   }, []);
 
-  // Cmd+F focuses the search box.
+  // Cmd+F (Ctrl+F on Windows) focuses the search box.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && e.key.toLowerCase() === "f") {
+      if (hasModKey(e) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();

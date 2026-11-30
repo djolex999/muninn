@@ -11,7 +11,7 @@ import {
 } from "../bindings";
 import { useEvent } from "../notepad/hooks";
 import { describeError } from "../popover/useRecorder";
-import { usePlatform } from "../shared/platform";
+import { IS_WINDOWS, macOr, THIS_COMPUTER, usePlatform } from "../shared/platform";
 import { useNotes } from "../shared/useNotes";
 import { useTheme, type Theme } from "../shared/theme";
 import { SETTINGS_KEY, useSettings } from "../shared/useSettings";
@@ -53,6 +53,7 @@ function Row(props: { label: string; hint?: ReactNode; error?: string | undefine
   );
 }
 
+const STORE_NAME = macOr("Keychain", "Windows Credential Manager");
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** A warning (not an error) when Ollama is not on this Mac: transcripts would leave it. */
@@ -61,7 +62,7 @@ function ollamaRemoteWarning(url: string): string | undefined {
     const { hostname } = new URL(url);
     return LOOPBACK_HOSTS.has(hostname)
       ? undefined
-      : `${hostname} is not this Mac: your transcripts will be sent there.`;
+      : `${hostname} is not ${THIS_COMPUTER}: your transcripts will be sent there.`;
   } catch {
     return undefined; // the backend rejects a URL that does not parse and the error shows below
   }
@@ -198,7 +199,7 @@ function ClaudeKeyRow() {
   return (
     <Row
       label="Claude API key"
-      hint={stored ? "Stored in Keychain" : "Not set. Stored in Keychain once you save it."}
+      hint={stored ? `Stored in ${STORE_NAME}` : `Not set. Stored in ${STORE_NAME} once you save it.`}
       error={error ?? checkError}
     >
       {editing ? (
@@ -592,9 +593,9 @@ const ENGINES: readonly { value: Summarizer; title: string; text: string }[] = [
   {
     value: "Claude",
     title: "Claude",
-    text: "Best quality. The transcript text is sent to Anthropic, audio never leaves this Mac.",
+    text: `Best quality. The transcript text is sent to Anthropic, audio never leaves ${THIS_COMPUTER}.`,
   },
-  { value: "Ollama", title: "Local (Ollama)", text: "Nothing leaves this Mac. Use for client and NDA calls." },
+  { value: "Ollama", title: "Local (Ollama)", text: `Nothing leaves ${THIS_COMPUTER}. Use for client and NDA calls.` },
 ];
 
 // ---------- Vir (optional) ----------
@@ -790,7 +791,7 @@ export function Settings() {
       <h1 className="st-title">Settings</h1>
 
       <Section title="Appearance">
-        <Row label="Theme" hint="System follows macOS light or dark mode">
+        <Row label="Theme" hint={`System follows ${macOr("macOS", "Windows")} light or dark mode`}>
           <Segmented label="Theme" value={theme} options={THEME_OPTIONS} onChange={setTheme} />
         </Row>
       </Section>
@@ -902,7 +903,7 @@ export function Settings() {
         </p>
         <Row
           label="Separate voices (Osoba 1, 2, …)"
-          hint="Tells the other people on the call apart in the transcript. Runs on this Mac; needs the speaker models from the model download. In the note they appear as Osoba 1, 2, … (person 1, 2, …). Off: everyone else is one label, “Oni” (them)."
+          hint={`Tells the other people on the call apart in the transcript. Runs on ${THIS_COMPUTER}; needs the speaker models from the model download. In the note they appear as Osoba 1, 2, … (person 1, 2, …). Off: everyone else is one label, “Oni” (them).`}
           error={errors["separate_voices"]}
         >
           <Switch
@@ -974,12 +975,12 @@ export function Settings() {
         />
         <ShortcutField
           label="Save moment shortcut"
-          hint="Works while watch mode is on (switch it on in the menu bar popover)"
+          hint={`Works while watch mode is on (switch it on in the ${macOr("menu bar", "tray")} popover)`}
           shortcut={s.moment_shortcut}
           error={errors["moment_shortcut"]}
           onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
         />
-        <ScreenshotRow />
+        {!IS_WINDOWS && <ScreenshotRow />}
         <Row
           label="Moment length"
           hint="How much system audio watch mode keeps in memory. Changing it empties the buffer."
@@ -1030,10 +1031,10 @@ export function Settings() {
           </p>
           <p>
             This app works the same way. <strong>Muninn</strong> remembers: it records the call,
-            transcribes it on this Mac and keeps the notes, the transcript and your commitments.
+            transcribes it on {THIS_COMPUTER} and keeps the notes, the transcript and your commitments.
             <strong> Huginn</strong> thinks: it writes the summary, rebuilds it around your own lines
             with Enhance notes, shapes ideas, and suggests what might be missing. Huginn uses Claude, or
-            Ollama when nothing may leave this Mac.
+            Ollama when nothing may leave {THIS_COMPUTER}.
           </p>
           <p className="st-about__quiet">Thought can be asked again. Memory is what you keep.</p>
         </div>

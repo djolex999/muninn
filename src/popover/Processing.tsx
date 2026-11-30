@@ -1,5 +1,6 @@
 import type { PipelineUpdate } from "../bindings";
 import { ModelCard, modelsReady } from "./ModelCard";
+import { THIS_COMPUTER } from "../shared/platform";
 import type { ModelsView } from "./useModels";
 
 type StepState = "done" | "active" | "pending";
@@ -161,7 +162,7 @@ export function Processing({
         <li className="step step--tall">
           <div className="step__row">
             <Icon state={transcribe} />
-            <span className={labelClass(transcribe)}>Transcribing on this Mac</span>
+            <span className={labelClass(transcribe)}>Transcribing on {THIS_COMPUTER}</span>
             {transcribe === "active" && <span className="step__meta">{percent}%</span>}
           </div>
           {transcribe === "active" && (

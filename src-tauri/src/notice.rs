@@ -12,6 +12,12 @@ use crate::capture::session::SessionKind;
 use crate::notify::notify;
 use crate::settings::Settings;
 
+/// The paste shortcut named in the notification.
+#[cfg(target_os = "windows")]
+const PASTE_KEYS: &str = "Ctrl+V";
+#[cfg(not(target_os = "windows"))]
+const PASTE_KEYS: &str = "⌘V";
+
 /// The text to copy for a recording of `kind`, or `None` when nothing should be copied: the
 /// notice is off, its text is blank, or the recording is not an online meeting.
 pub fn notice_to_copy(settings: &Settings, kind: SessionKind) -> Option<String> {
@@ -98,7 +104,7 @@ pub fn copy_on_start(app: &AppHandle, settings: &Settings, kind: SessionKind) {
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("recording-notice".to_owned()).spawn(move || {
         match copy_to_clipboard(&text) {
-            Ok(()) => notify(&app, "Recording notice copied: paste it in the call chat (⌘V)"),
+            Ok(()) => notify(&app, &format!("Recording notice copied: paste it in the call chat ({PASTE_KEYS})")),
             Err(e) => eprintln!("recording notice not copied: {e}"),
         }
     });

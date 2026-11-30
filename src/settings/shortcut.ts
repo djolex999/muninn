@@ -1,5 +1,7 @@
 /** Recording a global shortcut in the settings field, and showing it as ⌘ ⇧ M. Pure. */
 
+import { IS_WINDOWS } from "../shared/platform";
+
 export interface KeyInput {
   code: string;
   metaKey: boolean;
@@ -44,7 +46,7 @@ export function captureShortcut(e: KeyInput): Captured {
   if (e.ctrlKey) mods.push("Ctrl");
   if (e.altKey) mods.push("Alt");
   if (e.shiftKey) mods.push("Shift");
-  if (e.metaKey) mods.push("Cmd");
+  if (e.metaKey) mods.push(IS_WINDOWS ? "Super" : "Cmd");
   if (mods.length === 0) return { kind: "wait" };
   return { kind: "shortcut", value: [...mods, keyName(e.code)].join("+") };
 }
@@ -83,18 +85,37 @@ const GLYPHS: Record<string, string> = {
   bracketright: "]",
 };
 
-/** `Cmd+Shift+M` becomes `⌘ ⇧ M`. Unknown parts are shown as they are. */
+/** `Cmd+Shift+M` becomes `⌘ ⇧ M` (`Ctrl+Shift+M` on Windows). Unknown parts are shown as they are. */
 export function shortcutGlyphs(shortcut: string): string {
   return shortcut
     .split("+")
     .map((part) => {
       const trimmed = part.trim();
       const lower = trimmed.toLowerCase();
-      const known = GLYPHS[lower];
+      const known = (IS_WINDOWS ? WINDOWS_NAMES[lower] : undefined) ?? GLYPHS[lower];
       if (known !== undefined) return known;
       if (/^key[a-z]$/.test(lower)) return trimmed.slice(3).toUpperCase();
       if (/^digit[0-9]$/.test(lower)) return trimmed.slice(5);
       return trimmed.length === 1 ? trimmed.toUpperCase() : trimmed;
     })
-    .join(" ");
+    .join(IS_WINDOWS ? "+" : " ");
 }
+
+/** Windows wording for the same names: Ctrl, Alt, Shift and Win are written out, no symbols. */
+const WINDOWS_NAMES: Record<string, string> = {
+  cmd: "Win",
+  command: "Win",
+  super: "Win",
+  cmdorctrl: "Ctrl",
+  cmdorcontrol: "Ctrl",
+  commandorctrl: "Ctrl",
+  commandorcontrol: "Ctrl",
+  ctrl: "Ctrl",
+  control: "Ctrl",
+  alt: "Alt",
+  option: "Alt",
+  shift: "Shift",
+  enter: "Enter",
+  tab: "Tab",
+  backspace: "Backspace",
+};
