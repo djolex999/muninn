@@ -65,3 +65,19 @@ sherpa-onnx clustering is steep: on one 41-min call 0.5 gave 9 voices, 0.55 gave
 
 ## L17: pbcopy from a Finder-launched app needs LANG (2026-11-23)
 An app started from Finder has no LANG, so `/usr/bin/pbcopy` reads stdin as MacRoman and "🔴 čćž" becomes "üî¥ ƒçƒá≈æ". Pass `.env("LANG", "en_US.UTF-8")` on the Command. A shell test passes by accident because the shell has LANG; test with `env -i`.
+
+## L18: Windows builds: sherpa-onnx ships /MT libs, so everything must link the static CRT (2026-11-30)
+Clippy passed but linking failed with LNK2038 RuntimeLibrary MD vs MT: sherpa-onnx's Windows static libs are /MT only, whisper-rs-sys (cmake) built /MD. Fix: `+crt-static` for *-windows-msvc in src-tauri/.cargo/config.toml, plus CMAKE_POLICY_DEFAULT_CMP0091=NEW and CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded in the env (whisper-rs-sys forwards CMAKE_* env vars; its cmake minimum 3.5 ignores the runtime variable without the policy).
+Applies when: building Muninn for Windows, locally or in CI.
+
+## L19: Tauri test binaries on Windows need the Common Controls manifest (2026-11-30)
+`cargo test` died at start with STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139): tauri-build embeds the comctl32 v6 manifest only in the app exe resource. build.rs now embeds windows-app-manifest.xml through the linker (/MANIFEST:EMBED /MANIFESTINPUT) for every Windows binary and turns tauri-build's copy off (WindowsAttributes::new_without_app_manifest).
+Applies when: any Tauri crate runs tests on Windows.
+
+## L20: Porting pattern: cfg split with stubs, pure logic tested on the Mac, CI as the compiler (2026-11-30)
+The Mac cannot cross-check Windows (aws-lc-sys needs MSVC), so: macOS-only crates under a macos target section; per module a `#[cfg]`/`#[path]` swap (mac file, *_windows.rs, stub for others); pure helpers in `cfg(any(windows, test))` so the Mac runs their tests; Windows CI with cache-on-failure as the compile and test check. Source-scanning tests (include_str!) need LF: .gitattributes forces eol=lf. Windows rejects deleting or renaming open files, so tests must drop SQLite connections before cleanup.
+Applies when: adding platform-specific code to Muninn.
+
+## L21: GitHub artifact storage is per account, not per repo (2026-11-30)
+The installer upload failed with "Artifact storage quota has been hit" because another repo (angler) held 1.75 GB of artifacts. Release assets do not count toward that quota, so CI publishes the installer as the `windows-beta` prerelease, replaced each build.
+Applies when: a workflow uploads build outputs from a private repo on the free plan.

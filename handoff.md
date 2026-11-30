@@ -1,14 +1,15 @@
-# Handoff (2026-11-23, late evening, after the 19:57 call)
+# Handoff (2026-11-30, after the Windows port)
 
 ## Where we left off
-Muninn M0-M18 are on `build/m2-m7` (main is still the M1 baseline, nothing pushed); the signed release with everything (41d1602) is installed in /Applications, 467 tests, check.sh OK. Tonight added: M14 Huginn suggests for filled sections + hints, M15 voice split (sherpa-onnx, threshold 0.55, 5 voices on the 19:57 call), M16 rename, M17 English recording notice on the clipboard, M18 Reprocess + Export PDF (summary-first, no Odluke/Akcije). The 19:57 "Sastanak" whisper loop ("Taka igrađa" x374) was traced to speaker bleed on the mic passing VAD and fixed at the cause with a relative mic gate (verified on the real WAV). The 19:57 note was reprocessed, cleaned and renamed by the user ("Game Jam Sastanak").
+Muninn now has a Windows (beta) port on main (90d3418): system audio by WASAPI process loopback, mic-user detection from capture sessions, calendar from a secret ICS feed (rrule), moments (browser screenshots only), Windows wording, NSIS installer. Windows CI (`.github/workflows/windows-check.yml`) is green: clippy, all tests on Windows, and the installer published as the `windows-beta` prerelease. Nothing has run on a real Windows PC yet; the user is testing on another device. Plan and decisions: tasks/windows-port.md.
 
 ## In flight
-- Nothing running. Recording notice (M17) and the mic gate are untried on a live call.
+- User testing the `windows-beta` installer with tasks/windows-test-plan.md.
+- The installed macOS app in /Applications was not rebuilt this session; main's macOS code is unchanged apart from the cfg split (632 tests, check.sh OK).
 
 ## Blockers
-- None. Open decisions: cloud transcription option (compare services first), M10-style voice matching across calls, Vir auto-enable, frontend test runner.
+- Real Windows behaviour (audio capture, alignment, detection exe names, popover placement, PowerShell screenshot/Recycle Bin) is unverified until the user reports back.
 
 ## Next session: start here
-1. After the next real call: check the note for loops/junk (gate), voice count, how long the note took after Stop, and that ⌘V pastes the English notice.
-2. Then tasks/todo.md: voice-model download button, Reprocess keeping hand-added lines, narrow Opus /klin:verify, merge build/m2-m7 into main, rotate the API key.
+1. Ask for the Windows test results; fix failures on main (Sonnet by default, Opus only for audio/detection debugging), then re-run Actions > windows-check on main for a new installer.
+2. Then tasks/todo.md "Windows port" and the older open items.

@@ -12,7 +12,7 @@
 - [x] Whisper fixes 2026-11-22: silent tracks (peak < -50 dBFS) are skipped, repeated sentences/segments dropped, ekavian prompt. Unit-tested; check on the next real call that the loop and ijekavian forms are gone
 - [x] Discard: not reproduced 2026-11-22 (Discard in the app deleted both WAVs, no note); the earlier note was most likely a missed click
 - [ ] Narrow /klin:verify (Opus) on what broke + notes write-back (fix1-3), capture/tap.rs unsafe, calendar.rs block2 unsafe; classify PROPOSE_FIX/CONTEST; fix via API jobs
-- [ ] Merge build/m2-m7 into main once the test passes (main is still the M1 baseline ee8b029)
+- [x] build/m2-m7 work is on main (main carried M25 by 2026-11-30)
 - [ ] CLAUDE.md + tasks/jobs/_rules.md decisions 4-5 still say M8-M12 wait two weeks (they were built 2026-11-19)
 - [ ] Decide whether Vir stays auto-enabled before the real `vir ingest` CLI is checked by hand
 - [ ] Rotate the API key pasted in chat; use a scoped, spend-limited key for future jobs
@@ -46,6 +46,15 @@
 - [ ] Reprocess writes a fresh summary: hand-added actions and good details can drop out (19:57 lost "Ja: public speaking", added back by hand). Consider keeping non-ticked hand-added lines too
 - [ ] Commitments: actions owned by "Osoba N" / "Ime (Osoba N)" index as owner "other" with the whole line as text
 - [ ] Cloud transcription option (opt-in): first compare 1-2 services on the 19:57 WAVs (Serbian quality, 5 voices, ijekavian) before building
+
+## Windows port (beta, merged to main 2026-11-30, 90d3418)
+- [x] win1-win9 built (Sonnet; Opus for win4 WASAPI audio and win5 detection), Windows CI green (clippy + all tests), installer on the `windows-beta` prerelease
+- [ ] Run tasks/windows-test-plan.md on a real Windows PC; send failures (error text, WAVs, `read_mic_users_smoke` output) for fixes
+- [ ] Confirm the guessed exe names: ms-teams_modulehost.exe, ciscocollabhost.exe, atmgr.exe, arc.exe (detect.rs EXE_TABLE)
+- [ ] Windows CI runs only on claude/windows-** pushes; for a new installer from main use Actions > windows-check > Run workflow
+- [ ] Not ported: Whisper GPU on Windows (CPU only), browser tab URLs in moments (UI Automation), vir hook, code signing (SmartScreen warns)
+- [ ] Stored `Cmd+...` shortcuts show as "Win+..." on Windows (no migration)
+- [ ] angler repo: add a short `retention-days` to its workflow artifacts (they filled the account quota; deleted 2026-11-30)
 
 ## Optional / deferred
 - [ ] M10 voice matching (sherpa-onnx speaker embedding): skipped on purpose, needs approval
