@@ -9,6 +9,13 @@ Branch: claude/windows-port-timeline-fb57a6. macOS behaviour must not change in 
   check (needs a push) or `cargo-xwin` (needs an install). Real behaviour needs a real Windows PC.
 - Audio capture and meeting detection cannot be verified in a VM on Apple Silicon.
 
+## Decisions
+- 2026-11-30: win4 uses the `wasapi` crate (0.28.0, Windows-only dependency section in Cargo.toml),
+  approved by the user. It has process loopback (`AudioClient::new_application_loopback_client`):
+  Muninn's own pid with include_tree = false captures every app except Muninn, regardless of the
+  output device (the Windows equivalent of our global Core Audio tap, see lesson L1).
+- Order: win3, then win4, then the rest.
+
 ## Jobs
 | Job | Model | What | Depends on |
 |---|---|---|---|

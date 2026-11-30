@@ -1,0 +1,9 @@
+# Windows: link the C runtime statically (/MT). sherpa-onnx ships only /MT static libs for Windows,
+# so Whisper (cmake) and everything else must match or the link fails (LNK2038 RuntimeLibrary).
+# Whisper's cmake also needs CMAKE_POLICY_DEFAULT_CMP0091=NEW and CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+# in the environment (set in .github/workflows/windows-check.yml). macOS is unaffected.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
