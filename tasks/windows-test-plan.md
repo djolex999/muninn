@@ -4,16 +4,20 @@ Everything below compiles on Windows CI (clippy -D warnings, tests built) but ha
 Windows machine. A VM on Apple Silicon is not enough for audio and detection. Report pass/fail per step;
 on a fail, the exact text, a screenshot, and the console output if there is one.
 
-## 0. Build and install (Windows 10 2004+ or 11, x64)
-1. Install: Rust (stable, MSVC), Visual Studio Build Tools (C++), CMake, LLVM (for whisper bindgen),
-   Node 22, pnpm 12.
-2. In PowerShell, set once per shell (needed for Whisper's build, see src-tauri/.cargo/config.toml):
-   `$env:CMAKE_POLICY_DEFAULT_CMP0091="NEW"; $env:CMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded"`
-3. `pnpm install`, then `pnpm tauri build`. Pass: an NSIS installer in
-   `src-tauri/target/release/bundle/nsis/`. Unsigned, so SmartScreen warns: "More info" > "Run anyway".
+## 0. Get the installer and install (Windows 10 2004+ or 11, x64)
+1. On GitHub: repo > Actions > "windows-check" > the latest green run on branch
+   `claude/windows-port-timeline-fb57a6` > Artifacts > `muninn-windows-installer` (a zip with
+   `Muninn_0.1.0_x64-setup.exe`). No build tools needed on the test PC. (To build it yourself instead:
+   Rust MSVC, VS Build Tools C++, CMake, LLVM, Node 22, pnpm 12; set
+   `$env:CMAKE_POLICY_DEFAULT_CMP0091="NEW"; $env:CMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded"`; then
+   `pnpm install` and `pnpm tauri build`.)
+2. Unsigned, so SmartScreen warns: "More info" > "Run anyway". The installer fetches WebView2 if missing.
+3. What the tester needs: their own Claude API key (console.anthropic.com) for summaries, OR Ollama
+   running locally (Settings > summary engine) for no key at all. Transcription is local (Whisper, free).
+   Optional: a Google/Outlook secret ICS address for the calendar tests.
 4. Install and start. Pass: tray icon appears; clicking it opens the popover ABOVE the icon (bottom
    taskbar), inside the screen.
-5. Settings: paste the Claude API key, download the Whisper model (and the voice model if used).
+5. Settings: your name, paste the Claude API key (or pick Ollama), download the Whisper model (and the voice model if used).
    Pass: key shows "Stored in Windows Credential Manager"; downloads finish.
 
 ## 1. Recording and system audio (win4)
