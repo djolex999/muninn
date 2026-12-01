@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { commands, events, type ChatTurn, type LiveChat } from "../bindings";
 import { formatClock, useEvent, useRecordingNow } from "../notepad/hooks";
 import { LiveTranscript } from "../notepad/LiveTranscript";
+import { ReferencePanel } from "./ReferencePanel";
 import "../notepad/notepad.css";
 import { describeError } from "../popover/useRecorder";
 import "./huginn.css";
@@ -9,7 +10,8 @@ import "./huginn.css";
 const SHOW_KEY = "huginn.showTranscript";
 const AUTO_KEY = "huginn.auto";
 /** How often Huginn looks on his own; Rust skips the call when too little new was said. */
-const NUDGE_EVERY_MS = 90_000;
+/** Rust decides what runs per tick: a general look at most every 90 s, an interview as soon as they ask. */
+const NUDGE_EVERY_MS = 15_000;
 
 /** A remembered on/off (default on); storage may be unavailable, then it just starts on. */
 function readFlag(key: string): boolean {
@@ -35,6 +37,7 @@ function writeFlag(key: string, on: boolean) {
  */
 export function HuginnChat() {
   const [showTranscript, setShowTranscript] = useState(() => readFlag(SHOW_KEY));
+  const [showReference, setShowReference] = useState(false);
   const [auto, setAuto] = useState(() => readFlag(AUTO_KEY));
   const rec = useRecordingNow();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -132,7 +135,7 @@ export function HuginnChat() {
           <button
             className="hg-toggle"
             aria-pressed={auto}
-            title="Huginn speaks up on his own every 90 s when something is worth saying"
+            title="Huginn speaks up on his own when something is worth saying; in an interview, he suggests an answer when they ask you something"
             onClick={toggleAuto}
           >
             {auto ? "Auto on" : "Auto off"}
@@ -143,7 +146,12 @@ export function HuginnChat() {
             {showTranscript ? "Hide transcript" : "Transcript"}
           </button>
         )}
+        <button className="hg-toggle" aria-pressed={showReference} onClick={() => setShowReference((v) => !v)}>
+          Reference
+        </button>
       </header>
+
+      {showReference && <ReferencePanel />}
 
       {recording && showTranscript && (
         <div className="hg-transcript">

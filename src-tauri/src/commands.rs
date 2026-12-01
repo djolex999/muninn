@@ -799,6 +799,20 @@ pub fn vocabulary_status(words: Vec<String>) -> VocabularyStatus {
 
 /// Validates and saves settings, applying the shortcut and open-at-login side effects. If a
 /// side effect fails the error is returned and the previous settings stay in force and on disk.
+/// Saves the reference text pasted in the Huginn window (M30), cut to the cap. Returns what was kept.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_reference(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<String, AppError> {
+    let kept: String = text.chars().take(crate::settings::HUGINN_REFERENCE_MAX_CHARS).collect();
+    let new = {
+        let mut s = state.settings.lock().map_err(lock_err)?;
+        s.huginn_reference = kept.clone();
+        s.clone()
+    };
+    new.save(&app)?;
+    Ok(kept)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn update_settings(

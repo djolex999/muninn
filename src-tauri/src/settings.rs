@@ -103,6 +103,10 @@ pub struct Settings {
     /// Your name, so Huginn knows who "Ja" (the mic track) is. Empty: the prompts say "korisnik"
     /// (the user). Filled into the system prompts by `huginn::with_user`.
     pub user_name: String,
+    /// Text pasted in the Huginn window (CV, job description, prepared answers). Huginn reads it
+    /// with every chat message and interview answer during a call (M30). Capped at
+    /// `HUGINN_REFERENCE_MAX_CHARS`.
+    pub huginn_reference: String,
     /// Live transcript in the notepad while a meeting records (spec 2026-11-24).
     pub live_transcript: bool,
     /// Asks Huginn during a meeting recording (registered only while one runs).
@@ -110,6 +114,9 @@ pub struct Settings {
     /// Local Whisper or Speechmatics for the live transcript; applies from the next recording.
     pub live_source: LiveSource,
 }
+
+/// Longest reference text kept (about 5,000 tokens).
+pub const HUGINN_REFERENCE_MAX_CHARS: usize = 20_000;
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
 
@@ -139,6 +146,7 @@ impl Default for Settings {
             recording_notice_text: DEFAULT_RECORDING_NOTICE.to_owned(),
             pre_meeting_brief: true,
             user_name: String::new(),
+            huginn_reference: String::new(),
             live_transcript: true,
             live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
             live_source: LiveSource::Local,

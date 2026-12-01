@@ -1934,9 +1934,21 @@ pub struct ChatReply {
 /// The newest user message: fresh context, then the question. Earlier turns travel without
 /// their context, so the transcript is never sent twice.
 pub fn build_chat_message(ctx: &LiveContext, vocabulary: &[String], question: &str) -> String {
+    build_chat_message_with(ctx, vocabulary, "", question)
+}
+
+/// `build_chat_message` plus the reference text the user pasted in the Huginn window (M30).
+/// An empty reference gives `build_chat_message`'s message byte for byte.
+pub fn build_chat_message_with(ctx: &LiveContext, vocabulary: &[String], reference: &str, question: &str) -> String {
     let mut m = String::new();
     write_live_header(&mut m, ctx);
     write_live_body(&mut m, ctx, vocabulary);
+    let reference = reference.trim();
+    if !reference.is_empty() {
+        m.push_str("\n## Moj materijal (zalepio sam ga za ovaj razgovor: CV, opis posla, pripremljeni odgovori)\n");
+        m.push_str(reference);
+        m.push('\n');
+    }
     m.push_str("\n## Moja poruka\n");
     m.push_str(question.trim());
     m
@@ -2023,6 +2035,43 @@ async fn live_nudge_at(
     Ok(Some(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens }))
 }
 
+/// Interview mode for Auto (M30): the other side just asked something; Huginn gives the points to
+/// cover. Only their lines travel (the mic track is never sent in this mode).
+pub const INTERVIEW_HINT_RULES: &str = r#"Ovo je razgovor za posao, a korisnik je kandidat. Druga strana (Oni) je upravo nešto pitala. Ti mi šapućeš odgovor i podsetnik, tačno u ovom obliku:
+Odgovor: jedna do dve rečenice koje mogu da izgovorim, u prvom licu.
+- 2 do 3 kratke tačke koje treba da pokrijem, svaka u svom redu, najviše 12 reči po tački.
+Pravila: "Moj materijal" i "Moje beleške do sada" su moj izvor za odgovore (zalepljeni ili dopisani pre ili tokom poziva): prvo traži odgovor u njima i koristi njihove činjenice i formulacije, pa tek onda brief; ne izmišljaj činjenice o meni (brojeve, firme, godine) kojih tamo nema; ako ih nema, odgovor drži opštim i u tačkama reci šta da dopunim iz svog iskustva. Na jeziku pitanja, bez uvoda i bez ponavljanja pitanja.
+Ako to nije pravo pitanje upućeno meni, ili je transkript nerazumljiv, odgovori tačno: NIŠTA"#;
+
+/// Huginn's suggested answer and hints for the question the other side just asked. `text` is empty when he
+/// judged it was not a question for the user.
+pub async fn live_interview_hint(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+) -> Result<ChatReply, AppError> {
+    if settings.summarizer != Summarizer::Claude {
+        return Err(summary_err("Huginn needs Claude (Settings > Summarizer)"));
+    }
+    let key = key_lookup()?
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
+    let system = format!("{}\n\n{INTERVIEW_HINT_RULES}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name));
+    let message = build_chat_message_with(ctx, &settings.vocabulary, &settings.huginn_reference, &interview_ask(their_words));
+    let reply = claude_live_reply_to(CLAUDE_BASE_URL, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
+    let text = strip_think(&reply.text).trim().to_owned();
+    let text = if reply.stop_reason == "refusal" || is_nothing(&text) { String::new() } else { text };
+    Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
+}
+
+/// The "my message" part of an interview hint request.
+pub fn interview_ask(their_words: &str) -> String {
+    format!("(Ništa te nisam pitao.) Upravo su rekli: \"{}\". Šta da odgovorim?", their_words.trim())
+}
+
 /// One chat message. Claude only, like the cards.
 pub async fn live_chat(
     settings: &Settings,
@@ -2053,7 +2102,7 @@ async fn live_chat_at(
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
     let system = with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name);
-    let messages = chat_messages(history, &build_chat_message(ctx, &settings.vocabulary, question));
+    let messages = chat_messages(history, &build_chat_message_with(ctx, &settings.vocabulary, &settings.huginn_reference, question));
     let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, messages).await?;
     if reply.stop_reason == "refusal" {
         return Err(summary_err("Claude declined to answer this one. Try asking differently."));
@@ -3597,6 +3646,24 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
     fn live_line(start_ms: u32, speaker: &str, text: &str) -> crate::live::worker::LiveLine {
         crate::live::worker::LiveLine { speaker: speaker.to_owned(), start_ms, end_ms: start_ms + 2_000, text: text.to_owned() }
+    }
+
+    #[test]
+    fn pasted_reference_goes_before_my_message_and_empty_changes_nothing() {
+        let ctx = live_ctx();
+        let plain = build_chat_message(&ctx, &[], "q");
+        assert_eq!(build_chat_message_with(&ctx, &[], "  \n ", "q"), plain);
+        let with = build_chat_message_with(&ctx, &[], "CV: 5 godina Rust", "q");
+        let r = with.find("## Moj materijal").expect("reference section");
+        assert!(r < with.find("## Moja poruka").unwrap());
+        assert!(with.contains("CV: 5 godina Rust"));
+    }
+
+    #[test]
+    fn interview_rules_ask_for_an_answer_and_points_and_allow_silence() {
+        assert!(INTERVIEW_HINT_RULES.contains("Odgovor:"));
+        assert!(INTERVIEW_HINT_RULES.contains(NUDGE_NOTHING));
+        assert!(interview_ask(" Zašto Rust? ").contains("\"Zašto Rust?\""));
     }
 
     fn live_ctx() -> LiveContext {

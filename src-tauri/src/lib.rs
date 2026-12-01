@@ -98,6 +98,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_settings,
             commands::vocabulary_status,
             commands::update_settings,
+            commands::set_huginn_reference,
             commands::list_input_devices,
             commands::pick_folder,
             commands::voice_rename_info,

@@ -122,11 +122,13 @@ export const commands = {
 	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	/**  The Whisper prompt only fits the first terms; the Settings chips mark the rest. */
 	vocabularyStatus: (words: string[], options?: InvokeOptions) => __TAURI_INVOKE<VocabularyStatus>("vocabulary_status", { words }, options),
+	updateSettings: (settings: Settings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("update_settings", { settings }, options),
 	/**
 	 *  Validates and saves settings, applying the shortcut and open-at-login side effects. If a
 	 *  side effect fails the error is returned and the previous settings stay in force and on disk.
+	 *  Saves the reference text pasted in the Huginn window (M30), cut to the cap. Returns what was kept.
 	 */
-	updateSettings: (settings: Settings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("update_settings", { settings }, options),
+	setHuginnReference: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_huginn_reference", { text }, options),
 	listInputDevices: (options?: InvokeOptions) => __TAURI_INVOKE<InputDevice[]>("list_input_devices", undefined, options),
 	/**
 	 *  Native folder picker for the notes folder. `None` when the user cancels. The dialog blocks,
@@ -1323,6 +1325,12 @@ export type Settings_Deserialize = {
 	 *  (the user). Filled into the system prompts by `huginn::with_user`.
 	 */
 	user_name?: string,
+	/**
+	 *  Text pasted in the Huginn window (CV, job description, prepared answers). Huginn reads it
+	 *  with every chat message and interview answer during a call (M30). Capped at
+	 *  `HUGINN_REFERENCE_MAX_CHARS`.
+	 */
+	huginn_reference?: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript?: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */
@@ -1390,6 +1398,12 @@ export type Settings_Serialize = {
 	 *  (the user). Filled into the system prompts by `huginn::with_user`.
 	 */
 	user_name: string,
+	/**
+	 *  Text pasted in the Huginn window (CV, job description, prepared answers). Huginn reads it
+	 *  with every chat message and interview answer during a call (M30). Capped at
+	 *  `HUGINN_REFERENCE_MAX_CHARS`.
+	 */
+	huginn_reference: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */

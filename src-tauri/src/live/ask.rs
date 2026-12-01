@@ -23,6 +23,10 @@ const CHAT_MINUTES: u32 = 10;
 pub const KEEP_CHAT: usize = 60;
 /// Huginn looks on his own only when at least this much new talk came in since his last look.
 pub const NUDGE_MIN_WORDS: usize = 30;
+/// The window asks every `NUDGE_TICK_MS`; outside an interview Huginn still looks at most this often.
+pub const NUDGE_EVERY_MS: u32 = 90_000;
+/// In an interview, at most one answer this often (M30).
+pub const INTERVIEW_GAP_MS: u32 = 20_000;
 
 /// Sent when a press starts (`thinking`), ends with an answer, or fails, so the notepad shows it
 /// whether the press came from the shortcut or the button.
@@ -66,6 +70,11 @@ struct Kept {
     chat: Vec<ChatTurn>,
     /// Start of the newest live line Huginn has already looked at on his own.
     nudged_until_ms: u32,
+    /// Session time of Huginn's last look on his own (general mode: one per `NUDGE_EVERY_MS`).
+    last_look_ms: Option<u32>,
+    /// Interview mode: when the last answer was asked for, and for which words (normalized).
+    last_hint_ms: Option<u32>,
+    last_hint_words: String,
     /// Bumped per recording: an answer still in flight from the last one is dropped (review C2).
     generation: u64,
     presses: u32,
@@ -142,6 +151,40 @@ impl LiveAsk {
             k.chat.push(t);
             let extra = k.chat.len().saturating_sub(KEEP_CHAT);
             k.chat.drain(..extra);
+        }
+    }
+
+    /// Whether a general (non-interview) look may run at `now_ms`; records it when it may.
+    fn general_look_due(&self, now_ms: u32) -> bool {
+        let mut k = self.kept();
+        if k.last_look_ms.is_some_and(|t| now_ms < t.saturating_add(NUDGE_EVERY_MS)) {
+            return false;
+        }
+        k.last_look_ms = Some(now_ms);
+        true
+    }
+
+    /// Interview mode: whether an answer for `words` may be asked for at `now_ms` (one per
+    /// `INTERVIEW_GAP_MS`, never twice for the same words); records it when it may.
+    fn hint_due(&self, now_ms: u32, words: &str) -> bool {
+        let norm = normalize_words(words);
+        let mut k = self.kept();
+        if norm.is_empty() || norm == k.last_hint_words {
+            return false;
+        }
+        if k.last_hint_ms.is_some_and(|t| now_ms < t.saturating_add(INTERVIEW_GAP_MS)) {
+            return false;
+        }
+        k.last_hint_ms = Some(now_ms);
+        k.last_hint_words = norm;
+        true
+    }
+
+    /// Moves the "seen until" mark without a model call (their new words held no question).
+    fn mark_seen(&self, generation: u64, until_ms: u32) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.nudged_until_ms = k.nudged_until_ms.max(until_ms);
         }
     }
 
@@ -333,7 +376,83 @@ pub fn new_talk(lines: &[crate::live::worker::LiveLine], after_ms: u32) -> (usiz
         .fold((0, after_ms), |(words, until), l| (words + l.text.split_whitespace().count(), until.max(l.start_ms)))
 }
 
-/// Huginn looks at the call on his own (the Huginn window asks every 90 s while Auto is on).
+/// Speaker label of the mic track in live lines; everything else is the other side.
+const ME: &str = "Ja";
+
+/// The other side's words said after `after_ms` (never the mic), and where the newest starts.
+pub fn their_new_talk(lines: &[crate::live::worker::LiveLine], after_ms: u32) -> (String, u32) {
+    let mut until = after_ms;
+    let text = lines
+        .iter()
+        .filter(|l| l.start_ms > after_ms && l.speaker != ME)
+        .map(|l| {
+            until = until.max(l.start_ms);
+            l.text.trim()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (text, until)
+}
+
+/// Words that open a question in Serbian (Latin, with and without diacritics) or English.
+const OPENERS: &[&str] = &[
+    "kako", "zašto", "zasto", "šta", "sta", "što", "koji", "koja", "koje", "koliko", "gde", "kada",
+    "kad", "da li", "možeš li", "mozes li", "možete li", "mozete li", "reci", "recite", "opiši",
+    "opisi", "objasni", "objasnite", "ispričaj", "ispricaj", "how", "why", "what", "which", "when",
+    "where", "who", "tell me", "describe", "walk me through", "can you", "could you", "do you",
+    "have you", "would you", "explain",
+];
+
+/// Whether `text` plausibly holds a question: a `?`, or a sentence that starts with an opener.
+pub fn has_question(text: &str) -> bool {
+    if text.contains('?') {
+        return true;
+    }
+    text.split(['.', '!', '\n']).map(|s| s.trim().to_lowercase()).any(|s| {
+        OPENERS.iter().any(|o| {
+            s.strip_prefix(o).is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
+        })
+    })
+}
+
+fn normalize_words(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Interview mode (M30): only the other side's lines are read and sent, and Huginn answers as
+/// soon as they ask something (a suggested answer plus points), instead of the general look.
+async fn nudge_interview(app: &AppHandle, mut ctx: LiveContext, generation: u64) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    let (words, until) = their_new_talk(&ctx.lines, state.live_ask.nudged_until_ms());
+    if words.is_empty() {
+        return Ok(false);
+    }
+    if !has_question(&words) || !state.live_ask.hint_due(ctx.elapsed_ms, &words) {
+        state.live_ask.mark_seen(generation, until);
+        return Ok(false);
+    }
+    ctx.lines.retain(|l| l.speaker != ME);
+    let settings = state.settings_snapshot();
+    let history = state.live_ask.chat_history();
+    let r = huginn::live_interview_hint(&settings, &keychain::get_key, &ctx, &history, &words).await?;
+    let said = (!r.text.is_empty())
+        .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
+    let spoke = said.is_some();
+    state.live_ask.record_nudge(generation, said, r.input_tokens, r.output_tokens, until);
+    if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
+        eprintln!("live chat event: {e}");
+    }
+    Ok(spoke)
+}
+
+/// Huginn looks at the call on his own (the Huginn window asks every 15 s while Auto is on; a
+/// general look runs at most every 90 s, an interview answers as soon as they ask something).
 /// Calls Claude only when enough new talk came in and nothing else is being answered. Returns
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
@@ -351,6 +470,12 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
         .await
         .map_err(|e| AppError::Internal { message: e.to_string() })??;
     if !ctx.transcript_available {
+        return Ok(false);
+    }
+    if huginn::pick_template(&ctx.title) == huginn::Template::Interview {
+        return nudge_interview(&app, ctx, generation).await;
+    }
+    if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);
     }
     let (words, until) = new_talk(&ctx.lines, state.live_ask.nudged_until_ms());
@@ -455,6 +580,56 @@ mod tests {
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "but it is counted");
         ask.reset();
         assert_eq!(ask.nudged_until_ms(), 0);
+    }
+
+    fn line(speaker: &str, start_ms: u32, text: &str) -> crate::live::worker::LiveLine {
+        crate::live::worker::LiveLine { speaker: speaker.to_owned(), start_ms, end_ms: start_ms + 1_000, text: text.to_owned() }
+    }
+
+    #[test]
+    fn interview_reads_only_their_side() {
+        let lines = [line("Oni", 1_000, "Kako ste rešili skaliranje?"), line("Ja", 2_000, "Pa, mi smo"), line("Oni", 3_000, "I zašto Rust")];
+        assert_eq!(their_new_talk(&lines, 0), ("Kako ste rešili skaliranje? I zašto Rust".to_owned(), 3_000));
+        assert_eq!(their_new_talk(&lines, 1_000), ("I zašto Rust".to_owned(), 3_000));
+        let only_me = [line("Ja", 5_000, "Kako da ne?")];
+        assert_eq!(their_new_talk(&only_me, 0), (String::new(), 0), "the mic never triggers an answer");
+    }
+
+    #[test]
+    fn question_mark_or_opener_is_a_question() {
+        assert!(has_question("A koliko ste radili sa Rustom?"));
+        assert!(has_question("Tell me about a hard bug you fixed."));
+        assert!(has_question("Dobro. Kako biste rešili skaliranje"));
+        assert!(has_question("Da li ste radili u timu"));
+        assert!(has_question("walk me through your last project"));
+        assert!(!has_question("Mi smo tim od pet ljudi i radimo u Rustu."));
+        assert!(!has_question("Kakao je dobar."), "kako only as a whole word");
+        assert!(!has_question("Whatever, we use Postgres."));
+        assert!(!has_question(""));
+    }
+
+    #[test]
+    fn interview_answers_once_per_gap_and_never_twice_for_the_same_words() {
+        let ask = LiveAsk::default();
+        assert!(ask.hint_due(0, "Kako ste?"));
+        assert!(!ask.hint_due(30_000, "kako ste"), "same words");
+        assert!(!ask.hint_due(10_000, "Zašto Rust?"), "too soon");
+        assert!(ask.hint_due(25_000, "Zašto Rust?"));
+        assert!(!ask.hint_due(60_000, " ?? "), "nothing left after normalizing");
+        ask.reset();
+        assert!(ask.hint_due(0, "Zašto Rust?"), "a new recording starts fresh");
+    }
+
+    #[test]
+    fn general_look_still_runs_at_most_every_90_s() {
+        let ask = LiveAsk::default();
+        assert!(ask.general_look_due(0));
+        assert!(!ask.general_look_due(15_000));
+        assert!(ask.general_look_due(NUDGE_EVERY_MS));
+        ask.mark_seen(ask.generation(), 7_000);
+        assert_eq!(ask.nudged_until_ms(), 7_000);
+        ask.mark_seen(ask.generation().wrapping_add(1), 9_000);
+        assert_eq!(ask.nudged_until_ms(), 7_000, "a stale recording does not move the mark");
     }
 
     #[test]

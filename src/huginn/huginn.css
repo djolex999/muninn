@@ -175,3 +175,32 @@
   opacity: 0.4;
   cursor: default;
 }
+
+/* Pasted reference (M30): CV, job description, prepared answers. */
+.hg-reference {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hg-reference__input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 26vh;
+  min-height: 100px;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.hg-reference__status {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--ink-2);
+}
