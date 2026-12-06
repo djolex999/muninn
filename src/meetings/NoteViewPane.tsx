@@ -11,6 +11,7 @@ import {
   type Suggestions_Serialize,
   type Template,
 } from "../bindings";
+import { REMINDERS_KEY, reminderNotice } from "../commitments/reminders";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
 import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
@@ -207,11 +208,50 @@ function HintsBox({ hints, onDismiss }: { hints: string[]; onDismiss: () => void
   );
 }
 
+const OPEN_MINE = /^\s*[-*] \[ \] Ja:/gm;
+
+/** "Add my actions to Reminders" for the Akcije section: one click, never automatic. */
+function RemindersButton({ notePath, body }: { notePath: string; body: string }) {
+  const client = useQueryClient();
+  const [notice, setNotice] = useState<string | null>(null);
+  const open = (body.match(OPEN_MINE) ?? []).length;
+  const sent = useQuery({
+    queryKey: [REMINDERS_KEY, [notePath]],
+    queryFn: () => commands.remindersSent([notePath]),
+    enabled: open > 0,
+  });
+  const add = useMutation({
+    mutationFn: () => commands.addAllToReminders(notePath),
+    onMutate: () => setNotice(null),
+    onSuccess: async (report) => {
+      setNotice(reminderNotice(report));
+      await client.invalidateQueries({ queryKey: [REMINDERS_KEY] });
+    },
+    onError: (e) => setNotice(`Could not add to Reminders: ${describeError(e)}`),
+  });
+  if (open === 0) return null;
+  const allSent = sent.data !== undefined && sent.data.length >= open;
+  return (
+    <div className="mt-sec__tools">
+      {notice !== null && (
+        <span className="mt-sec__note" role="status">
+          {notice}
+        </span>
+      )}
+      <button className="mt-btn mt-btn--small" onClick={() => add.mutate()} disabled={add.isPending || allSent}>
+        {allSent ? "My actions are in Reminders" : "Add my actions to Reminders"}
+      </button>
+    </div>
+  );
+}
+
 function Summary({
+  notePath,
   markdown,
   suggest,
   onSuggestionDone,
 }: {
+  notePath: string;
   markdown: string;
   suggest: SuggestState | null;
   onSuggestionDone: (section: SuggestSection, text: string) => void;
@@ -238,6 +278,7 @@ function Summary({
                     {copied ? "Copied" : "Copy"}
                   </button>
                 )}
+                {s.heading === "Akcije" && <RemindersButton notePath={notePath} body={s.body} />}
               </div>
             )}
             <div className="mt-md">
@@ -306,6 +347,179 @@ function People({ note }: { note: NoteView_Serialize }) {
         One mic, so every line has the same label. Action owners (Ja = me, Oni = them) stay as they are.
       </p>
     </section>
+  );
+}
+
+const VOICE_INFO_KEY = "voice-rename-info";
+
+/** One separated voice (M26): a chip; click it to name the voice across the whole note. */
+function VoiceChip({
+  path,
+  label,
+  fingerprinted,
+  suggestions,
+  suggestedName,
+  onOpenPerson,
+}: {
+  path: string;
+  label: string;
+  fingerprinted: boolean;
+  suggestions: string[];
+  /** M27: a remembered name this voice sounds like; nothing is renamed until it is clicked. */
+  suggestedName?: string;
+  onOpenPerson?: (name: string) => void;
+}) {
+  const client = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [remember, setRemember] = useState(true);
+  const refresh = async () => {
+    await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
+    await client.invalidateQueries({ queryKey: [VOICE_INFO_KEY, path] });
+    await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+  };
+  const rename = useMutation({
+    mutationFn: () => commands.renameVoice(path, label, value.trim(), fingerprinted && remember),
+    onSuccess: async () => {
+      setEditing(false);
+      await refresh();
+    },
+  });
+  const accept = useMutation({
+    mutationFn: (name: string) => commands.renameVoice(path, label, name, true),
+    onSuccess: refresh,
+  });
+  const dismiss = useMutation({
+    mutationFn: () => commands.dismissVoiceSuggestion(path, label),
+    onSuccess: refresh,
+  });
+  const listId = `voice-names-${label.replace(/\W+/g, "-")}`;
+  if (!editing) {
+    return (
+      <li>
+        <button
+          type="button"
+          className="mt-chip"
+          title="Name this voice"
+          onClick={() => {
+            rename.reset();
+            setValue("");
+            setRemember(true);
+            setEditing(true);
+          }}
+        >
+          {label}
+        </button>
+        {suggestedName !== undefined && (
+          <>
+            <button
+              type="button"
+              className="mt-chip__suggest"
+              title={`Name this voice ${suggestedName} and remember it`}
+              disabled={accept.isPending || dismiss.isPending}
+              onClick={() => accept.mutate(suggestedName)}
+            >
+              · {suggestedName}?
+            </button>
+            <button
+              type="button"
+              className="mt-chip__page"
+              title="Not this person"
+              aria-label={`Dismiss the suggestion ${suggestedName}`}
+              disabled={accept.isPending || dismiss.isPending}
+              onClick={() => dismiss.mutate()}
+            >
+              ×
+            </button>
+          </>
+        )}
+        {(accept.error ?? dismiss.error) && <span className="mt-error">{describeError(accept.error ?? dismiss.error)}</span>}
+        {/* A named voice has a page; `Osoba N` is not a person yet. */}
+        {onOpenPerson !== undefined && !/^Osoba \d+$/.test(label) && (
+          <button
+            type="button"
+            className="mt-chip__page"
+            title={`Open ${label}'s page`}
+            aria-label={`Open ${label}'s page`}
+            onClick={() => onOpenPerson(label)}
+          >
+            ↗
+          </button>
+        )}
+      </li>
+    );
+  }
+  return (
+    <li className="mt-chip-edit">
+      <input
+        className="mt-people__input"
+        type="text"
+        value={value}
+        autoFocus
+        maxLength={40}
+        placeholder={label}
+        list={listId}
+        aria-label={`Name for ${label}`}
+        disabled={rename.isPending}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && value.trim() !== "" && !rename.isPending) rename.mutate();
+          if (e.key === "Escape") {
+            rename.reset();
+            setEditing(false);
+          }
+        }}
+      />
+      <datalist id={listId}>
+        {suggestions.map((s) => (
+          <option key={s} value={s} />
+        ))}
+      </datalist>
+      {fingerprinted && (
+        <label className="mt-chip-edit__remember">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          Remember this voice
+        </label>
+      )}
+      {rename.error && <span className="mt-error">{describeError(rename.error)}</span>}
+    </li>
+  );
+}
+
+/** The other voices of a call, under the title. `Ja` (me) and `Oni` (everyone, unseparated) are not names. */
+function VoicePeople({
+  note,
+  onOpenPerson,
+}: {
+  note: NoteView_Serialize;
+  onOpenPerson?: (name: string) => void;
+}) {
+  const voices = note.people.filter((p) => p !== "Ja" && p !== "Oni");
+  const shown = note.mode !== "in_person" && voices.length > 0;
+  const info = useQuery({
+    queryKey: [VOICE_INFO_KEY, note.raw_path],
+    queryFn: () => commands.voiceRenameInfo(note.raw_path),
+    enabled: shown,
+  });
+  if (!shown) return null;
+  const fingerprinted = info.data?.fingerprinted ?? [];
+  const suggestions = [...(info.data?.invited ?? []), ...(info.data?.remembered ?? [])].filter(
+    (s, i, all) => all.indexOf(s) === i && !note.people.includes(s),
+  );
+  return (
+    <ul className="mt-chips" aria-label="People">
+      {voices.map((v) => (
+        <VoiceChip
+          key={v}
+          path={note.raw_path}
+          label={v}
+          fingerprinted={fingerprinted.includes(v)}
+          suggestions={suggestions}
+          suggestedName={info.data?.suggested.find((s) => s.label === v)?.name}
+          onOpenPerson={onOpenPerson}
+        />
+      ))}
+    </ul>
   );
 }
 
@@ -480,7 +694,15 @@ function PrintNotes({ note }: { note: NoteView_Serialize }) {
   );
 }
 
-function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: SuggestState) => void }) {
+function Header({
+  note,
+  onSuggest,
+  onOpenPerson,
+}: {
+  note: NoteView_Serialize;
+  onSuggest: (s: SuggestState) => void;
+  onOpenPerson?: (name: string) => void;
+}) {
   const client = useQueryClient();
   const reprocess = useReprocess(note);
   const [confirmingReprocess, setConfirmingReprocess] = useState(false);
@@ -553,6 +775,7 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
     <header className="mt-note__head">
       <div className="mt-note__titles">
         <NoteTitle note={note} />
+        <VoicePeople note={note} onOpenPerson={onOpenPerson} />
         <div className="mt-note__meta">
           {parts.map((p, i) => (
             <span key={p}>
@@ -574,14 +797,14 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
           )}
         </button>
         {note.mode !== "in_person" && (
-          <label className="mt-hint">
-            Template:{" "}
+          <label className="mt-hint mt-note__template">
+            Template:
             <select
               className="mt-btn"
               value={shownTemplate}
               disabled={rerun.isPending || confirming !== null}
               onChange={(e) => startRerun(e.target.value as Template)}
-              title="Tells Huginn what to look for in this kind of meeting, then reruns the summary."
+              title="Huginn picks the kind of meeting from what was said. Picking one here reruns the summary and keeps your choice, also on Reprocess."
             >
               {TEMPLATES.map((t) => (
                 <option key={t.value} value={t.value}>
@@ -722,7 +945,13 @@ function Header({ note, onSuggest }: { note: NoteView_Serialize; onSuggest: (s: 
   );
 }
 
-export function NoteViewPane({ path }: { path: string }) {
+export function NoteViewPane({
+  path,
+  onOpenPerson,
+}: {
+  path: string;
+  onOpenPerson?: (name: string) => void;
+}) {
   const note = useQuery({
     queryKey: [NOTE_KEY, path],
     queryFn: () => commands.getNote(path),
@@ -740,7 +969,7 @@ export function NoteViewPane({ path }: { path: string }) {
 
   return (
     <main className="mt-note">
-      <Header note={n} onSuggest={setSuggested} />
+      <Header note={n} onSuggest={setSuggested} onOpenPerson={onOpenPerson} />
       <div className="mt-note__body" lang={n.language === "en" ? "en" : "sr"}>
         {suggest !== null && suggest.data.hints.length > 0 && (
           <HintsBox
@@ -748,7 +977,7 @@ export function NoteViewPane({ path }: { path: string }) {
             onDismiss={() => setSuggested((s) => (s === null ? s : { ...s, data: { ...s.data, hints: [] } }))}
           />
         )}
-        <Summary markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
+        <Summary notePath={n.raw_path} markdown={n.summary_md} suggest={suggest} onSuggestionDone={onSuggestionDone} />
         <PrintNotes note={n} />
         <People note={n} />
         <details className="mt-transcript">

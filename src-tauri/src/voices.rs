@@ -22,6 +22,20 @@ use crate::transcribe::{Segment, Speaker};
 /// takes `MUNINN_DIARIZE_THRESHOLDS=0.5,0.55` to retune.
 pub const CLUSTER_THRESHOLD: f32 = 0.55;
 
+/// Lowest cosine between a call's voice fingerprint and a remembered person's centroid for M27 to
+/// SUGGEST that name (never to rename on its own). Measured 2026-11-27 with
+/// `real_wav_fingerprints_print_the_cosine_matrix` (wespeaker en VoxCeleb, Meet audio, Serbian):
+/// - different people (Game Jam 19:57 vs Adapty 26.11 09:27): highest 0.852, then 0.820, 0.758;
+/// - the same team on two calls (Game Jam 18:10 vs 19:57): best per row 0.926, 0.868, 0.846.
+///
+/// The ranges overlap, so a match is a hint for one click, and `MATCH_MARGIN` must also hold.
+pub const MATCH_THRESHOLD: f32 = 0.85;
+
+/// How far the best pair must beat the runner-up (the voice's second-best name AND the name's
+/// second-best voice). Measured with the same runs: the different-people 0.852 led its runner-up
+/// by only 0.032; the 0.926 same-team match led by 0.058 (column) and 0.109 (row).
+pub const MATCH_MARGIN: f32 = 0.05;
+
 /// Threads for segmentation and embedding. The sherpa-onnx default (1) took 7.5 min on an 18-min
 /// call on 2026-11-23; Whisper is done by then, so the cores are free.
 const DIARIZE_THREADS: i32 = 6;
@@ -182,6 +196,114 @@ pub fn people(segments: &[Segment]) -> Option<Vec<String>> {
     Some(people)
 }
 
+// ---------- fingerprints (M26) ----------
+
+/// Spans shorter than this are left out of a fingerprint: too little voice for wespeaker.
+pub const FINGERPRINT_MIN_SPAN_S: f64 = 1.5;
+/// At most this much audio per voice goes into its fingerprint (longest spans first).
+pub const FINGERPRINT_MAX_S: f64 = 60.0;
+
+/// The spans of `voice` a fingerprint is made from: those of at least `FINGERPRINT_MIN_SPAN_S`,
+/// longest first, until `FINGERPRINT_MAX_S` in total. The span that would cross the cap is cut to
+/// what is left (kept only if that is still long enough). Empty: the voice gets no fingerprint.
+pub fn fingerprint_spans(spans: &[VoiceSpan], voice: u8) -> Vec<VoiceSpan> {
+    let mut own: Vec<VoiceSpan> = spans
+        .iter()
+        .filter(|s| s.voice == voice && s.end_s - s.start_s >= FINGERPRINT_MIN_SPAN_S)
+        .copied()
+        .collect();
+    own.sort_by(|a, b| (b.end_s - b.start_s).total_cmp(&(a.end_s - a.start_s)));
+    let mut picked = Vec::new();
+    let mut total = 0.0;
+    for s in own {
+        let left = FINGERPRINT_MAX_S - total;
+        if left < FINGERPRINT_MIN_SPAN_S {
+            break;
+        }
+        let len = (s.end_s - s.start_s).min(left);
+        picked.push(VoiceSpan { end_s: s.start_s + len, ..s });
+        total += len;
+    }
+    picked
+}
+
+/// The mean of `vectors`, scaled to unit length. `None` for no vectors, vectors of different
+/// lengths, or a zero mean.
+pub fn mean_normalized(vectors: &[Vec<f32>]) -> Option<Vec<f32>> {
+    let dim = vectors.first()?.len();
+    if dim == 0 || vectors.iter().any(|v| v.len() != dim) {
+        return None;
+    }
+    let mut mean = vec![0.0f32; dim];
+    for v in vectors {
+        for (m, x) in mean.iter_mut().zip(v) {
+            *m += x;
+        }
+    }
+    let norm = mean.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= f32::EPSILON {
+        return None;
+    }
+    Some(mean.into_iter().map(|x| x / norm).collect())
+}
+
+/// Cosine similarity of two vectors; 0 for different lengths or a zero vector.
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let na = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if na <= f32::EPSILON || nb <= f32::EPSILON {
+        return 0.0;
+    }
+    dot / (na * nb)
+}
+
+/// One fingerprint per voice in `voices` (the ones `apply` kept): a wespeaker embedding per
+/// selected span (`fingerprint_spans`), averaged and normalized. A voice without a usable span is
+/// left out. `None` when the model is missing, the WAV is unreadable or no voice got one. Blocking
+/// and CPU-heavy, like `diarize`.
+pub fn fingerprints(
+    wav_16k_mono: &Path,
+    models_dir: &Path,
+    spans: &[VoiceSpan],
+    voices: &[u8],
+) -> Option<std::collections::BTreeMap<u8, Vec<f32>>> {
+    if voices.is_empty() || !models::is_present(models_dir, &EMBEDDING) {
+        return None;
+    }
+    let samples = read_samples(wav_16k_mono)?;
+    let extractor = sherpa_onnx::SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
+        model: Some(models_dir.join(EMBEDDING.name).to_string_lossy().into_owned()),
+        num_threads: DIARIZE_THREADS,
+        ..Default::default()
+    })?;
+    let mut out = std::collections::BTreeMap::new();
+    for &voice in voices {
+        let embeddings: Vec<Vec<f32>> = fingerprint_spans(spans, voice)
+            .iter()
+            .filter_map(|s| {
+                let from = ((s.start_s * 16_000.0) as usize).min(samples.len());
+                let to = ((s.end_s * 16_000.0) as usize).min(samples.len());
+                let chunk = samples.get(from..to).filter(|c| !c.is_empty())?;
+                let stream = extractor.create_stream()?;
+                stream.accept_waveform(16_000, chunk);
+                stream.input_finished();
+                if !extractor.is_ready(&stream) {
+                    return None;
+                }
+                extractor.compute(&stream)
+            })
+            .collect();
+        if let Some(fp) = mean_normalized(&embeddings) {
+            out.insert(voice, fp);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     /// Real run on a recorded Oni WAV: `MUNINN_DIARIZE_WAV=<path> cargo test --release real_wav -- --ignored --nocapture`.
@@ -308,6 +430,103 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(diarize(&dir.join("nope.wav"), &dir), None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mean_normalized_averages_then_scales_to_unit_length() {
+        let fp = mean_normalized(&[vec![3.0, 0.0], vec![1.0, 0.0], vec![2.0, 4.0]]).unwrap();
+        // Mean (2, 4/3), length sqrt(4 + 16/9) = sqrt(52)/3.
+        let n = (52.0f32).sqrt() / 3.0;
+        assert!((fp[0] - 2.0 / n).abs() < 1e-6 && (fp[1] - (4.0 / 3.0) / n).abs() < 1e-6, "{fp:?}");
+        assert!((fp.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-6);
+        assert_eq!(mean_normalized(&[]), None);
+        assert_eq!(mean_normalized(&[vec![1.0], vec![1.0, 2.0]]), None, "different lengths");
+        assert_eq!(mean_normalized(&[vec![1.0, 0.0], vec![-1.0, 0.0]]), None, "zero mean");
+    }
+
+    #[test]
+    fn cosine_on_fixed_vectors() {
+        assert!((cosine(&[1.0, 0.0], &[2.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert!(cosine(&[1.0, 0.0], &[0.0, 3.0]).abs() < 1e-6);
+        assert!((cosine(&[1.0, 0.0], &[-1.0, 0.0]) + 1.0).abs() < 1e-6);
+        assert!((cosine(&[1.0, 1.0], &[1.0, 0.0]) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert_eq!(cosine(&[1.0], &[1.0, 2.0]), 0.0);
+        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 2.0]), 0.0);
+    }
+
+    #[test]
+    fn fingerprint_spans_skip_short_ones_take_longest_first_and_stop_at_60_s() {
+        let spans = [
+            span(0.0, 1.4, 1),    // too short
+            span(2.0, 12.0, 1),   // 10 s
+            span(20.0, 60.0, 1),  // 40 s
+            span(80.0, 95.0, 1),  // 15 s
+            span(0.0, 30.0, 2),   // another voice
+        ];
+        let picked = fingerprint_spans(&spans, 1);
+        let got: Vec<(f64, f64)> = picked.iter().map(|s| (s.start_s, s.end_s)).collect();
+        // 40 + 15 = 55 s, then the 10 s span is cut to the 5 s left.
+        assert_eq!(got, vec![(20.0, 60.0), (80.0, 95.0), (2.0, 7.0)]);
+        let short = fingerprint_spans(&[span(0.0, 1.5, 4), span(5.0, 6.0, 4)], 4);
+        assert_eq!(short.len(), 1, "exactly 1.5 s counts");
+        let total: f64 = picked.iter().map(|s| s.end_s - s.start_s).sum();
+        assert!((total - FINGERPRINT_MAX_S).abs() < 1e-9);
+        assert!(fingerprint_spans(&[span(0.0, 1.0, 3)], 3).is_empty(), "no span of 1.5 s, no fingerprint");
+        // Room left below 1.5 s is not filled with a sliver.
+        let near = [span(0.0, 59.0, 1), span(100.0, 110.0, 1)];
+        assert_eq!(fingerprint_spans(&near, 1).len(), 1);
+    }
+
+    #[test]
+    fn fingerprints_without_a_model_are_none() {
+        let dir = std::env::temp_dir().join(format!("muninn-fp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(fingerprints(&dir.join("nope.wav"), &dir, &[span(0.0, 5.0, 1)], &[1]), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Fingerprints of two calls, for tuning M27's match threshold (lesson L16):
+    /// `MUNINN_VOICES_A=<them.wav> MUNINN_VOICES_B=<them.wav> cargo test --release --manifest-path src-tauri/Cargo.toml real_wav_fingerprints -- --ignored --nocapture`.
+    /// Models come from the app's models folder (or `MUNINN_VOICES_MODELS`).
+    #[test]
+    #[ignore = "needs the real models and two recorded WAVs"]
+    fn real_wav_fingerprints_print_the_cosine_matrix() {
+        let models = std::env::var("MUNINN_VOICES_MODELS").map_or_else(|_| dirs_models(), std::path::PathBuf::from);
+        let run = |var: &str| {
+            let wav = std::env::var(var).unwrap_or_else(|_| panic!("set {var}"));
+            let wav = std::path::PathBuf::from(wav);
+            let t = std::time::Instant::now();
+            let spans = diarize(&wav, &models).unwrap_or_else(|| panic!("{var}: diarization gave no voices"));
+            let diarize_s = t.elapsed().as_secs_f32();
+            let mut voices: Vec<u8> = spans.iter().map(|s| s.voice).collect();
+            voices.sort_unstable();
+            voices.dedup();
+            let t = std::time::Instant::now();
+            let fps = fingerprints(&wav, &models, &spans, &voices).unwrap_or_default();
+            println!("{var}: {} (diarize {diarize_s:.1}s, fingerprints {:.1}s)", wav.display(), t.elapsed().as_secs_f32());
+            for v in &voices {
+                let secs: f64 = spans.iter().filter(|s| s.voice == *v).map(|s| s.end_s - s.start_s).sum();
+                let used: f64 = fingerprint_spans(&spans, *v).iter().map(|s| s.end_s - s.start_s).sum();
+                let has = if fps.contains_key(v) { "fingerprint" } else { "NO fingerprint" };
+                println!("  {var} Osoba {v}: {secs:7.1}s spoken, {used:5.1}s used, {has}");
+            }
+            fps
+        };
+        let a = run("MUNINN_VOICES_A");
+        let b = run("MUNINN_VOICES_B");
+        println!("\ncosine A (rows) x B (columns):");
+        print!("{:>10}", "");
+        for vb in b.keys() {
+            print!("{:>10}", format!("B{vb}"));
+        }
+        println!();
+        for (va, fa) in &a {
+            print!("{:>10}", format!("A{va}"));
+            for fb in b.values() {
+                print!("{:>10.3}", cosine(fa, fb));
+            }
+            println!();
+        }
     }
 
     /// Needs the two diarization models in `MUNINN_VOICES_MODELS` and a real call recording in

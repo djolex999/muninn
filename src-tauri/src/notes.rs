@@ -56,6 +56,10 @@ pub struct NoteMeta {
     /// Meeting template (M25): `interview`, `one_on_one` or `sales`. Optional key after `invited`:
     /// absent means the general template.
     pub template: Option<String>,
+    /// `user` when the user picked `template` by hand in the note view (then `template` is written
+    /// even for `general`). Absent when Huginn or the title picked it: a Reprocess may pick again.
+    /// Optional key right after `template`.
+    pub template_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +323,7 @@ impl NoteMeta {
             url: None,
             invited: Vec::new(),
             template: None,
+            template_by: None,
         }
     }
 }
@@ -354,6 +359,7 @@ impl NoteMeta {
             url: None,
             invited: Vec::new(),
             template: None,
+            template_by: None,
         }
     }
 
@@ -469,6 +475,11 @@ fn render_note_with_section(
     // Same for the template (M25), after `invited`: absent for the general template.
     let invited = match meta.template.as_deref() {
         Some(t) => format!("{invited}template: {t}\n"),
+        None => invited,
+    };
+    // Who picked it, right after `template`: only there for a template the user chose.
+    let invited = match meta.template_by.as_deref() {
+        Some(by) => format!("{invited}template_by: {by}\n"),
         None => invited,
     };
     format!(
@@ -744,6 +755,7 @@ fn meta_from(map: &HashMap<String, Value>, loose: bool) -> Result<NoteMeta, AppE
             _ => Vec::new(),
         },
         template: opt("template"),
+        template_by: opt("template_by"),
     })
 }
 
@@ -1171,8 +1183,9 @@ pub fn replace_summary(
 }
 
 /// `text` with the `template` frontmatter line set to `template` (the last key, as `render` writes
-/// it) or removed when `None`. Every other byte stays as it was.
-pub fn set_template_text(text: &str, template: Option<&str>) -> Result<String, AppError> {
+/// it) or removed when `None`, followed by `template_by: user` when `by_user`. Any old
+/// `template_by` line goes too. Every other byte stays as it was.
+pub fn set_template_text(text: &str, template: Option<&str>, by_user: bool) -> Result<String, AppError> {
     let close = text
         .strip_prefix("---\n")
         .and_then(|rest| rest.find("\n---\n"))
@@ -1181,10 +1194,13 @@ pub fn set_template_text(text: &str, template: Option<&str>) -> Result<String, A
     let front_end = 4 + close + 1;
     let mut front: String = text[..front_end]
         .split_inclusive('\n')
-        .filter(|line| !line.starts_with("template:"))
+        .filter(|line| !line.starts_with("template:") && !line.starts_with("template_by:"))
         .collect();
     if let Some(t) = template {
         front.push_str(&format!("template: {t}\n"));
+        if by_user {
+            front.push_str("template_by: user\n");
+        }
     }
     Ok(format!("{front}{}", &text[front_end..]))
 }
@@ -1192,11 +1208,11 @@ pub fn set_template_text(text: &str, template: Option<&str>) -> Result<String, A
 /// Sets or removes the `template` key of the note at `path` (see `set_template_text`). Atomic and
 /// under the note-write lock. No backup: it runs right after `replace_summary`, whose backup of the
 /// note as the user left it must stay, and it changes one frontmatter line only.
-pub fn set_template(path: &Path, template: Option<&str>) -> Result<(), AppError> {
+pub fn set_template(path: &Path, template: Option<&str>, by_user: bool) -> Result<(), AppError> {
     let _guard = lock_note_writes();
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
-    let updated = set_template_text(&text, template)?;
+    let updated = set_template_text(&text, template, by_user)?;
     if updated == text {
         return Ok(());
     }
@@ -1388,6 +1404,245 @@ pub fn rename_speaker(path: &Path, from: &str, to: &str) -> Result<(), AppError>
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     write_atomic(path, &rename_speaker_text(&text, from, to)?)
+}
+
+// ---------- renaming a separated voice (M26) ----------
+
+/// The name a voice can be renamed to: `to` cleaned like an invite name, 1 to 40 characters, not
+/// `Ja` / `Oni`, not another current entry of `people`, and not `from` itself.
+pub fn valid_voice_name(to: &str, from: &str, people: &[String]) -> Result<String, AppError> {
+    let cleaned = crate::detect::clean_invited_name(to);
+    if cleaned.is_empty() {
+        return Err(note_err("type a name (letters, digits, spaces, . - ')"));
+    }
+    let cleaned = valid_speaker_name(&cleaned)?;
+    if ["Ja", "Oni"].iter().any(|r| r.eq_ignore_ascii_case(&cleaned)) {
+        return Err(note_err(format!("`{cleaned}` is reserved: Ja is you, Oni is everyone on the call")));
+    }
+    if cleaned == from {
+        return Err(note_err(format!("this voice is already called `{from}`")));
+    }
+    if people.iter().any(|p| p != from && p.to_lowercase() == cleaned.to_lowercase()) {
+        return Err(note_err(format!("`{cleaned}` is already another person in this note")));
+    }
+    Ok(cleaned)
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '-' | '\'')
+}
+
+/// Byte index where a line's text starts: after the indent, a list marker (`- `, `* `, `- [ ] `,
+/// `- [x] `) and an opening `**`.
+fn content_start(line: &str) -> usize {
+    let mut rest = line.trim_start();
+    for marker in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* "] {
+        if let Some(r) = rest.strip_prefix(marker) {
+            rest = r;
+            break;
+        }
+    }
+    let rest = rest.strip_prefix("**").unwrap_or(rest);
+    line.len() - rest.len()
+}
+
+/// Where the name in `Ime (from)` starts, `prefix` being the line up to ` (from)`. Up to three
+/// capitalized words when they are the whole start of the line's text (an owner like
+/// `- [ ] Nevena Petrović (Osoba 3): ...`), else one capitalized word (`... sa Nevenom (Osoba 3)`
+/// must not swallow the verb before it). `None`: no capitalized word right before.
+fn name_start(prefix: &str, line_start: usize) -> Option<usize> {
+    let word_start = |end: usize| -> Option<usize> {
+        let head = &prefix[..end];
+        let len: usize = head.chars().rev().take_while(|c| is_name_char(*c)).map(char::len_utf8).sum();
+        let start = head.len() - len;
+        head[start..].chars().next().is_some_and(char::is_uppercase).then_some(start)
+    };
+    let last = word_start(prefix.len())?;
+    let mut start = last;
+    for _ in 0..2 {
+        match prefix[..start].strip_suffix(' ').and_then(|rest| word_start(rest.len())) {
+            Some(s) => start = s,
+            None => break,
+        }
+    }
+    Some(if start == line_start { start } else { last })
+}
+
+/// `text` with every whole-word `from` replaced by `to`: no letter or digit right before or after
+/// (so `Osoba 3` never matches inside `Osoba 30`).
+fn replace_whole_word(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let before_ok = !rest[..at].chars().next_back().is_some_and(char::is_alphanumeric);
+        let after = &rest[at + from.len()..];
+        let after_ok = !after.chars().next().is_some_and(char::is_alphanumeric);
+        out.push_str(&rest[..at]);
+        out.push_str(if before_ok && after_ok { to } else { from });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `word` (one name word) is a case form of `name`'s first word: both lowercase, the word starts
+/// with the name minus its last letter, and that stem is at least 3 letters ("Neveni", "Nevenom"
+/// for "Nevena"; "Marku" for "Marko").
+fn same_stem(word: &str, name: &str) -> bool {
+    let first = name.split_whitespace().next().unwrap_or("").to_lowercase();
+    let mut stem: Vec<char> = first.chars().collect();
+    stem.pop();
+    if stem.len() < 3 {
+        return word.to_lowercase() == first;
+    }
+    let stem: String = stem.into_iter().collect();
+    word.trim().to_lowercase().starts_with(&stem)
+}
+
+/// One summary line with the voice renamed: `Ime (from)` becomes `to`, then every whole-word
+/// `from` becomes `to`.
+fn rename_voice_in_line(line: &str, from: &str, to: &str) -> String {
+    let pattern = format!(" ({from})");
+    let line_start = content_start(line);
+    let mut out = String::with_capacity(line.len());
+    let mut done = 0;
+    let mut search = 0;
+    while let Some(found) = line[search..].find(&pattern) {
+        let at = search + found;
+        search = at + pattern.len();
+        if let Some(start) = name_start(&line[..at], line_start).filter(|s| *s >= done) {
+            // Mid-line the name is often inflected ("ugovor Neveni (Osoba 3)"): keep the word when
+            // it is a form of `to`, so the Serbian case survives; otherwise it was a wrong guess.
+            if start != line_start && same_stem(&line[start..at], to) {
+                out.push_str(&line[done..at]);
+            } else {
+                out.push_str(&line[done..start]);
+                out.push_str(to);
+            }
+            done = search;
+        }
+    }
+    out.push_str(&line[done..]);
+    replace_whole_word(&out, from, to)
+}
+
+/// The summary markdown with the voice renamed in every line except the `# ` title and the lines
+/// of `## Moje beleške` (the user's own words).
+pub fn rename_voice_in_summary(summary: &str, from: &str, to: &str) -> String {
+    let mut in_my_notes = false;
+    let mut out = String::with_capacity(summary.len());
+    for line in summary.split_inclusive('\n') {
+        if is_heading(line) {
+            in_my_notes = line.trim_end() == NOTES_HEADING;
+        }
+        if in_my_notes || line.starts_with("# ") {
+            out.push_str(line);
+        } else {
+            out.push_str(&rename_voice_in_line(line, from, to));
+        }
+    }
+    out
+}
+
+/// The frontmatter (`front`, up to its closing line) with `from` renamed to `to` in `people`;
+/// a name already listed is not listed twice.
+fn rename_in_people(front: &str, from: &str, to: &str) -> String {
+    let mut result = String::with_capacity(front.len() + to.len());
+    let mut done = false;
+    for line in front.split_inclusive('\n') {
+        match line.strip_prefix("people:") {
+            Some(rest) if !done => {
+                done = true;
+                let eol = &rest[rest.trim_end_matches(['\n', '\r']).len()..];
+                let mut people = match parse_value(rest) {
+                    Value::List(l) => l,
+                    _ => Vec::new(),
+                };
+                if people.iter().any(|p| p == from) {
+                    for p in &mut people {
+                        if p == from {
+                            *p = to.to_owned();
+                        }
+                    }
+                    let mut seen = Vec::new();
+                    people.retain(|p| {
+                        let fresh = !seen.contains(p);
+                        seen.push(p.clone());
+                        fresh
+                    });
+                    let list = people.iter().map(|p| yaml_str(p)).collect::<Vec<_>>().join(", ");
+                    result.push_str(&format!("people: [{list}]{eol}"));
+                } else {
+                    result.push_str(line);
+                }
+            }
+            _ => result.push_str(line),
+        }
+    }
+    result
+}
+
+/// `text` with the voice `from` (an entry of `people`) renamed to `to` (already valid, see
+/// `valid_voice_name`): the `people` entry, the transcript labels `> [mm:ss] from: `, and in the
+/// summary sections and action lines `Ime (from)` and whole-word `from`. `## Moje beleške`, the
+/// title and the words inside the transcript are not touched.
+pub fn rename_voice_text(text: &str, from: &str, to: &str) -> Result<String, AppError> {
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| note_err("note has no closed frontmatter"))?;
+    let front_end = 4 + close + 1;
+    let callout_at = text[front_end..]
+        .rfind(&format!("\n{CALLOUT}"))
+        .map_or(text.len(), |i| front_end + i + 1);
+
+    let mut out = rename_in_people(&text[..front_end], from, to);
+    out.push_str(&rename_voice_in_summary(&text[front_end..callout_at], from, to));
+    let label = format!("{from}: ");
+    for line in text[callout_at..].split_inclusive('\n') {
+        let hit = line.strip_prefix("> [").and_then(|rest| {
+            let (ts, after) = rest.split_once("] ")?;
+            Some((ts, after.strip_prefix(label.as_str())?))
+        });
+        match hit {
+            Some((ts, after)) => out.push_str(&format!("> [{ts}] {to}: {after}")),
+            None => out.push_str(line),
+        }
+    }
+    Ok(out)
+}
+
+/// What `rename_voice` did: the note's `id` (for the voice sidecar) and the cleaned new name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceRenamed {
+    pub id: String,
+    pub to: String,
+}
+
+/// Renames the voice `from` to `to` in the note at `path` (see `rename_voice_text`), and in
+/// Huginn's sidecar for the note when `huginn_dir` has one, so a later rerun does not take the
+/// renamed lines for hand-added ones. Under the note-write lock; the note as it was is first
+/// copied to `backup_path`. On an error the note is untouched.
+pub fn rename_voice(path: &Path, from: &str, to: &str, huginn_dir: Option<&Path>) -> Result<VoiceRenamed, AppError> {
+    let _guard = lock_note_writes();
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let note = parse_note_loose(&text)?;
+    let from = from.trim();
+    // `Oni` is everyone on an unseparated call and an action owner, not one voice.
+    if from == "Ja" || from == "Oni" || !note.meta.people.iter().any(|p| p == from) {
+        return Err(note_err(format!("`{from}` is not one of the other voices in this note")));
+    }
+    let to = valid_voice_name(to, from, &note.meta.people)?;
+    let updated = rename_voice_text(&text, from, &to)?;
+    write_atomic(&backup_path(path)?, &text)?;
+    write_atomic(path, &updated)?;
+    if let Some(dir) = huginn_dir {
+        if let Some(raw) = read_sidecar(dir, &note.meta.id) {
+            write_sidecar(dir, &note.meta.id, &rename_voice_in_summary(&raw, from, &to))?;
+        }
+    }
+    Ok(VoiceRenamed { id: note.meta.id, to })
 }
 
 /// `text` with the frontmatter `title:` value and the first `# ` heading after the frontmatter set
@@ -2197,13 +2452,15 @@ Tekst.\n\
         let meta = NoteMeta {
             invited: vec!["Nevena".to_owned()],
             template: Some("one_on_one".to_owned()),
+            template_by: Some("user".to_owned()),
             ..plain
         };
         let with = render_note(&meta, "## Sažetak\n\nX", "[00:00] Ja: a");
         let keys = front_keys(&with);
         assert_eq!(keys[16], "invited");
         assert_eq!(keys[17], "template");
-        assert!(with.contains("invited: [\"Nevena\"]\ntemplate: one_on_one\n---\n"));
+        assert_eq!(keys[18], "template_by");
+        assert!(with.contains("invited: [\"Nevena\"]\ntemplate: one_on_one\ntemplate_by: user\n---\n"));
         assert_eq!(parse_note(&with).unwrap().meta, meta);
         assert_eq!(parse_note(&without).unwrap().meta.template, None);
         // Another editor of the note keeps the line.
@@ -2216,7 +2473,7 @@ Tekst.\n\
         let plain = NoteMeta::meeting("Kafa", started(), 12, "sr", Some("claude"), false);
         let without = render_note(&plain, "## Sažetak\n\nX", "[00:00] Ja: a");
 
-        let sales = set_template_text(&without, Some("sales")).unwrap();
+        let sales = set_template_text(&without, Some("sales"), false).unwrap();
         assert_eq!(sales, without.replacen("url: null\n", "url: null\ntemplate: sales\n", 1));
         assert_eq!(parse_note(&sales).unwrap().meta.template.as_deref(), Some("sales"));
 
@@ -2226,13 +2483,22 @@ Tekst.\n\
             "## Sažetak\n\nX",
             "[00:00] Ja: a",
         );
-        let interview = set_template_text(&set_template_text(&with_invited, Some("sales")).unwrap(), Some("interview")).unwrap();
+        let interview = set_template_text(&set_template_text(&with_invited, Some("sales"), false).unwrap(), Some("interview"), false).unwrap();
         assert_eq!(interview.matches("template:").count(), 1);
         assert_eq!(front_keys(&interview)[17], "template");
-        assert_eq!(set_template_text(&interview, None).unwrap(), with_invited);
-        assert_eq!(set_template_text(&without, None).unwrap(), without);
+        assert_eq!(set_template_text(&interview, None, false).unwrap(), with_invited);
+        assert_eq!(set_template_text(&without, None, false).unwrap(), without);
 
-        assert!(set_template_text("# no frontmatter\n", Some("sales")).is_err());
+        // The user's pick adds `template_by: user` right after; a later pick replaces both lines.
+        let mine = set_template_text(&interview, Some("general"), true).unwrap();
+        assert!(mine.contains("invited: [\"Nevena\"]\ntemplate: general\ntemplate_by: user\n---\n"), "{mine}");
+        let meta = parse_note(&mine).unwrap().meta;
+        assert_eq!((meta.template.as_deref(), meta.template_by.as_deref()), (Some("general"), Some("user")));
+        let again = set_template_text(&mine, Some("sales"), true).unwrap();
+        assert_eq!(again.matches("template_by:").count(), 1);
+        assert_eq!(set_template_text(&again, None, false).unwrap(), with_invited);
+
+        assert!(set_template_text("# no frontmatter\n", Some("sales"), false).is_err());
     }
 
     #[test]
@@ -2244,13 +2510,15 @@ Tekst.\n\
         replace_summary(&path, NEW_SUMMARY, "claude", None).unwrap();
         let backup = backup_path(&path).unwrap();
         let backup_text = std::fs::read_to_string(&backup).unwrap();
-        set_template(&path, Some("interview")).unwrap();
+        set_template(&path, Some("interview"), true).unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), backup_text);
         let note = read_note(&path).unwrap();
         assert_eq!(note.meta.template.as_deref(), Some("interview"));
         assert!(note.summary_md.contains("Novo."), "{}", note.summary_md);
-        set_template(&path, None).unwrap();
+        assert_eq!(note.meta.template_by.as_deref(), Some("user"));
+        set_template(&path, None, false).unwrap();
         assert_eq!(read_note(&path).unwrap().meta.template, None);
+        assert_eq!(read_note(&path).unwrap().meta.template_by, None);
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert!(names.iter().all(|n| !n.to_string_lossy().contains(".tmp")), "{names:?}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2608,6 +2876,100 @@ Tekst.\n\
         let note = read_note(&path).unwrap();
         assert_eq!(note.meta.id, "old-id");
         assert_eq!(note.summary_md, rerun_text(USER_EDITED, NEW_RAW, Some(HUGINN_RAW)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- M26: renaming a voice ----------
+
+    const VOICE_SUMMARY: &str = "## Sažetak\n\nOsoba 3 i Osoba 30 su pričali o ceni.\n\n## Odluke\n\n- Nevena (Osoba 3) vodi projekat.\n\n## Akcije\n\n- [ ] Nevena Petrović (Osoba 3): Pošalje ponudu (rok: 2026-11-30)\n- [ ] Ja: Pošalji ugovor Neveni (Osoba 3)\n- [ ] Osoba 30: Javi se\n";
+    const VOICE_MY_NOTES: &str = "## Moje beleške\n\n- [00:10] Osoba 3 zvuči zainteresovano";
+    const VOICE_TRANSCRIPT: &str = "[00:00] Osoba 3: Zdravo\n[00:05] Osoba 30: Ćao Osoba 3\n[00:09] Ja: Hvala";
+
+    fn voice_meta() -> NoteMeta {
+        NoteMeta {
+            people: vec!["Ja".to_owned(), "Osoba 3".to_owned(), "Osoba 30".to_owned()],
+            ..meta_with(Some("claude"))
+        }
+    }
+
+    fn voice_note() -> String {
+        render_note_with_section(&voice_meta(), VOICE_SUMMARY, Some(VOICE_MY_NOTES.to_owned()), VOICE_TRANSCRIPT)
+    }
+
+    #[test]
+    fn rename_voice_renames_whole_words_collapses_guessed_names_and_skips_my_notes() {
+        let out = rename_voice_text(&voice_note(), "Osoba 3", "Nevena").unwrap();
+        let note = parse_note(&out).unwrap();
+        assert_eq!(note.meta.people, ["Ja", "Nevena", "Osoba 30"]);
+        assert_eq!(
+            note.summary_md.trim_end(),
+            "## Sažetak\n\nNevena i Osoba 30 su pričali o ceni.\n\n## Odluke\n\n- Nevena vodi projekat.\n\n## Akcije\n\n- [ ] Nevena: Pošalje ponudu (rok: 2026-11-30)\n- [ ] Ja: Pošalji ugovor Neveni\n- [ ] Osoba 30: Javi se"
+        );
+        // The labels change; words inside the transcript and `Osoba 30` do not.
+        assert_eq!(note.transcript, "[00:00] Nevena: Zdravo\n[00:05] Osoba 30: Ćao Osoba 3\n[00:09] Ja: Hvala");
+        assert!(out.contains(VOICE_MY_NOTES), "Moje beleške stays byte for byte:\n{out}");
+        assert!(out.contains("\n# Rivian prep\n"));
+    }
+
+    #[test]
+    fn rename_voice_keeps_an_inflected_name_and_replaces_a_wrong_guess() {
+        let line = "- [ ] Ja: Pošalji ugovor Neveni (Osoba 3)\n";
+        assert_eq!(rename_voice_in_line(line, "Osoba 3", "Nevena"), "- [ ] Ja: Pošalji ugovor Neveni\n");
+        assert_eq!(rename_voice_in_line(line, "Osoba 3", "Nevena Petrović"), "- [ ] Ja: Pošalji ugovor Neveni\n");
+        assert_eq!(rename_voice_in_line(line, "Osoba 3", "Strahinja"), "- [ ] Ja: Pošalji ugovor Strahinja\n");
+    }
+
+    #[test]
+    fn rename_voice_renames_an_earlier_name_again() {
+        let once = rename_voice_text(&voice_note(), "Osoba 3", "Nevena").unwrap();
+        let twice = rename_voice_text(&once, "Nevena", "Neva").unwrap();
+        let note = parse_note(&twice).unwrap();
+        assert_eq!(note.meta.people, ["Ja", "Neva", "Osoba 30"]);
+        assert!(note.summary_md.contains("- [ ] Neva: Pošalje ponudu"));
+        assert!(note.transcript.starts_with("[00:00] Neva: Zdravo"));
+        assert!(!note.summary_md.contains("Nevena"));
+    }
+
+    #[test]
+    fn rename_voice_rejects_bad_names_and_unknown_voices_and_leaves_the_file_alone() {
+        let dir = temp_dir("voice-bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.md");
+        std::fs::write(&path, voice_note()).unwrap();
+        for bad in ["", "   ", "\"\n", "Ja", "oni", "Osoba 30", "osoba 30", "Osoba 3"] {
+            assert!(rename_voice(&path, "Osoba 3", bad, None).is_err(), "{bad:?} must be refused");
+        }
+        assert!(rename_voice(&path, "Osoba 9", "Nevena", None).is_err(), "not in people");
+        assert!(rename_voice(&path, "Ja", "Nevena", None).is_err(), "Ja is not a voice");
+        let oni = dir.join("oni.md");
+        std::fs::write(&oni, render_note(&meta_with(None), "## Sažetak\n\nx", "[00:00] Oni: a")).unwrap();
+        assert!(rename_voice(&oni, "Oni", "Nevena", None).is_err(), "Oni is everyone, not one voice");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), voice_note());
+        assert!(!backup_path(&path).unwrap().exists());
+        // A name is cleaned like an invite name.
+        let done = rename_voice(&path, "Osoba 3", "  Nevena\n ", None).unwrap();
+        assert_eq!(done.to, "Nevena");
+        assert_eq!(std::fs::read_to_string(backup_path(&path).unwrap()).unwrap(), voice_note());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_voice_renames_the_huginn_sidecar_so_a_rerun_duplicates_nothing() {
+        let dir = temp_dir("voice-rerun");
+        let side = dir.join("huginn");
+        let path = write_note(&dir, started(), &voice_meta(), VOICE_SUMMARY, VOICE_TRANSCRIPT).unwrap();
+        write_sidecar_for_note(&side, &path, VOICE_SUMMARY).unwrap();
+        let done = rename_voice(&path, "Osoba 3", "Nevena", Some(&side)).unwrap();
+        let raw = read_sidecar(&side, &done.id).unwrap();
+        assert!(raw.contains("- [ ] Nevena: Pošalje ponudu") && !raw.contains("(Osoba 3)"), "{raw}");
+
+        // A fake summarizer on the renamed transcript: the same lines, now with the name.
+        let fresh = rename_voice_in_summary(VOICE_SUMMARY, "Osoba 3", "Nevena");
+        replace_summary(&path, &fresh, "claude", Some(&side)).unwrap();
+        let summary = read_note(&path).unwrap().summary_md;
+        for line in fresh.lines().filter(|l| l.starts_with("- ")) {
+            assert_eq!(summary.matches(line).count(), 1, "`{line}` once in:\n{summary}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

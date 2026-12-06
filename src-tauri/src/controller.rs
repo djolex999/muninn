@@ -43,6 +43,36 @@ static LAST_TOGGLE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(No
 /// when the recording stops.
 static INVITED: std::sync::Mutex<Vec<(u32, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
 
+/// The live Huginn key as it was registered at the start, so Stop unregisters that one even if
+/// the setting changed during the recording.
+static LIVE_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn note_live_key(key: String) {
+    if let Ok(mut k) = LIVE_KEY.lock() {
+        *k = Some(key);
+    }
+}
+
+fn take_live_key() -> Option<String> {
+    LIVE_KEY.lock().ok()?.take()
+}
+
+/// The calendar event id of the running meeting recording, by session id: live Huginn and the
+/// notepad's brief row read the brief of THIS event (`brief::next_call` moves on after 5 min).
+static EVENT: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn keep_event(session_id: u32, event_id: String) {
+    if let Ok(mut map) = EVENT.lock() {
+        map.retain(|(id, _)| *id >= session_id);
+        map.retain(|(id, _)| *id != session_id);
+        map.push((session_id, event_id));
+    }
+}
+
+pub fn peek_event(session_id: u32) -> Option<String> {
+    EVENT.lock().ok()?.iter().find(|(id, _)| *id == session_id).map(|(_, e)| e.clone())
+}
+
 /// Looks up the event this meeting recording belongs to and keeps its guests for `session_id`.
 /// No access, no event or any failure: nothing is kept and nothing else changes.
 fn remember_invited(session_id: u32) {
@@ -54,6 +84,9 @@ fn remember_invited(session_id: u32) {
             return;
         }
     };
+    if let Some(event) = crate::detect::current_event(&events, now) {
+        keep_event(session_id, event.id.clone());
+    }
     let names = crate::detect::invited_names(&events, now);
     if names.is_empty() {
         return;
@@ -62,6 +95,15 @@ fn remember_invited(session_id: u32) {
         map.retain(|(id, _)| *id != session_id);
         map.push((session_id, names));
     }
+}
+
+/// The names kept for `session_id`, left in place (live Huginn reads them during the call).
+pub fn peek_invited(session_id: u32) -> Vec<String> {
+    INVITED
+        .lock()
+        .ok()
+        .and_then(|map| map.iter().find(|(id, _)| *id == session_id).map(|(_, names)| names.clone()))
+        .unwrap_or_default()
 }
 
 /// The names kept for `session_id` (and forgets them, with any older session's: a recording that
@@ -164,7 +206,12 @@ async fn start_kind(
         warning: active.mic_warning().map(str::to_owned),
     };
     let id = active.id();
+    let live_inputs = (kind == SessionKind::Meeting && settings.live_transcript)
+        .then(|| (active.me_path().to_path_buf(), active.clock()));
     *state.recording.lock().map_err(lock_err)? = Some(active);
+    if let Some((me, clock)) = live_inputs {
+        start_live(app, me, clock, &settings);
+    }
 
     if kind.records_system_audio() {
         // A shortcut that cannot be registered (another app holds it) never fails the recording.
@@ -172,7 +219,15 @@ async fn start_kind(
             eprintln!("moment shortcut not registered: {e}");
         }
     }
+    if kind == SessionKind::Meeting {
+        state.live_ask.reset();
+        match shortcut::register_live(app, &settings.live_shortcut) {
+            Ok(()) => note_live_key(settings.live_shortcut.clone()),
+            Err(e) => eprintln!("live Huginn shortcut not registered: {e}"),
+        }
+    }
     tray::set_recording(app, true);
+    crate::windows::apply_on_top(app);
     notify(app, "Recording");
     emit_changed(app, true, Some(kind), Some(title), Some(info.mic_device.clone()));
     crate::notice::copy_on_start(app, &settings, kind);
@@ -187,6 +242,17 @@ async fn start_kind(
         consent::begin(app, id);
     }
     Ok(info)
+}
+
+/// Starts the live transcript for the meeting that records now. A missing model only logs.
+pub fn start_live(app: &AppHandle, me: PathBuf, clock: std::sync::Arc<crate::capture::clock::SessionClock>, settings: &crate::settings::Settings) {
+    match crate::live::start(app, me, clock, settings) {
+        Ok(handle) => match app.state::<AppState>().live.lock() {
+            Ok(mut slot) => *slot = Some(handle),
+            Err(_) => handle.stop(),
+        },
+        Err(e) => eprintln!("live transcript not started: {e}"),
+    }
 }
 
 /// Starts an in-person recording (mic only). It is thrown away at 20 s unless the check heard a
@@ -295,17 +361,33 @@ async fn stop_session(
             eprintln!("moment shortcut not unregistered: {e}");
         }
     }
+    if let Some(live_key) = take_live_key() {
+        if let Err(e) = shortcut::unregister(app, &live_key) {
+            eprintln!("live Huginn shortcut not unregistered: {e}");
+        }
+    }
     if kind == SessionKind::InPerson && mode == StopMode::Discard {
         // A check that is still running must not store or announce anything for this recording.
         consent::forget(app);
     }
-    let finished = tauri::async_runtime::spawn_blocking(move || active.finish(mode))
+    // Live is told to stop first, capture closes, then live is joined: its model is gone before
+    // the note job loads Whisper (spec: never two). A poisoned lock must not lose the recording.
+    let live = state.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(live) = &live {
+        live.signal();
+    }
+    let finished = tauri::async_runtime::spawn_blocking(move || {
+        let result = active.finish(mode);
+        drop(live);
+        result
+    })
         .await
         .map_err(|e| AppError::Internal {
             message: e.to_string(),
         })?;
     // The recording is gone from state either way, so the icon and the popover follow.
     tray::set_recording(app, false);
+    crate::windows::apply_on_top(app);
     emit_changed(app, false, None, None, None);
     if kind.records_system_audio() {
         // The meeting's own tap is closed: watch mode may open its tap again (empty buffer).
@@ -339,6 +421,7 @@ async fn stop_session(
         };
         if kind == SessionKind::Meeting {
             state.pipeline.set_invited(PathBuf::from(&result.me_path), take_invited(session_id));
+            state.pipeline.set_nudges(PathBuf::from(&result.me_path), state.live_ask.nudge_leads());
         }
         result = queue_note(result, kind, |r| {
             state.pipeline.enqueue(
@@ -687,6 +770,13 @@ mod tests {
             map.push((mine, vec!["Nevena Petrović".to_owned()]));
             map.push((newer, vec!["Marko".to_owned()]));
         }
+        assert_eq!(peek_invited(mine), ["Nevena Petrović"], "peek does not take");
+        note_live_key("CmdOrCtrl+Shift+J".to_owned());
+        assert_eq!(take_live_key().as_deref(), Some("CmdOrCtrl+Shift+J"), "the key that was registered");
+        assert!(take_live_key().is_none(), "taken once");
+        keep_event(mine, "evt-1".to_owned());
+        assert_eq!(peek_event(mine).as_deref(), Some("evt-1"));
+        assert!(peek_event(mine + 1).is_none(), "another recording has no event");
         assert_eq!(take_invited(mine), ["Nevena Petrović"]);
         assert!(take_invited(mine).is_empty(), "taken once");
         assert!(take_invited(old).is_empty(), "an older recording's names go with it");

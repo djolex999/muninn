@@ -44,6 +44,16 @@ impl Summarizer {
     }
 }
 
+/// Where the live transcript comes from (spec 2026-11-25). Cloud is opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub enum LiveSource {
+    /// Whisper on this Mac, 7 to 12 s behind.
+    #[default]
+    Local,
+    /// Speechmatics (EU), about 1 s behind; call audio leaves the Mac while recording.
+    Cloud,
+}
+
 /// `#[serde(default)]` on the struct: a settings file written by an older build still loads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default)]
@@ -93,7 +103,20 @@ pub struct Settings {
     /// Your name, so Huginn knows who "Ja" (the mic track) is. Empty: the prompts say "korisnik"
     /// (the user). Filled into the system prompts by `huginn::with_user`.
     pub user_name: String,
+    /// Text pasted in the Huginn window (CV, job description, prepared answers). Huginn reads it
+    /// with every chat message and interview answer during a call (M30). Capped at
+    /// `HUGINN_REFERENCE_MAX_CHARS`.
+    pub huginn_reference: String,
+    /// Live transcript in the notepad while a meeting records (spec 2026-11-24).
+    pub live_transcript: bool,
+    /// Asks Huginn during a meeting recording (registered only while one runs).
+    pub live_shortcut: String,
+    /// Local Whisper or Speechmatics for the live transcript; applies from the next recording.
+    pub live_source: LiveSource,
 }
+
+/// Longest reference text kept (about 5,000 tokens).
+pub const HUGINN_REFERENCE_MAX_CHARS: usize = 20_000;
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
 
@@ -123,6 +146,10 @@ impl Default for Settings {
             recording_notice_text: DEFAULT_RECORDING_NOTICE.to_owned(),
             pre_meeting_brief: true,
             user_name: String::new(),
+            huginn_reference: String::new(),
+            live_transcript: true,
+            live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
+            live_source: LiveSource::Local,
         }
     }
 }
@@ -189,6 +216,11 @@ impl Settings {
         if self.moment_shortcut.is_empty() {
             return Err(settings_err("the save-moment shortcut must not be empty"));
         }
+        self.live_shortcut = self.live_shortcut.trim().to_owned();
+        if self.live_shortcut.is_empty() {
+            return Err(settings_err("the Ask Huginn shortcut must not be empty"));
+        }
+        shortcut::parse(&self.live_shortcut)?;
         if !MOMENT_SECONDS_CHOICES.contains(&self.moment_seconds) {
             return Err(settings_err("the moment length must be 60, 90 or 180 seconds"));
         }
@@ -215,6 +247,7 @@ impl Settings {
             ("idea", self.idea_shortcut.as_str()),
             ("save moment", self.moment_shortcut.as_str()),
             ("marked moment", shortcut::MOMENT_SHORTCUT),
+            ("Ask Huginn", self.live_shortcut.as_str()),
         ];
         for (i, (name_a, a)) in all.iter().enumerate() {
             for (name_b, b) in &all[i + 1..] {
@@ -699,5 +732,23 @@ mod tests {
         // the marked-moment key (Cmd+M) is taken too, and spelling does not matter
         assert!(matches!(clash("CmdOrCtrl+Shift+M", "CmdOrCtrl+M", "Alt+S"), Err(AppError::Settings { .. })));
         assert!(matches!(clash("CmdOrCtrl+Shift+M", "Alt+I", "cmdorctrl+m"), Err(AppError::Settings { .. })));
+    }
+
+    #[test]
+    fn the_live_huginn_shortcut_is_checked_like_the_others() {
+        let with = |live: &str| Settings { live_shortcut: live.to_owned(), ..Settings::default() }.normalize();
+        assert_eq!(with("  CmdOrCtrl+Shift+J ").unwrap().live_shortcut, "CmdOrCtrl+Shift+J");
+        assert!(matches!(with(""), Err(AppError::Settings { .. })));
+        assert!(matches!(with("Cmd+Banana+"), Err(AppError::Settings { .. })), "malformed");
+        assert!(matches!(with("CmdOrCtrl+M"), Err(AppError::Settings { .. })), "clashes with marked moment");
+        let idea = Settings::default().idea_shortcut;
+        assert!(matches!(with(&idea), Err(AppError::Settings { .. })), "clashes with idea");
+    }
+
+    #[test]
+    fn live_source_defaults_to_local_and_old_settings_load() {
+        assert_eq!(Settings::default().live_source, LiveSource::Local);
+        let old: Settings = serde_json::from_str(r#"{"notes_folder":"~/Obsidian/Meetings"}"#).unwrap();
+        assert_eq!(old.live_source, LiveSource::Local);
     }
 }

@@ -22,6 +22,8 @@ use crate::pipeline::{self, JobKind, PipelineUpdate};
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::huginn::{self, RerunResult, SuggestSection, Suggestions};
+use crate::reminders;
+use crate::voice_store;
 use crate::watch;
 
 #[derive(Debug, Serialize, Type)]
@@ -294,6 +296,29 @@ pub async fn clear_claude_key() -> Result<(), AppError> {
     blocking(keychain::clear_key).await
 }
 
+/// Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_speechmatics_key(key: String) -> Result<(), AppError> {
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Err(AppError::Keychain { message: "the Speechmatics key must not be empty".to_owned() });
+    }
+    blocking(move || keychain::set_speechmatics_key(&key)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn has_speechmatics_key() -> Result<bool, AppError> {
+    blocking(|| keychain::get_speechmatics_key().map(|k| k.is_some_and(|k| !k.trim().is_empty()))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_speechmatics_key() -> Result<(), AppError> {
+    blocking(keychain::clear_speechmatics_key).await
+}
+
 /// Summarizes the transcript stored in the note again and replaces the note's summary. On
 /// failure the note is untouched and the error is returned. `template` (M25) is the one the user
 /// picked in the note view; without it the note's own template is used.
@@ -316,11 +341,14 @@ pub async fn rerun_summary(
 #[tauri::command]
 #[specta::specta]
 pub async fn suggest_for_note(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Suggestions, AppError> {
     let settings = state.settings_snapshot();
-    huginn::suggest_for_note(&settings, &keychain::get_key, &PathBuf::from(path)).await
+    // No app data dir only means no live leads; the suggestions still run.
+    let nudges = huginn::nudge_dir(&app).ok();
+    huginn::suggest_for_note(&settings, &keychain::get_key, &PathBuf::from(path), nudges.as_deref()).await
 }
 
 /// "Ask Muninn": one question over all notes. The notes are found in the index (no model), then
@@ -359,6 +387,267 @@ pub async fn accept_suggestion(
 ) -> Result<(), AppError> {
     let dir = state.settings_snapshot().notes_dir()?;
     blocking(move || huginn::accept_suggestion(&dir, &PathBuf::from(path), section, &text)).await
+}
+
+/// What the note view needs to rename a voice (M26): the labels that have a fingerprint (only
+/// those get "Remember this voice"), and the name suggestions: the invite's, then remembered ones.
+#[derive(Debug, Serialize, Type)]
+pub struct VoiceRenameInfo {
+    pub fingerprinted: Vec<String>,
+    pub invited: Vec<String>,
+    pub remembered: Vec<String>,
+    /// M27: a remembered name for a voice still called `Osoba N`. One click accepts it.
+    pub suggested: Vec<VoiceSuggestion>,
+}
+
+/// "Osoba 3 might be Nevena". The score is not sent: it is a hint, not a number to read.
+#[derive(Debug, Serialize, Type)]
+pub struct VoiceSuggestion {
+    pub label: String,
+    pub name: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn voice_rename_info(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+) -> Result<VoiceRenameInfo, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = notes::read_note(&huginn::note_inside(&dir, Path::new(&note_path))?)?;
+        let saved = voice_store::read_note_voices(&voice_store::sidecar_dir(&app)?, &note.meta.id);
+        // A broken voices.json only costs the suggestions here; remembering reports it.
+        let (remembered, suggested) = match voice_store::Store::load(&voice_store::store_path(&app)?) {
+            Ok(store) => {
+                let suggested = saved
+                    .as_ref()
+                    .map(|s| voice_store::suggestions_for_note(&store, &note.meta.id, s))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| VoiceSuggestion { label: format!("Osoba {}", s.voice), name: s.name })
+                    .collect();
+                (store.names(), suggested)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                (Vec::new(), Vec::new())
+            }
+        };
+        let fingerprinted = saved.map(|v| v.voices.into_values().map(|v| v.label).collect()).unwrap_or_default();
+        Ok(VoiceRenameInfo { fingerprinted, invited: note.meta.invited, remembered, suggested })
+    })
+    .await
+}
+
+/// Renames a separated voice across the note (`Osoba 3` to `Nevena`, see `notes::rename_voice`),
+/// then its label in the voice sidecar. With `remember` the call's fingerprint is kept under the
+/// new name; without it, this call's sample of the voice is dropped from the remembered voices.
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_voice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    from: String,
+    to: String,
+    remember: bool,
+) -> Result<(), AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let path = huginn::note_inside(&dir, Path::new(&note_path))?;
+        let done = notes::rename_voice(&path, &from, &to, Some(&huginn::sidecar_dir(&app)?))?;
+        crate::index::reindex_file(&crate::queries::open_index(&app)?, &path)?;
+        let voices_dir = voice_store::sidecar_dir(&app)?;
+        let kept = voice_store::relabel(&voices_dir, &done.id, from.trim(), &done.to)
+            .and_then(|found| match found {
+                Some((voice, embedding)) => voice_store::update(&voice_store::store_path(&app)?, |s| {
+                    if remember {
+                        s.remember(&done.to, &done.id, voice, embedding);
+                    } else {
+                        s.forget_sample(&done.id, voice);
+                    }
+                }),
+                None => Ok(()),
+            });
+        kept.map_err(|e| AppError::Internal {
+            message: format!("the note now says {}, but the voice could not be remembered: {e}", done.to),
+        })
+    })
+    .await
+}
+
+/// The (x) on a name suggestion (M27): that voice of this note is not suggested again.
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_voice_suggestion(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    label: String,
+) -> Result<(), AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = notes::read_note(&huginn::note_inside(&dir, Path::new(&note_path))?)?;
+        let saved = voice_store::read_note_voices(&voice_store::sidecar_dir(&app)?, &note.meta.id);
+        // No fingerprint for that label: nothing was suggested, nothing to hide.
+        if let Some((voice, _)) = saved.as_ref().and_then(|s| s.by_label(&label)) {
+            voice_store::update(&voice_store::store_path(&app)?, |s| s.dismiss(&note.meta.id, voice))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Settings > Remembered voices.
+#[tauri::command]
+#[specta::specta]
+pub async fn remembered_voices(app: AppHandle) -> Result<Vec<voice_store::RememberedVoice>, AppError> {
+    blocking(move || Ok(voice_store::Store::load(&voice_store::store_path(&app)?)?.summary())).await
+}
+
+/// Forgets a remembered person and all their fingerprints.
+#[tauri::command]
+#[specta::specta]
+pub async fn forget_voice(app: AppHandle, name: String) -> Result<(), AppError> {
+    blocking(move || {
+        voice_store::update(&voice_store::store_path(&app)?, |s| s.forget(&name)).map(|_| ())
+    })
+    .await
+}
+
+// ---------- Apple Reminders (M29) ----------
+
+/// A note read for Reminders: its id, title, date and parsed actions.
+struct ReminderNote {
+    id: String,
+    title: String,
+    date: chrono::NaiveDate,
+    actions: Vec<crate::actions::Action>,
+}
+
+fn read_reminder_note(notes_dir: &Path, note_path: &str) -> Result<ReminderNote, AppError> {
+    let path = huginn::note_inside(notes_dir, Path::new(note_path))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    let note = notes::parse_note_loose(&text)?;
+    Ok(ReminderNote {
+        id: note.meta.id.clone(),
+        title: meetings::title_of(&note, &path),
+        date: meetings::date_of(&note, &path).date_naive(),
+        actions: crate::actions::parse_actions(&text),
+    })
+}
+
+/// Makes sure Reminders access is granted, asking once when it was never asked. Returns the state.
+fn ensure_reminders_access() -> Result<crate::calendar::CalAuth, AppError> {
+    match reminders::authorization() {
+        crate::calendar::CalAuth::NotDetermined => reminders::request_access(),
+        other => Ok(other),
+    }
+}
+
+/// Current Reminders access, for the Settings row.
+#[tauri::command]
+#[specta::specta]
+pub fn reminders_status() -> crate::calendar::CalAuth {
+    reminders::authorization()
+}
+
+/// The "Connect Reminders" button: asks for access when it was never asked, and waits for the
+/// answer. Returns the access state after asking.
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_reminders() -> Result<crate::calendar::CalAuth, AppError> {
+    blocking(ensure_reminders_access).await
+}
+
+/// Which open `Ja:` actions of these notes are already in Reminders, as `(note_path, line_no)`.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SentAction {
+    pub note_path: String,
+    pub line_no: u32,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reminders_sent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_paths: Vec<String>,
+) -> Result<Vec<SentAction>, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let store = reminders::store_path(&app)?;
+        let mut out = Vec::new();
+        for note_path in note_paths {
+            let note = read_reminder_note(&dir, &note_path)?;
+            for line_no in reminders::already_sent(&store, &note.id, &note.actions)? {
+                out.push(SentAction { note_path: note_path.clone(), line_no });
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// Sends one open `Ja:` action to Reminders. A second click on the same action adds nothing and
+/// reports `already_there`. Asks for access the first time.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_to_reminders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    line_no: u32,
+) -> Result<reminders::AddReport, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = read_reminder_note(&dir, &note_path)?;
+        let action = note
+            .actions
+            .iter()
+            .find(|a| a.line_no == line_no)
+            .ok_or(AppError::StaleAction)?;
+        if !reminders::qualifies(action) {
+            return Err(AppError::Note {
+                message: "Only an open action of yours (Ja:) can go to Reminders".to_owned(),
+            });
+        }
+        send_to_reminders(&app, &note, &[action])
+    })
+    .await
+}
+
+/// Sends every open `Ja:` action of a note that is not in Reminders yet.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_all_to_reminders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+) -> Result<reminders::AddReport, AppError> {
+    let dir = state.settings_snapshot().notes_dir()?;
+    blocking(move || {
+        let note = read_reminder_note(&dir, &note_path)?;
+        let mine: Vec<&crate::actions::Action> = note.actions.iter().filter(|a| reminders::qualifies(a)).collect();
+        send_to_reminders(&app, &note, &mine)
+    })
+    .await
+}
+
+fn send_to_reminders(
+    app: &AppHandle,
+    note: &ReminderNote,
+    actions: &[&crate::actions::Action],
+) -> Result<reminders::AddReport, AppError> {
+    let access = ensure_reminders_access()?;
+    if access != crate::calendar::CalAuth::Authorized {
+        return Ok(reminders::AddReport { access, added: 0, already_there: 0 });
+    }
+    let (added, already_there) =
+        reminders::send_actions(&reminders::store_path(app)?, &note.id, &note.title, note.date, actions, reminders::add)?;
+    Ok(reminders::AddReport { access, added, already_there })
 }
 
 async fn blocking<T: Send + 'static>(
@@ -405,6 +694,104 @@ pub fn notepad_lines(state: State<'_, AppState>) -> Result<Vec<NoteLine>, AppErr
     state.with_notepad(|pad, _| Ok(pad.lines().to_vec()))
 }
 
+/// The live transcript so far (empty when live is off or nothing records), so a re-opened
+/// notepad restores the drawer.
+#[tauri::command]
+#[specta::specta]
+pub fn live_lines(state: State<'_, AppState>) -> Result<Vec<crate::live::worker::LiveLine>, AppError> {
+    Ok(state.live.lock().map_err(lock_err)?.as_ref().map(|h| h.buffer().all()).unwrap_or_default())
+}
+
+/// Which live transcript runs and what the cloud one has cost so far.
+#[tauri::command]
+#[specta::specta]
+pub fn live_status(state: State<'_, AppState>) -> Result<Option<crate::live::LiveStatus>, AppError> {
+    Ok(state.live.lock().map_err(lock_err)?.as_ref().map(crate::live::LiveRun::status))
+}
+
+/// Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
+/// that records now.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_live_transcript(app: AppHandle, on: bool) -> Result<(), AppError> {
+    blocking(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let mut new = state.settings_snapshot();
+        new.live_transcript = on;
+        new.save(&app)?;
+        *state.settings.lock().map_err(lock_err)? = new.clone();
+        if !on {
+            let handle = state.live.lock().map_err(lock_err)?.take();
+            if let Some(h) = handle {
+                h.stop();
+            }
+            return Ok(());
+        }
+        // Check and start under one lock: two quick toggles never start two threads.
+        let mut slot = state.live.lock().map_err(lock_err)?;
+        if slot.is_some() {
+            return Ok(());
+        }
+        let inputs = state
+            .recording
+            .lock()
+            .map_err(lock_err)?
+            .as_ref()
+            .filter(|a| a.kind() == crate::capture::session::SessionKind::Meeting)
+            .map(|a| (a.me_path().to_path_buf(), a.clock()));
+        if let Some((me, clock)) = inputs {
+            match crate::live::start(&app, me, clock, &new) {
+                Ok(handle) => *slot = Some(handle),
+                Err(e) => eprintln!("live transcript not started: {e}"),
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The brief of the calendar event this meeting recording belongs to, for the live notepad.
+#[tauri::command]
+#[specta::specta]
+pub async fn current_brief(app: AppHandle) -> Result<Option<crate::brief::Brief>, AppError> {
+    blocking(move || crate::live::ask::current_brief(&app)).await
+}
+
+/// Huginn's answers and cost so far in this recording, for a notepad opened mid-call.
+#[tauri::command]
+#[specta::specta]
+pub fn live_huginn_state(state: State<'_, AppState>) -> crate::live::ask::LiveHuginnState {
+    state.live_ask.snapshot(&state.settings_snapshot().claude_model)
+}
+
+/// Asks Huginn now (the notepad's Huginn / "What did I miss?" buttons; ⌘⇧J does the same).
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_live(app: AppHandle, wants_catch_up: bool) -> Result<crate::huginn::LiveAnswer, AppError> {
+    crate::live::ask::ask(app, wants_catch_up).await
+}
+
+/// One message to Huginn from the chat window; returns his answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_chat(app: AppHandle, question: String) -> Result<crate::huginn::ChatTurn, AppError> {
+    crate::live::ask::chat(app, question).await
+}
+
+/// Huginn looks at the call on his own (Auto in the Huginn window); true when he said something.
+#[tauri::command]
+#[specta::specta]
+pub async fn huginn_nudge(app: AppHandle) -> Result<bool, AppError> {
+    crate::live::ask::nudge(app).await
+}
+
+/// The chat so far (a window opened mid-call restores it).
+#[tauri::command]
+#[specta::specta]
+pub fn huginn_chat_state(state: State<'_, AppState>) -> crate::live::ask::LiveChat {
+    state.live_ask.chat_state(&state.settings_snapshot().claude_model, None, None)
+}
+
 /// Stop and delete both files.
 #[tauri::command]
 #[specta::specta]
@@ -438,6 +825,23 @@ pub fn vocabulary_status(words: Vec<String>) -> VocabularyStatus {
 
 /// Validates and saves settings, applying the shortcut and open-at-login side effects. If a
 /// side effect fails the error is returned and the previous settings stay in force and on disk.
+/// Saves the reference text pasted in the Huginn window (M30), cut to the cap. Returns what was kept.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_reference(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<String, AppError> {
+    let kept: String = text.chars().take(crate::settings::HUGINN_REFERENCE_MAX_CHARS).collect();
+    let new = {
+        let mut s = state.settings.lock().map_err(lock_err)?;
+        s.huginn_reference = kept.clone();
+        s.clone()
+    };
+    new.save(&app)?;
+    if !kept.trim().is_empty() {
+        state.live_ask.touch_reference();
+    }
+    Ok(kept)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn update_settings(

@@ -15,6 +15,8 @@ pub enum AppWindow {
     Meetings,
     Settings,
     Notepad,
+    /// The Huginn chat during a call.
+    Huginn,
 }
 
 impl AppWindow {
@@ -24,6 +26,7 @@ impl AppWindow {
             Self::Meetings => "meetings",
             Self::Settings => "settings",
             Self::Notepad => "notepad",
+            Self::Huginn => "huginn",
         }
     }
 
@@ -32,6 +35,14 @@ impl AppWindow {
             Self::Meetings => (980.0, 680.0),
             Self::Settings => (640.0, 720.0),
             Self::Notepad => (760.0, 720.0),
+            Self::Huginn => (420.0, 620.0),
+        }
+    }
+
+    fn min_size(self) -> (f64, f64) {
+        match self {
+            Self::Huginn => (320.0, 360.0),
+            _ => (560.0, 420.0),
         }
     }
 }
@@ -41,18 +52,54 @@ pub fn open(app: &AppHandle, which: AppWindow) -> Result<(), AppError> {
     if let Some(window) = app.get_webview_window(which.label()) {
         window.show().map_err(window_err)?;
         window.unminimize().map_err(window_err)?;
-        return window.set_focus().map_err(window_err);
+        window.set_focus().map_err(window_err)?;
+        apply_on_top(app);
+        return Ok(());
     }
     let (width, height) = which.size();
+    let (min_w, min_h) = which.min_size();
     let window = WebviewWindowBuilder::new(app, which.label(), WebviewUrl::App("index.html".into()))
         .title("Muninn")
         .inner_size(width, height)
-        .min_inner_size(560.0, 420.0)
+        .min_inner_size(min_w, min_h)
         .resizable(true)
         .decorations(true)
         .build()
         .map_err(window_err)?;
-    window.set_focus().map_err(window_err)
+    window.set_focus().map_err(window_err)?;
+    apply_on_top(app);
+    Ok(())
+}
+
+/// The notepad and the Huginn chat float above the call (Meet, Zoom) while a conversation
+/// records, so they stay next to it; after Stop they are normal windows again.
+pub fn notepad_on_top(recording: Option<crate::capture::session::SessionKind>) -> bool {
+    use crate::capture::session::SessionKind;
+    matches!(recording, Some(SessionKind::Meeting | SessionKind::InPerson))
+}
+
+/// Applies `notepad_on_top` to the notepad and Huginn windows that are open: on top, and on
+/// every Space so a full-screen call does not hide them. Failures only log; they never stop a
+/// recording.
+pub fn apply_on_top(app: &AppHandle) {
+    let kind = app
+        .state::<AppState>()
+        .recording
+        .lock()
+        .ok()
+        .and_then(|r| r.as_ref().map(crate::capture::session::Active::kind));
+    let on = notepad_on_top(kind);
+    for which in [AppWindow::Notepad, AppWindow::Huginn] {
+        let Some(window) = app.get_webview_window(which.label()) else {
+            continue;
+        };
+        if let Err(e) = window.set_always_on_top(on) {
+            eprintln!("{} on top: {e}", which.label());
+        }
+        if let Err(e) = window.set_visible_on_all_workspaces(on) {
+            eprintln!("{} on all Spaces: {e}", which.label());
+        }
+    }
 }
 
 pub const PROMPT_LABEL: &str = "prompt";
@@ -181,6 +228,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_notepad_stays_on_top_only_while_a_conversation_records() {
+        use crate::capture::session::SessionKind;
+        assert!(notepad_on_top(Some(SessionKind::Meeting)));
+        assert!(notepad_on_top(Some(SessionKind::InPerson)));
+        assert!(!notepad_on_top(Some(SessionKind::Idea)));
+        assert!(!notepad_on_top(Some(SessionKind::Clip)));
+        assert!(!notepad_on_top(None), "after Stop it is a normal window again");
+    }
+
+    #[test]
     fn the_prompt_sits_top_right_under_the_menu_bar_on_macos() {
         // 1440x900 pt screen: x = 1440 - 380 - 12, y = 44 (what the old code computed).
         assert_eq!(prompt_origin((0.0, 0.0, 1440.0, 900.0), 380.0, 170.0, false), (1048.0, 44.0));
@@ -199,6 +256,7 @@ mod tests {
         assert_eq!(AppWindow::Meetings.label(), "meetings");
         assert_eq!(AppWindow::Settings.label(), "settings");
         assert_eq!(AppWindow::Notepad.label(), "notepad");
+        assert_eq!(AppWindow::Huginn.label(), "huginn");
         assert_eq!(serde_json::to_string(&AppWindow::Notepad).unwrap(), "\"notepad\"");
         assert_eq!(serde_json::to_string(&AppWindow::Meetings).unwrap(), "\"meetings\"");
     }

@@ -251,10 +251,10 @@ mod tests {
         assert_eq!(status(&conn).unwrap().last_ok_ts, Some(7));
     }
 
-    /// PROVES the accepted risk from the job text: a changed `user_version` makes `index::open`
-    /// delete the whole file, the queue included. Nothing but a pending hand-over is lost.
+    /// A changed `user_version` drops only the index's own tables (2026-11-27, was an accepted
+    /// risk that deleted the whole file): the queue survives a schema bump.
     #[test]
-    fn accepted_risk_a_changed_index_version_deletes_the_queue() {
+    fn a_changed_index_version_keeps_the_queue() {
         let dir = temp_dir("virq-version");
         let db = dir.join("index.sqlite");
         {
@@ -263,6 +263,6 @@ mod tests {
             conn.pragma_update(None, "user_version", 99).unwrap();
         }
         let conn = open(&db).unwrap();
-        assert_eq!(count(&conn).unwrap(), 0, "the queue is gone with the index file");
+        assert_eq!(count(&conn).unwrap(), 1, "the queue survived the schema bump");
     }
 }

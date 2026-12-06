@@ -219,6 +219,9 @@ export function Popover() {
             <button className="btn btn--ghost" onClick={() => void commands.openNotepad(null)}>
               Open notepad
             </button>
+            <button className="btn btn--ghost" onClick={() => void commands.openWindow("huginn")}>
+              Ask Huginn
+            </button>
             <button
               className="btn btn--ghost btn--danger"
               onClick={() => void r.discard()}

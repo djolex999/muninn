@@ -46,7 +46,15 @@ pub struct WriterReport {
     pub out_frames: u64,
     /// Gaps (idle device, lost callbacks) that were padded with silence.
     pub gaps: u32,
+    /// Half-second windows of the written track at speech level (`LOUD_WINDOW_RMS` or more).
+    /// A one-sample click cannot raise it, unlike a peak.
+    pub loud_windows: u32,
 }
+
+/// Output frames per level window (0.5 s at 16 kHz).
+const LEVEL_WINDOW: u32 = 8_000;
+/// RMS of a window counted as loud: -30 dBFS. Speech into a working mic sits near -17.
+const LOUD_WINDOW_RMS: f32 = 0.031_6;
 
 pub struct WriterHandle {
     tx: Sender<Msg>,
@@ -122,6 +130,10 @@ struct TrackWriter {
     /// While finishing: never write past this many output frames.
     limit_out: Option<u64>,
     gaps: u32,
+    /// Sum of squares and sample count of the level window being filled.
+    window_sq: f32,
+    window_n: u32,
+    loud_windows: u32,
 }
 
 impl TrackWriter {
@@ -147,6 +159,9 @@ impl TrackWriter {
             since_flush: 0,
             limit_out: None,
             gaps: 0,
+            window_sq: 0.0,
+            window_n: 0,
+            loud_windows: 0,
         })
     }
 
@@ -236,6 +251,15 @@ impl TrackWriter {
                 .map_err(AppError::io)?;
             self.written_out += 1;
             self.since_flush += 1;
+            self.window_sq += s * s;
+            self.window_n += 1;
+            if self.window_n == LEVEL_WINDOW {
+                if (self.window_sq / LEVEL_WINDOW as f32).sqrt() >= LOUD_WINDOW_RMS {
+                    self.loud_windows += 1;
+                }
+                self.window_sq = 0.0;
+                self.window_n = 0;
+            }
         }
         if self.since_flush >= FLUSH_EVERY_OUT_FRAMES {
             self.wav.flush().map_err(AppError::io)?;
@@ -261,6 +285,7 @@ impl TrackWriter {
         Ok(WriterReport {
             out_frames: self.written_out,
             gaps: self.gaps,
+            loud_windows: self.loud_windows,
         })
     }
 }
@@ -326,6 +351,25 @@ mod tests {
         let samples = read_wav(&path);
         assert_eq!(samples.len() as u64, report.out_frames);
         samples
+    }
+
+    #[test]
+    fn only_speech_level_windows_count_as_loud() {
+        let dir = std::env::temp_dir().join("muninn-test-loud-windows");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.wav");
+        let clock = SessionClock::new();
+        let base = 5_000_000_000_u64;
+        clock.anchor_exact(base, 0);
+        let mut w = TrackWriter::new(&path, 48_000).unwrap();
+        // 2 s of tone at amplitude 0.5 (-9 dBFS RMS), then 3 s of a lone click in silence.
+        feed_tone(&mut w, &clock, 48_000, base, 0, 2, 0);
+        let mut click = vec![0.0_f32; 480];
+        click[10] = 0.9;
+        w.place(&Chunk { capture_ns: base + 2_000_000_000, frames: click }, &clock).unwrap();
+        w.pad_to(5_000_000_000).unwrap();
+        let report = w.finish().unwrap();
+        assert!((3..=4).contains(&report.loud_windows), "{}", report.loud_windows);
     }
 
     #[test]

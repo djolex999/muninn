@@ -31,7 +31,7 @@
 - [x] Huginn visible in the app: Settings "Muninn & Huginn" backstory, "Summary by Huginn · Claude" (d4c2659)
 - [x] Huginn suggests on Game Jam (M14, 814fc48): 3 hints + 3 suggestions, all added with (predlog); 2 of 3 hints were wrong (items already in Odluke)
 - [x] Whisper junk filtered (bd7a79f, fc4cc73): "Hvala što pratite kanal", "Reklame", "Thank you for watching", date-only segments ("19. 11. 25" every 30 s), laughter/stretched sounds ("Hehehe", "uuuu"). Check the next note.
-- [ ] Speaker bleed: without headphones "Ja" repeats "Oni" lines (seen again at 18:10). Workaround: headphones. A real fix (drop Ja segments that duplicate overlapping Oni text) is open
+- [x] Speaker bleed: `drop_bleed` drops Ja lines that duplicate overlapping Oni text (2f88ea1, merged 2026-11-26); check on a call without headphones
 - [ ] Few ijekavian words still slip through ("vidjeli", "podjele", "uvijek" x4 at 19:57)
 - [x] Whisper loops fixed at the cause (41d1602): mic track gated 25 dB below its own speech level (speaker bleed at -48..-74 dBFS passed VAD, "Taka igrađa" x374); plus in-segment / split-over-segments loop filters and Romanian-letter drop (f31a31b, a00c08f), "Hvala što pratite" (b835c40)
 - [ ] Auto-scroll after Huginn suggests and the "N predlog(a) ispod" link did not move the view when the window was in the background; check once in front
@@ -46,6 +46,43 @@
 - [ ] Reprocess writes a fresh summary: hand-added actions and good details can drop out (19:57 lost "Ja: public speaking", added back by hand). Consider keeping non-ticked hand-added lines too
 - [ ] Commitments: actions owned by "Osoba N" / "Ime (Osoba N)" index as owner "other" with the whole line as text
 - [ ] Cloud transcription option (opt-in): first compare 1-2 services on the 19:57 WAVs (Serbian quality, 5 voices, ijekavian) before building
+
+## Live colleague + cloud transcript (built 2026-11-24..26, installed, signed release)
+- [x] P0 replay: turbo, pause-cut 5-15 s windows, prompt-echo filter (table in live/mod.rs)
+- [x] P1 live transcript drawer (local Whisper, RAM only, pauses while a note is made)
+- [x] P2 Huginn on demand: ⌘⇧J / buttons, brief row, Add to notes, per-call cost; review fixes I1-I5
+- [x] Local streaming ruled out (GPU load 1.2-2.0); Speechmatics chosen (research_notes/cloud_stt/README.md)
+- [x] Opt-in cloud live transcript (Speechmatics hr, EU), one fallback to local, review fixes C1/I1-I4; replay p50 1.32 s
+- [ ] First real call with cloud on (interview 2026-11-27 morning): lag ~1 s, ⌘⇧J usefulness (count useful/wrong), Wi-Fi off 20 s → notice + local, note time after Stop
+- [ ] Rotate the Speechmatics key (pasted in chat 2026-11-25); save the new one in Settings; delete Keychain item `muninn-speechmatics`
+- [ ] Confirm Speechmatics real-time price from the account; replace the unconfirmed $0.80/h in live/mod.rs
+- [ ] Event-triggered Huginn (card after each finished sentence), only if ⌘⇧J cards prove useful; needs its own spec
+- [ ] Optional: compare Soniox / Deepgram on the same clip (`research_notes/cloud_stt/compare.py` is ready)
+- [ ] Delete unused ggml-medium-q5_0.bin (540 MB) from the models folder if not needed
+- [ ] Deferred minors: cost of the cloud part lost after a fallback; "Live paused" rows not restored on reopen; failed-but-billed Huginn presses not counted
+
+## Meeting map + Meetings window (built 2026-11-26, installed)
+- [x] Meetings → Map: person/project center, newest meetings + chips, open actions/questions; people from `people` + `invited` (index schema v2); review fixes I1-I3 + minors
+- [x] Settings moved into the left nav (visible in every section)
+- [ ] Look at the Map by eye on real notes (after a call with a calendar invite); dark and light
+- [ ] Add the Google account in macOS Internet Accounts (Calendars) so invites reach notes and the map
+- [x] Notepad stays on top (and on every Space) while a Meeting/In-person records (846fe7b); check on the next call
+- [x] Merged reverent-swanson, template-alignment, peaceful-cori (b89dc8d); built and installed 2026-11-26 13:54 (backup Muninn-20261126-1354.app), 673 tests
+- [ ] Reprocess the 2026-11-26 09:27 note (VAD + quiet-mic boost + bleed removal now in); watch the next call for changed timing/line splits
+- [ ] Deferred: no keyboard navigation in the SVG map; name matcher re-keys known names per action (fine at this scale)
+
+## Huginn window + whole map (built 2026-11-26 afternoon, installed 14:22)
+- [x] Huginn chat window (2fbe7c4): running conversation, last 10 min of transcript + notes + brief, popover "Ask Huginn" / notepad "Chat", on top while recording
+- [x] Small live transcript panel in the Huginn window (7c3e024)
+- [x] Auto: Huginn speaks up on his own every 90 s if >= 30 new words, else "NIŠTA" (c68a080)
+- [x] Map = explorable force graph of meetings, people, companies, projects, topics (a161c20); Huginn extraction cached by content hash, job every 10 min (6 notes/run); user left out (0035e1b). First real run: 6 notes, 91 things
+- [ ] Try the Huginn chat + Auto on a real call: count useful vs noise suggestions; tune the 90 s / 30 words / prompt from that
+- [ ] Look at the graph by eye (light/dark, 9 notes); check label clutter and the panel
+- [ ] Set Settings > Language to Serbian (Auto made Whisper write Japanese/Portuguese on music)
+- [ ] Extraction keeps Serbian case forms ("Elijeva"); consider asking for the nominative in the prompt (needs EXTRACT_VERSION bump = re-read, ~$0.01/note)
+- [ ] Live: drop windows Whisper detects as a non-sr/en language (music hallucinations)
+- [ ] Hook Vir / company brain into Huginn later: `live/ask.rs` gather() and `entities.rs` graph_in()
+- [ ] Minor: reopened Huginn window loses the "Thinking…" bubble of a message still being answered
 
 ## Windows port (beta, merged to main 2026-11-30, 90d3418)
 - [x] win1-win9 built (Sonnet; Opus for win4 WASAPI audio and win5 detection), Windows CI green (clippy + all tests), installer on the `windows-beta` prerelease
@@ -64,3 +101,9 @@
 ## Done
 - [x] M0-M12 built and committed on build/m2-m7 (M0-M1 here, M2-M12 by headless API jobs, $39.04 total), check.sh OK, 399 tests
 - [x] Reviews A-E (Sonnet + Opus) and fix jobs 1-8; M8b calendar access button (block2 approved 2026-11-21)
+
+## Huginn nudges as suggestion leads (2026-12-06, PR djolex999/muninn#1)
+- [x] Save general-mode nudges per note id (`huginn-nudges/<id>.json`), feed them to M13 suggest as leads; tests + clippy + tsc pass (6b58eac)
+- [ ] Walk it on a real call: nudge during call -> Stop -> note written -> file exists -> Huginn suggests shows the dropped commitment; check the model really proposes it
+- [ ] Delete a note's nudge file when the note is trashed (files are tiny, low priority)
+- [ ] Merge PR #1 into main (main is far behind: ~70 commits / 85 files)

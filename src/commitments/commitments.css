@@ -62,6 +62,19 @@
   color: var(--ink);
 }
 
+/* M28: narrow They owe / Done to one owner */
+.cm__who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.cm__who-cell {
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
 .cm__table-wrap {
   overflow-x: auto;
   border: 1px solid var(--line);
@@ -159,4 +172,36 @@
 
 .cm__error {
   color: var(--ink-2);
+}
+
+.cm__remind-cell {
+  white-space: nowrap;
+}
+
+.cm__remind {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cm__remind:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.cm__remind:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.cm__remind--done {
+  border-color: transparent;
+  background: none;
+  color: var(--success);
+  font-weight: 600;
+  cursor: default;
 }

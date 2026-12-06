@@ -11,30 +11,76 @@ use crate::huginn::note_inside;
 
 const SECTION: &str = "## Akcije";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
     Me,
     Oni,
+    /// A line whose prefix is not a name (see `name_prefix`): the whole line is the text.
     Other,
+    /// `Nevena:`, `Nevena (Osoba 2):` (owner `Nevena`) or `Osoba 2:`.
+    Person(String),
 }
 
 impl Owner {
-    /// The value stored in the index.
-    pub fn as_str(self) -> &'static str {
+    /// The value stored in the `owner` column of the index.
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Me => "me",
             Self::Oni => "oni",
             Self::Other => "other",
+            Self::Person(_) => "person",
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
-        match s {
-            "me" => Self::Me,
-            "oni" => Self::Oni,
+    /// The value stored in the nullable `owner_name` column.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Person(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// From the two index columns. A `person` row without a name is `Other`.
+    pub fn from_columns(owner: &str, name: Option<String>) -> Self {
+        match (owner, name) {
+            ("me", _) => Self::Me,
+            ("oni", _) => Self::Oni,
+            ("person", Some(n)) => Self::Person(n),
             _ => Self::Other,
         }
     }
+}
+
+/// The owner name of an action body such as `Nevena (Osoba 2): Pošalji ponudu`, and the text after
+/// the colon. The prefix before the first `:` must be at most 4 words, start with an uppercase
+/// letter, hold only letters, digits, spaces, `()-'.` and be followed by whitespace or the end of
+/// the line (so `10:30` and `https://` are never a prefix). `Ja` and `Oni` are handled before.
+/// A `(...)` suffix is dropped from the name: `Nevena (Osoba 2)` is `Nevena`.
+fn name_prefix(body: &str) -> Option<(String, &str)> {
+    let colon = body.find(':')?;
+    let (prefix, after) = (body[..colon].trim(), &body[colon + 1..]);
+    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    if prefix.split_whitespace().count() > 4 || !prefix.chars().next()?.is_uppercase() {
+        return None;
+    }
+    if !prefix.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '(' | ')' | '-' | '\'' | '.')) {
+        return None;
+    }
+    let name = match prefix.find('(') {
+        Some(open) => {
+            if !prefix.ends_with(')') {
+                return None;
+            }
+            prefix[..open].trim()
+        }
+        None => prefix,
+    };
+    if name.is_empty() || name.contains(')') || matches!(name, "Ja" | "Oni") {
+        return None;
+    }
+    Some((name.to_owned(), after))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +173,8 @@ fn parse_line(line: &str) -> Option<(usize, Owner, String, Option<NaiveDate>, bo
         (Owner::Me, t)
     } else if let Some(t) = body.strip_prefix("Oni:") {
         (Owner::Oni, t)
+    } else if let Some((name, t)) = name_prefix(body) {
+        (Owner::Person(name), t)
     } else {
         (Owner::Other, body)
     };
@@ -196,7 +244,7 @@ pub struct Expected<'a> {
 impl Expected<'_> {
     fn matches(&self, a: &Action) -> bool {
         a.text == self.text
-            && self.owner.is_none_or(|o| o == a.owner)
+            && self.owner.as_ref().is_none_or(|o| *o == a.owner)
             && self.due.is_none_or(|d| d == a.due)
     }
 }
@@ -284,20 +332,78 @@ plain line\n\
         let a = parse_actions(md);
         let got: Vec<_> = a
             .iter()
-            .map(|x| (x.line_no, x.owner, x.text.as_str(), x.due, x.done))
+            .map(|x| (x.line_no, x.owner.clone(), x.text.as_str(), x.due, x.done))
             .collect();
         assert_eq!(
             got,
             vec![
                 (4, Owner::Me, "Send the deck", Some(d(2026, 11, 20)), false),
                 (5, Owner::Oni, "Pay the invoice", None, true),
-                (6, Owner::Other, "Someone: shared", None, true),
+                (6, Owner::Person("Someone".to_owned()), "shared", None, true),
                 (7, Owner::Me, "star marker", None, false),
                 (8, Owner::Oni, "indented (rok: 2026-02-30)", None, false),
                 (9, Owner::Me, "both", Some(d(2026, 12, 1)), false),
                 (10, Owner::Me, "short date (rok: 2026-1-5)", None, false),
             ]
         );
+    }
+
+    fn owner_and_text(line: &str) -> (Owner, String) {
+        let a = parse_actions(&format!("## Akcije\n{line}\n"));
+        assert_eq!(a.len(), 1, "{line}");
+        (a[0].owner.clone(), a[0].text.clone())
+    }
+
+    fn person(n: &str) -> Owner {
+        Owner::Person(n.to_owned())
+    }
+
+    #[test]
+    fn owner_forms() {
+        let own = |o: Owner, t: &str| (o, t.to_owned());
+        assert_eq!(owner_and_text("- [ ] Ja: Pošalji"), own(Owner::Me, "Pošalji"));
+        assert_eq!(owner_and_text("- [ ] Oni: Plate"), own(Owner::Oni, "Plate"));
+        assert_eq!(owner_and_text("- [ ] Osoba 2: Pošalje račun"), own(person("Osoba 2"), "Pošalje račun"));
+        assert_eq!(owner_and_text("- [ ] Isidora (Osoba 2): Javi se"), own(person("Isidora"), "Javi se"));
+        assert_eq!(owner_and_text("- [ ] Nevena: Ugovor (rok: 2026-12-01)"), own(person("Nevena"), "Ugovor"));
+        assert_eq!(owner_and_text("- [ ] Ja: pitati: zašto"), own(Owner::Me, "pitati: zašto"));
+        assert_eq!(owner_and_text("- [ ] Đorđe Marković: x"), own(person("Đorđe Marković"), "x"));
+    }
+
+    /// A capitalized prefix of 1 to 4 words IS a name, so `Napomena:` is a person called
+    /// Napomena (decision in tasks/jobs/LOG.md). Everything else keeps today's whole-line text.
+    #[test]
+    fn non_names_stay_other_with_the_whole_line() {
+        let other = |t: &str| (Owner::Other, t.to_owned());
+        assert_eq!(owner_and_text("- [ ] Napomena: sutra"), (person("Napomena"), "sutra".to_owned()));
+        assert_eq!(owner_and_text("- [ ] napomena za sutra: x"), other("napomena za sutra: x"));
+        assert_eq!(owner_and_text("- [ ] Jedan dva tri četiri pet: x"), other("Jedan dva tri četiri pet: x"));
+        assert_eq!(owner_and_text("- [ ] Sastanak u 10:30 kod njih"), other("Sastanak u 10:30 kod njih"));
+        assert_eq!(owner_and_text("- [ ] Pogledaj https://x.rs/a"), other("Pogledaj https://x.rs/a"));
+        assert_eq!(owner_and_text("- [ ] Slobodan tekst bez dvotačke"), other("Slobodan tekst bez dvotačke"));
+        assert_eq!(owner_and_text("- [ ] Ime (Osoba 2: x"), other("Ime (Osoba 2: x"));
+        assert_eq!(owner_and_text("- [ ] 3 stvari: x"), other("3 stvari: x"));
+    }
+
+    /// Every line form ticks exactly one byte and unticks back to the original.
+    #[test]
+    fn every_owner_form_ticks_one_byte() {
+        let md = "## Akcije\n- [ ] Ja: a\n- [ ] Oni: b\n- [ ] Osoba 2: c\n- [ ] Ime (Osoba 2): d\n- [ ] Ime: e\n- [ ] Ja: pitati: zašto\n- [ ] kratko: f\n";
+        for a in parse_actions(md) {
+            let ticked = with_action_done(md, a.line_no, &a.text, true).unwrap();
+            let diff: Vec<_> = md.bytes().zip(ticked.bytes()).filter(|(x, y)| x != y).collect();
+            assert_eq!(diff, vec![(b' ', b'x')], "{}", a.text);
+            assert_eq!(ticked.len(), md.len());
+            assert_eq!(with_action_done(&ticked, a.line_no, &a.text, false).unwrap(), md);
+        }
+    }
+
+    #[test]
+    fn owner_columns_round_trip() {
+        for o in [Owner::Me, Owner::Oni, Owner::Other, person("Nevena")] {
+            assert_eq!(Owner::from_columns(o.as_str(), o.name().map(str::to_owned)), o);
+        }
+        assert_eq!(Owner::from_columns("person", None), Owner::Other);
     }
 
     #[test]

@@ -39,6 +39,10 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 sherpa-onnx = "=2.0.3"
 # ICS calendar feeds (calendar_ics.rs, used on Windows): expands repeat rules (RRULE). Tested on every platform.
 rrule = "0.14.0"
+# Live transcript (live/cloud.rs): Speechmatics websocket. One rustls backend only (L20).
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio = { version = "1.54", features = ["net", "time", "macros", "rt-multi-thread", "sync"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 
 # macOS only: Core Audio tap (capture/tap.rs), mic-user detection (detect.rs), EventKit (calendar.rs),
 # Trash (meetings.rs), Metal for Whisper. Same versions and features cpal already pulls in.

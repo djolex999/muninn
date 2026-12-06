@@ -22,9 +22,12 @@ function dateLabel(iso: string): string {
  */
 export function BriefPane({
   eventId,
+  onPick,
   onOpenNote,
 }: {
   eventId: string | null;
+  /** Show the brief for another upcoming call (null: the next one). */
+  onPick: (eventId: string | null) => void;
   onOpenNote: (path: string) => void;
 }) {
   const client = useQueryClient();
@@ -50,6 +53,16 @@ export function BriefPane({
   });
 
   const data = brief.data;
+  // The calls of the next 7 days to pick from, and whether the calendar is connected at all.
+  const upcoming = useQuery({
+    queryKey: [INDEX_KEY, "brief", "upcoming"],
+    queryFn: () => commands.upcomingCalls(),
+    refetchInterval: 60_000,
+  });
+  const calendar = useQuery({ queryKey: ["calendar-status"], queryFn: () => commands.calendarStatus() });
+  const connected = calendar.data === "Authorized";
+  const calls = upcoming.data ?? [];
+  const shownId = data?.event_id ?? null;
 
   return (
     <main className="mt-brief">
@@ -63,6 +76,23 @@ export function BriefPane({
         )}
       </header>
 
+      {calls.length > 1 && (
+        <nav className="mt-brief__calls" aria-label="Upcoming calls">
+          {calls.map((c) => (
+            <button
+              key={c.event_id}
+              type="button"
+              className="mt-brief__call"
+              aria-pressed={c.event_id === shownId}
+              onClick={() => onPick(c.event_id)}
+            >
+              <span className="mt-brief__call-title">{c.title}</span>
+              <span className="mt-brief__call-date">{dateLabel(c.start_iso)}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+
       {indexError !== null && <p className="mt-error">Could not read the notes folder: {indexError}</p>}
       {brief.isPending && <p className="mt-hint">Reading your notes…</p>}
       {brief.isError && <p className="mt-error">{describeError(brief.error)}</p>}
@@ -73,9 +103,11 @@ export function BriefPane({
       )}
       {brief.isSuccess && data === null && (
         <p className="mt-hint">
-          {eventId === null
-            ? "No call coming up in the next 24 hours. Connect your calendar in Settings if you have not."
-            : "That event is no longer in your calendar."}
+          {eventId !== null
+            ? "That event is no longer in your calendar."
+            : calendar.isSuccess && !connected
+              ? "Your calendar is not connected. Connect it in Settings, then allow Muninn in System Settings > Privacy & Security > Calendars."
+              : "No call in the next 7 days. Brief shows events with a video link (Meet, Zoom, Teams) or invited people; solo blocks like reminders are skipped."}
         </p>
       )}
 

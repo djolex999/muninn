@@ -159,7 +159,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "list_commitments",
-            "description": "Action items from all notes. owner is `me` (the user's own, `Ja:`), `oni` (`Oni:`) or `other`; any other text matches a name in the action line.",
+            "description": "Action items from all notes. owner is `me` (the user's own, `Ja:`), `oni` (`Oni:`), `person` (a named owner, see owner_name) or `other`; any other text matches an owner_name, or a name inside an `other` line.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -328,7 +328,7 @@ fn list_commitments(ctx: &Ctx, args: &Value) -> Result<String, String> {
 
     let mut stmt = conn
         .prepare(
-            "SELECT a.owner, a.text, a.due, a.done, n.title, n.date_iso, n.path \
+            "SELECT a.owner, a.owner_name, a.text, a.due, a.done, n.title, n.date_iso, n.path \
              FROM actions a JOIN notes n ON n.path = a.note_path \
              ORDER BY a.done, a.due IS NULL, a.due, n.date_ts DESC, n.path, a.line_no",
         )
@@ -337,17 +337,19 @@ fn list_commitments(ctx: &Ctx, args: &Value) -> Result<String, String> {
         .query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, bool>(3)?,
-                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, bool>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
             ))
         })
         .map_err(db_err)?;
 
-    // `me`/`ja`, `oni`, `other` pick the column; anything else is a name inside the line.
+    // `me`/`ja`, `oni`, `other` pick the column; anything else is a name (the action's owner name,
+    // or inside an `other` line).
     let by_column = owner.map(|o| match o.to_lowercase().as_str() {
         "me" | "ja" => Ok("me"),
         "oni" | "they" => Ok("oni"),
@@ -357,7 +359,7 @@ fn list_commitments(ctx: &Ctx, args: &Value) -> Result<String, String> {
 
     let mut out = Vec::new();
     for row in rows {
-        let (row_owner, text, due, done, title, date, path) = row.map_err(db_err)?;
+        let (row_owner, owner_name, text, due, done, title, date, path) = row.map_err(db_err)?;
         let wanted = match status {
             "open" => !done,
             "done" => done,
@@ -366,7 +368,10 @@ fn list_commitments(ctx: &Ctx, args: &Value) -> Result<String, String> {
         let owner_ok = match &by_column {
             None => true,
             Some(Ok(col)) => row_owner == *col,
-            Some(Err(name)) => row_owner == "other" && text.to_lowercase().contains(name.as_str()),
+            Some(Err(name)) => match owner_name.as_deref() {
+                Some(owner_name) => owner_name.to_lowercase().contains(name.as_str()),
+                None => row_owner == "other" && text.to_lowercase().contains(name.as_str()),
+            },
         };
         if !(wanted && owner_ok) {
             continue;
@@ -377,7 +382,7 @@ fn list_commitments(ctx: &Ctx, args: &Value) -> Result<String, String> {
                 .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
                 .is_some_and(|d| d < today);
         out.push(json!({
-            "owner": row_owner, "text": text, "due": due, "done": done, "overdue": overdue,
+            "owner": row_owner, "owner_name": owner_name, "text": text, "due": due, "done": done, "overdue": overdue,
             "note_title": title, "note_date": date, "path": path,
         }));
         if out.len() == limit {
@@ -621,7 +626,11 @@ mod tests {
         assert_eq!(items(json!({"status": "all"})).len(), 3);
         assert_eq!(items(json!({"status": "all", "owner": "oni"})).len(), 1);
         assert_eq!(items(json!({"owner": "me"})).len(), 1);
-        assert_eq!(items(json!({"owner": "marko"})).len(), 1);
+        let marko = items(json!({"owner": "marko"}));
+        assert_eq!(marko.len(), 1);
+        assert_eq!((marko[0]["owner"].as_str(), marko[0]["owner_name"].as_str()), (Some("person"), Some("Marko")));
+        assert_eq!(marko[0]["text"], "Prepare the demo");
+        assert_eq!(items(json!({"owner": "demo"})).len(), 0, "the text of a person's action is not an owner");
         assert_eq!(items(json!({"status": "all", "limit": 1})).len(), 1);
         assert_eq!(call(&ctx, "list_commitments", &json!({"status": "weird"}))["isError"], true);
     }

@@ -176,6 +176,17 @@ pub const MAX_INVITED: usize = 20;
 /// Events without guests are not candidates: a "Focus" block cannot name anyone, and must not
 /// beat the real call. Attendees already exclude the user (`isCurrentUser` in calendar.rs); a
 /// blank name is dropped here. No event: empty.
+/// The calendar event running now (or starting within `INVITE_EARLY_SECS`), most overlap first:
+/// the event a recording that starts now belongs to. Unlike `brief::next_call`, an event that
+/// started an hour ago still counts while it runs.
+pub fn current_event(events: &[CalEvent], now_ts: i64) -> Option<&CalEvent> {
+    let overlap = |e: &CalEvent| e.end_ts.min(now_ts + INVITE_HORIZON_SECS) - e.start_ts.max(now_ts);
+    events
+        .iter()
+        .filter(|e| !e.all_day && e.start_ts <= now_ts + INVITE_EARLY_SECS && e.end_ts >= now_ts)
+        .max_by_key(|e| (overlap(e), std::cmp::Reverse(e.start_ts)))
+}
+
 pub fn invited_names(events: &[CalEvent], now_ts: i64) -> Vec<String> {
     let overlap = |e: &CalEvent| e.end_ts.min(now_ts + INVITE_HORIZON_SECS) - e.start_ts.max(now_ts);
     events
@@ -674,6 +685,18 @@ mod tests {
             all_day: false,
             attendees: Vec::new(),
         }
+    }
+
+    #[test]
+    fn current_event_is_the_one_running_now_not_the_next() {
+        let now = 1_800_000_000;
+        let running = event("a", now - 12 * 60);
+        let later = event("b", now + 4 * 3600);
+        let all_day = CalEvent { all_day: true, ..event("c", now - 600) };
+        let ended = CalEvent { end_ts: now - 60, ..event("d", now - 3600) };
+        let events = vec![later.clone(), all_day, ended.clone(), running];
+        assert_eq!(current_event(&events, now).map(|e| e.id.as_str()), Some("a"));
+        assert!(current_event(&[later, ended], now).is_none());
     }
 
     fn online_event(id: &str, start: i64) -> CalEvent {
