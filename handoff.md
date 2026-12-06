@@ -14,7 +14,11 @@ Lesson from today: the installed app came from the realtime branch, not main. Be
 ## Not verified (needs the signed app)
 Every M26-M29 UI, the Reminders permission dialog (if none: check entitlements.plist), a real reminder, fingerprints on a new call. From 2026-11-26, still open: Huginn chat + Auto and the graph on a real call; a review pass over 2fbe7c4..0035e1b.
 
+## In flight
+- PR https://github.com/djolex999/muninn/pull/1 open (branch pushed, not merged, no CI configured). Last commits 6b58eac, 3b89e41.
+
 ## Next session: start here
+0. Real-call check of the nudge leads (see todo.md), then merge PR #1.
 1. Walk the new screens in the installed build; name the voices on the 19:57 note (Reprocess first if "Remember this voice" is missing).
 2. People page vs the Map's person view overlap: decide whether to keep both.
 3. Djole to do (from 2026-11-26): Settings > Language to Serbian; rotate the Speechmatics key; Google in Internet Accounts; confirm the Speechmatics price.

@@ -92,3 +92,9 @@
 ## Done
 - [x] M0-M12 built and committed on build/m2-m7 (M0-M1 here, M2-M12 by headless API jobs, $39.04 total), check.sh OK, 399 tests
 - [x] Reviews A-E (Sonnet + Opus) and fix jobs 1-8; M8b calendar access button (block2 approved 2026-11-21)
+
+## Huginn nudges as suggestion leads (2026-12-06, PR djolex999/muninn#1)
+- [x] Save general-mode nudges per note id (`huginn-nudges/<id>.json`), feed them to M13 suggest as leads; tests + clippy + tsc pass (6b58eac)
+- [ ] Walk it on a real call: nudge during call -> Stop -> note written -> file exists -> Huginn suggests shows the dropped commitment; check the model really proposes it
+- [ ] Delete a note's nudge file when the note is trashed (files are tiny, low priority)
+- [ ] Merge PR #1 into main (main is far behind: ~70 commits / 85 files)
