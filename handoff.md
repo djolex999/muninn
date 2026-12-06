@@ -1,5 +1,8 @@
 # Handoff (2026-11-30, after the Windows port)
 
+## Update 2026-12-06 (merge d2a9752): main merged into PR #1
+`origin/main` (Windows port) merged into `claude/huginn-interview-listening-db8e5f`; PR #1 is MERGEABLE. clippy, 812 tests, tsc pass. Main's Windows lessons renumbered L28-L31 (this branch owns L18-L27). tokio/tokio-tungstenite/rustls sit in common deps (not macOS-only), so live code now also compiles on Windows: only the Windows CI can confirm (run Actions > windows-check manually). Not merged yet; real-call check of nudge leads still pending.
+
 ## Where we left off
 Muninn now has a Windows (beta) port on main (90d3418): system audio by WASAPI process loopback, mic-user detection from capture sessions, calendar from a secret ICS feed (rrule), moments (browser screenshots only), Windows wording, NSIS installer. Windows CI (`.github/workflows/windows-check.yml`) is green: clippy, all tests on Windows, and the installer published as the `windows-beta` prerelease. Nothing has run on a real Windows PC yet; the user is testing on another device. Plan and decisions: tasks/windows-port.md.
 
