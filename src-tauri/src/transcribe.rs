@@ -251,7 +251,18 @@ pub fn transcribe_track(
     let raw = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
-    Ok(drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw)))))
+    let segments = drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw))));
+    Ok(ekavianize_segments(segments, lang))
+}
+
+/// Normalises ijekavian words to ekavian in every segment unless the call is English.
+fn ekavianize_segments(mut segments: Vec<Segment>, lang: Language) -> Vec<Segment> {
+    if lang != Language::En {
+        for segment in &mut segments {
+            segment.text = crate::ekavian::ekavianize(&segment.text);
+        }
+    }
+    segments
 }
 
 /// Phrases Whisper is known to invent on silence or noise (YouTube subtitle residue), already in
@@ -1077,6 +1088,14 @@ mod tests {
             text: text.to_string(),
             voice: None,
         }
+    }
+
+    #[test]
+    fn ekavianize_segments_skips_english_and_rewrites_serbian_and_auto() {
+        let segs = || vec![seg(0.0, 1.0, Speaker::Me, "uvijek vidjeli")];
+        assert_eq!(ekavianize_segments(segs(), Language::En)[0].text, "uvijek vidjeli");
+        assert_eq!(ekavianize_segments(segs(), Language::Sr)[0].text, "uvek videli");
+        assert_eq!(ekavianize_segments(segs(), Language::Auto)[0].text, "uvek videli");
     }
 
     #[test]
