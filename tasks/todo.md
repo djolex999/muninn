@@ -32,7 +32,8 @@
 - [x] Huginn suggests on Game Jam (M14, 814fc48): 3 hints + 3 suggestions, all added with (predlog); 2 of 3 hints were wrong (items already in Odluke)
 - [x] Whisper junk filtered (bd7a79f, fc4cc73): "Hvala što pratite kanal", "Reklame", "Thank you for watching", date-only segments ("19. 11. 25" every 30 s), laughter/stretched sounds ("Hehehe", "uuuu"). Check the next note.
 - [x] Speaker bleed: `drop_bleed` drops Ja lines that duplicate overlapping Oni text (2f88ea1, merged 2026-11-26); check on a call without headphones
-- [ ] Few ijekavian words still slip through ("vidjeli", "podjele", "uvijek" x4 at 19:57)
+- [x] Ijekavian leftovers: `ekavianize` in `ekavian.rs`, curated whole-word table run at the end of `transcribe_track` (not En). Opus review fixes in: "dio" dropped (Spanish/Italian collision), vidio/takodjer/sljedeci added. Check on the next real call
+- [ ] ekavianize limits: base forms only (mjesta, djece, riječi stay ijekavian), live and cloud transcripts skip it
 - [x] Whisper loops fixed at the cause (41d1602): mic track gated 25 dB below its own speech level (speaker bleed at -48..-74 dBFS passed VAD, "Taka igrađa" x374); plus in-segment / split-over-segments loop filters and Romanian-letter drop (f31a31b, a00c08f), "Hvala što pratite" (b835c40)
 - [ ] Auto-scroll after Huginn suggests and the "N predlog(a) ispod" link did not move the view when the window was in the background; check once in front
 
@@ -41,9 +42,9 @@
 - [x] M16 rename after the meeting (6af23d2): works in the app (title, file, list)
 - [x] M17 English recording notice on the clipboard at Record (1cea3c0, LANG fix f65e63d); not yet tried on a call
 - [x] M18 Reprocess a finished note + Export PDF (26addae); PDF fixes 839d6d3 (whole note, title as file name), d73ae82 (summary first, no Odluke/Akcije); 19:57 reprocessed: 5 people, Nevena + Strahinja named
-- [ ] Download button for the M15 voice models: the popover only offers a download when Whisper is missing, so existing installs never get them (copied by hand 2026-11-23)
-- [ ] Voice split speed: ~4 min on a 41-min call with 6 threads; Reprocess of 19:57 took ~11 min end to end
-- [ ] Reprocess writes a fresh summary: hand-added actions and good details can drop out (19:57 lost "Ja: public speaking", added back by hand). Consider keeping non-ticked hand-added lines too
+- [x] Voice models download: popover card when Whisper+VAD are present and the two speaker models are missing, only if `separate_voices` is on; `ALL` now downloads Whisper before the optional speaker models. Not tried in the running app
+- [ ] Voice split speed: ~4 min on a 41-min call with 6 threads; Reprocess of 19:57 took ~11 min end to end. Tried 2026-12-06 (branch claude/voice-split-speed-1cf2ee, 113676d): diarization on its own thread overlapping Whisper. NOT merged: Opus review found a detached thread on cancel/error/silent track, 10 threads on CPU-only Windows Whisper, +0.5 GB peak memory on long calls, misleading diarize_s log. Retry only after adding per-stage timing logs and timing one real Reprocess
+- [x] Reprocess keeps hand-added lines: already built in M19 (a1d5b03) via `replace_note` -> `carry_ticks` + `merge_user_lines`, the item was stale
 - [x] Commitments: "Osoba N" / "Ime (Osoba N)" owners (done in M28, 5f4ead3: owner person, name in owner_name, text after the colon; tests actions::owner_forms and the index osoba test)
 - [ ] Cloud transcription option (opt-in): first compare 1-2 services on the 19:57 WAVs (Serbian quality, 5 voices, ijekavian) before building
 

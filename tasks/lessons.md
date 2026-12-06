@@ -118,3 +118,12 @@ Applies when: adding platform-specific code to Muninn.
 ## L31: GitHub artifact storage is per account, not per repo (2026-11-30)
 The installer upload failed with "Artifact storage quota has been hit" because another repo (angler) held 1.75 GB of artifacts. Release assets do not count toward that quota, so CI publishes the installer as the `windows-beta` prerelease, replaced each build.
 Applies when: a workflow uploads build outputs from a private repo on the free plan.
+
+## L32: grep the code before building from a todo item (2026-12-06)
+Three of six "open" todo items (Reprocess keeps hand-added lines, speaker bleed, Osoba N commitments owner) were already built in M19, 2f88ea1 and M28; they were never ticked. Six sessions started, three found nothing to do. Check `git log -S'symbol'` against the item's date before delegating.
+Applies when: starting work from tasks/todo.md or handoff.md.
+
+## L33: an overlap that speeds one stage can cost resources the stage was sized for (2026-12-06)
+Starting diarization at job start so it overlaps Whisper looked like a free win, but `DIARIZE_THREADS = 6` was sized for an idle CPU (Whisper is done by then), a detached thread outlives cancelled jobs, and the f32 track is held twice. Add stage timing first, then change.
+Applies when: parallelising pipeline stages in `pipeline.rs` or `voices.rs`.
+

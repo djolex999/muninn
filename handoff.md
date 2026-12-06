@@ -1,5 +1,8 @@
 # Handoff (2026-11-30, after the Windows port)
 
+## Session 2026-12-06 (open items sweep)
+Six sessions took the open todo items. Three were already built (Reprocess keeps hand-added lines, speaker bleed, Osoba N owners) and are ticked. Built and merged on `claude/muninn-remaining-work-cfd741` (base a229020): the speaker-model download card (Whisper downloads first now) and `ekavianize` (ekavian.rs), both Opus-reviewed and fixed; check.sh OK, 19 tests in ekavian/models pass. Not merged: `claude/voice-split-speed-1cf2ee` (see todo). The installed app was not rebuilt; neither change was tried in the running app. Merge this branch into main when ready.
+
 ## Where we left off
 Muninn now has a Windows (beta) port on main (90d3418): system audio by WASAPI process loopback, mic-user detection from capture sessions, calendar from a secret ICS feed (rrule), moments (browser screenshots only), Windows wording, NSIS installer. Windows CI (`.github/workflows/windows-check.yml`) is green: clippy, all tests on Windows, and the installer published as the `windows-beta` prerelease. Nothing has run on a real Windows PC yet; the user is testing on another device. Plan and decisions: tasks/windows-port.md.
 
