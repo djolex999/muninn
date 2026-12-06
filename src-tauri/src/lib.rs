@@ -20,6 +20,7 @@ mod commands;
 mod consent;
 mod controller;
 mod detect;
+mod ekavian;
 mod entities;
 mod error;
 mod index;

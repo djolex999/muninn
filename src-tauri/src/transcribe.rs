@@ -251,7 +251,13 @@ pub fn transcribe_track(
     let raw = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
-    Ok(drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw)))))
+    let mut segments = drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw))));
+    if lang != Language::En {
+        for segment in &mut segments {
+            segment.text = crate::ekavian::ekavianize(&segment.text);
+        }
+    }
+    Ok(segments)
 }
 
 /// Phrases Whisper is known to invent on silence or noise (YouTube subtitle residue), already in
