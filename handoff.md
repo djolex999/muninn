@@ -22,3 +22,5 @@ Every M26-M29 UI, the Reminders permission dialog (if none: check entitlements.p
 
 ## Update 2026-12-06 (branch claude/huginn-interview-listening-db8e5f, commit aa2c5ff)
 Two Huginn fixes from a live call review: (1) the pasted reference (CV etc.) goes to Huginn only in interview calls or when edited during the current recording (`reference_applies`, `touch_reference`); (2) general-mode nudges no longer repeat (prompt rule + `repeats_earlier` word-overlap guard in huginn.rs). tsc, clippy, targeted tests pass; not verified on a real call. Nothing pushed.
+
+Third fix: general-mode nudges no longer open with "Jeste:" / "Da,". The trigger in `live_nudge_at` is now a statement, not a yes/no question, and `strip_nudge_opener` strips a leftover opener ("Da li ..." untouched). Tests, clippy, tsc pass; not verified on a real call.

@@ -2029,6 +2029,25 @@ pub fn repeats_earlier(text: &str, history: &[ChatTurn]) -> bool {
     })
 }
 
+/// Drops a leading "Jeste" / "Da" (followed by punctuation) from a nudge and capitalises what is left:
+/// the model sometimes answers the trigger as if it were a yes/no question. "Da li ..." and words like
+/// "Dakle" or "Datum" are left alone. May return an empty string.
+pub fn strip_nudge_opener(text: &str) -> String {
+    let text = text.trim();
+    let word_end = text.find(|c: char| !c.is_alphabetic()).unwrap_or(text.len());
+    let (word, rest) = text.split_at(word_end);
+    let is_opener = matches!(word.to_lowercase().as_str(), "jeste" | "da");
+    if !is_opener || !rest.starts_with([',', ':', ';', '.', '!', '-']) {
+        return text.to_owned();
+    }
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '.' | '!' | '-'));
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// Huginn looks at the call on his own. `Ok(None)`: nothing worth saying.
 pub async fn live_nudge(
     settings: &Settings,
@@ -2054,9 +2073,9 @@ async fn live_nudge_at(
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
     let system = format!("{}\n\n{LIVE_NUDGE_RULES}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name));
-    let message = build_chat_message(ctx, &settings.vocabulary, "(Ništa te nisam pitao. Da li je sada nešto vredno da mi šapneš?)");
+    let message = build_chat_message(ctx, &settings.vocabulary, "(Ništa te nisam pitao. Ako imaš nešto vredno da mi šapneš, reci to odmah, bez uvoda; ako nemaš, odgovori NIŠTA.)");
     let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
-    let text = strip_think(&reply.text).trim().to_owned();
+    let text = strip_nudge_opener(strip_think(&reply.text).trim());
     if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) || repeats_earlier(&text, history) {
         // Still billed: the caller counts the tokens.
         return Ok(Some(ChatReply { text: String::new(), input_tokens: reply.input_tokens, output_tokens: reply.output_tokens }));
@@ -3889,6 +3908,17 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         assert!(!is_nothing("Pitaj za rok."));
         assert!(LIVE_NUDGE_RULES.ends_with(NUDGE_NOTHING));
         assert!(!LIVE_NUDGE_RULES.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn nudge_opener_is_stripped() {
+        assert_eq!(strip_nudge_opener("Jeste: pitaj za rok."), "Pitaj za rok.");
+        assert_eq!(strip_nudge_opener("da, jedna stvar: cena"), "Jedna stvar: cena");
+        assert_eq!(strip_nudge_opener("Da li su pominjali rok?"), "Da li su pominjali rok?");
+        assert_eq!(strip_nudge_opener("Dakle, rok je petak."), "Dakle, rok je petak.");
+        assert_eq!(strip_nudge_opener("Datum još nije potvrđen."), "Datum još nije potvrđen.");
+        assert_eq!(strip_nudge_opener("Da."), "");
+        assert!(is_nothing(&strip_nudge_opener("Da, NIŠTA")));
     }
 
     #[test]
