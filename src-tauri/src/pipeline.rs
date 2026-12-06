@@ -435,6 +435,9 @@ struct Shared {
     /// The calendar invite's names per `me_path` (M24), set before the job is queued and kept so a
     /// `reprocess` of the same recording (a failed job) summarizes with them again.
     invited: Mutex<HashMap<PathBuf, Vec<String>>>,
+    /// Huginn's live nudges per `me_path`, set at Stop and taken once the note is written (kept
+    /// until then so a `reprocess` of a failed job still has them).
+    nudges: Mutex<HashMap<PathBuf, Vec<huginn::NudgeNote>>>,
 }
 
 impl Shared {
@@ -446,6 +449,7 @@ impl Shared {
             last: Mutex::new(None),
             kinds: Mutex::new(HashMap::new()),
             invited: Mutex::new(HashMap::new()),
+            nudges: Mutex::new(HashMap::new()),
             replacements: Mutex::new(HashMap::new()),
             notices: Mutex::new(HashMap::new()),
         }
@@ -528,6 +532,18 @@ impl Pipeline {
                 map.remove(&me_path);
             } else {
                 map.insert(me_path, names);
+            }
+        }
+    }
+
+    /// Remembers Huginn's live nudges for the recording at `me_path`; they are saved under the
+    /// note's id when its note is written. No nudges clears the entry.
+    pub fn set_nudges(&self, me_path: PathBuf, nudges: Vec<huginn::NudgeNote>) {
+        if let Ok(mut map) = self.shared.nudges.lock() {
+            if nudges.is_empty() {
+                map.remove(&me_path);
+            } else {
+                map.insert(me_path, nudges);
             }
         }
     }
@@ -862,6 +878,14 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
                 match crate::voice_store::sidecar_dir(app) {
                     Ok(dir) => crate::voice_store::save_for_note(&dir, &path, fingerprints.borrow().as_ref()),
                     Err(e) => eprintln!("voice fingerprints not saved: {e}"),
+                }
+            }
+            // Huginn's live nudges, under the same id (only a fresh meeting has any).
+            let nudges = shared.nudges.lock().ok().and_then(|mut m| m.remove(&job.me_path));
+            if let Some(nudges) = nudges {
+                match huginn::nudge_dir(app) {
+                    Ok(dir) => huginn::save_nudges(&dir, &path, &nudges),
+                    Err(e) => eprintln!("huginn nudges not saved: {e}"),
                 }
             }
             if let Some(notice) = notepad_notice(job) {

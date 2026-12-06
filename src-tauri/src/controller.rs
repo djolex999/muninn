@@ -421,6 +421,7 @@ async fn stop_session(
         };
         if kind == SessionKind::Meeting {
             state.pipeline.set_invited(PathBuf::from(&result.me_path), take_invited(session_id));
+            state.pipeline.set_nudges(PathBuf::from(&result.me_path), state.live_ask.nudge_leads());
         }
         result = queue_note(result, kind, |r| {
             state.pipeline.enqueue(

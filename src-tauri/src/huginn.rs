@@ -983,6 +983,7 @@ questions: najviše 3 pitanja za praznu sekciju, najviše 2 za sekciju koja već
 Ako sekcija već ima stavke (poruka ih navodi), predloži samo NOVE stavke koje su utemeljene u transkriptu i nisu već u sekciji. Ne ponavljaj postojeće, ni drugim rečima.
 followup: jedan kratak mejl, draft spreman za slanje, na jeziku sastanka, ili null. Traži se samo ako je sekcija prazna.
 hints: najviše 3 kratke primedbe koje se NE upisuju u belešku, na primer akcija bez roka iako je rok pomenut, ista akcija navedena i za Ja i za Oni, odluka iz transkripta koje nema u Odlukama. Jedna rečenica svaka, ili prazna lista.
+Ako poruka ima odeljak "Šta je Huginn primetio uživo", to su samo tragovi koje proveravaš u transkriptu, nikad činjenice: predloži ono što transkript potvrđuje ili što je jasno obaveza ili otvoreno pitanje, a ostalo preskoči.
 Predlozi se traže samo za sekcije navedene u poruci; za ostale vrati praznu listu, odnosno null."#;
 
 const SUGGEST_MAX_EACH: usize = 3;
@@ -992,6 +993,94 @@ const SUGGEST_MAX_HINTS: usize = 3;
 const SUGGEST_MAX_CHARS: usize = 4000;
 /// Added to an accepted suggestion so it is never mistaken for something said in the meeting.
 pub const SUGGESTION_MARK: &str = "(predlog)";
+
+/// Most live nudges kept for the suggestions step, and the longest one.
+pub const NUDGE_LEADS_MAX: usize = 30;
+const NUDGE_LEAD_MAX_CHARS: usize = 400;
+
+/// Something Huginn said on his own during a call (general mode only; an interview answer is
+/// not a commitment). Kept after the call as a lead for the suggestions step, never as a fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NudgeNote {
+    pub text: String,
+    /// Recording time when it was said.
+    pub at_ms: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NudgeFile {
+    version: u32,
+    nudges: Vec<NudgeNote>,
+}
+
+/// `<app data>/huginn-nudges`: one `<note id>.json` per call. Outside the vault, and keyed by the
+/// frontmatter `id`, which a rename and a reprocess keep (the same reason as the voice sidecars).
+pub fn nudge_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    use tauri::Manager;
+    Ok(app.path().app_data_dir().map_err(AppError::io)?.join("huginn-nudges"))
+}
+
+/// `<dir>/<id>.json` for an id of the contract's shape; the id is hand-editable, anything else
+/// gets `None` so it can never name a file outside `dir`.
+fn nudge_file(dir: &Path, id: &str) -> Option<PathBuf> {
+    let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    ok.then(|| dir.join(format!("{id}.json")))
+}
+
+/// The nudges saved for the note with this `id`; empty when none were saved or the file is
+/// unreadable.
+pub fn read_nudges(dir: &Path, id: &str) -> Vec<NudgeNote> {
+    nudge_file(dir, id)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<NudgeFile>(&t).ok())
+        .map(|f| f.nudges)
+        .unwrap_or_default()
+}
+
+/// Saves `nudges` under the id of the note at `note_path`. Nothing to save leaves any earlier
+/// file alone (a reprocess has no live chat). A failure is logged and never costs the note.
+pub fn save_nudges(dir: &Path, note_path: &Path, nudges: &[NudgeNote]) {
+    if nudges.is_empty() {
+        return;
+    }
+    let result = (|| -> Result<(), AppError> {
+        let text = std::fs::read_to_string(note_path)
+            .map_err(|e| AppError::io(format!("{}: {e}", note_path.display())))?;
+        let id = notes::parse_note_loose(&text)?.meta.id;
+        let path = nudge_file(dir, &id).ok_or_else(|| AppError::Note {
+            message: format!("`{id}` is not a usable note id"),
+        })?;
+        std::fs::create_dir_all(dir).map_err(|e| AppError::io(format!("{}: {e}", dir.display())))?;
+        let body = serde_json::to_string(&NudgeFile { version: 1, nudges: nudges.to_vec() })
+            .map_err(|e| AppError::Internal { message: e.to_string() })?;
+        notes::write_atomic(&path, &body)
+    })();
+    if let Err(e) = result {
+        eprintln!("huginn nudges not saved: {e}");
+    }
+}
+
+/// The labeled block for the suggest message; empty when there are no nudges, so the message is
+/// then exactly what it was before.
+fn nudge_block(nudges: &[NudgeNote]) -> String {
+    let lines: Vec<String> = nudges
+        .iter()
+        .filter(|n| !n.text.trim().is_empty())
+        .take(NUDGE_LEADS_MAX)
+        .map(|n| {
+            let one_line = n.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text: String = one_line.chars().take(NUDGE_LEAD_MAX_CHARS).collect();
+            format!("- [{}] {text}", crate::transcribe::fmt_ts(f64::from(n.at_ms) / 1000.0))
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nŠta je Huginn primetio uživo (pomoćnik je pratio razgovor; ovo su tragovi za proveru, ne činjenice). Proveri svaki u transkriptu i predloži samo ono što transkript potvrđuje ili što je jasno obaveza ili otvoreno pitanje; ako ne stoji u transkriptu, preskoči. I dalje ne ponavljaj stavke koje su već u sekciji i drži se najvećeg broja stavki:\n{}",
+        lines.join("\n")
+    )
+}
 
 /// The three summary sections a suggestion can go into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
@@ -1220,6 +1309,7 @@ pub fn build_suggest_message(
     today: NaiveDate,
     in_person: bool,
     wanted: &[Ask],
+    nudges: &[NudgeNote],
 ) -> String {
     let mut msg = base_message(title, transcript, vocabulary, today);
     if in_person {
@@ -1236,6 +1326,7 @@ pub fn build_suggest_message(
             ));
         }
     }
+    msg.push_str(&nudge_block(nudges));
     let names: Vec<&str> = wanted.iter().map(|a| a.section.asks_for()).collect();
     msg.push_str(&format!("\n\nPredlozi se traže samo za: {}.", names.join(", ")));
     msg
@@ -1248,8 +1339,9 @@ pub async fn suggest_for_note(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     note_path: &Path,
+    nudge_dir: Option<&Path>,
 ) -> Result<Suggestions, AppError> {
-    suggest_for_note_at(CLAUDE_BASE_URL, settings, key_lookup, note_path).await
+    suggest_for_note_at(CLAUDE_BASE_URL, settings, key_lookup, note_path, nudge_dir).await
 }
 
 async fn suggest_for_note_at(
@@ -1257,6 +1349,7 @@ async fn suggest_for_note_at(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     note_path: &Path,
+    nudge_dir: Option<&Path>,
 ) -> Result<Suggestions, AppError> {
     let path = note_inside(&settings.notes_dir()?, note_path)?;
     let text = std::fs::read_to_string(&path)
@@ -1284,6 +1377,7 @@ async fn suggest_for_note_at(
         date,
         note.meta.mode.as_deref() == Some("in_person"),
         &wanted,
+        &nudge_dir.map(|d| read_nudges(d, &note.meta.id)).unwrap_or_default(),
     );
     let reply =
         summarize_with_at(claude_base_url, settings, key_lookup, SUGGEST_SYSTEM_PROMPT, &message).await?;
@@ -2293,7 +2387,7 @@ mod tests {
         );
         assert_eq!(build_user_message("T", transcript, &[], day(), &[], &[]), expected);
         assert!(expected.contains("Vlasnika akcije piši samo kao \"Ja:\" ili \"Oni:\", nikad imenom osobe."));
-        let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
+        let suggest = build_suggest_message("T", transcript, &[], day(), false, &[], &[]);
         assert!(suggest.contains(OWNER_HINT), "suggest keeps the old hint too");
         assert!(!suggest.contains("Osoba N"));
     }
@@ -2309,7 +2403,7 @@ mod tests {
         assert!(!hint.contains("\"Oni:\""), "it replaces the Ja/Oni hint instead of contradicting it");
         let summary = build_user_message("T", transcript, &[], day(), &[], &[]);
         assert!(summary.ends_with(&format!("{hint}{}", summary_length_rule(transcript))));
-        let suggest = build_suggest_message("T", transcript, &[], day(), false, &[]);
+        let suggest = build_suggest_message("T", transcript, &[], day(), false, &[], &[]);
         assert!(suggest.contains(&hint) && !suggest.contains(OWNER_HINT));
     }
 
@@ -3604,7 +3698,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let body = format!(r#"{{"content":[{{"type":"text","text":"{reply}"}}]}}"#);
         let (url, rx) = fake_server(200, &body);
         let key = || Ok(Some("sk-k".to_owned()));
-        let out = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        let out = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
         assert_eq!(
             out,
             Suggestions {
@@ -3626,7 +3720,8 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
                 &[],
                 NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(),
                 false,
-                &wanted
+                &wanted,
+                &[]
             )
         );
         // The filled Akcije are sent so the model does not repeat them; Follow-up is not asked.
@@ -3647,13 +3742,13 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let body = format!(r#"{{"content":[{{"type":"text","text":"{reply}"}}]}}"#);
         let (url, rx) = fake_server(200, &body);
         let key = || Ok(Some("sk-k".to_owned()));
-        let out = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path)).unwrap();
+        let out = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
         assert_eq!(out.followup, None);
         let msg = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
         assert!(msg.ends_with("Predlozi se traže samo za: akcije, otvorena pitanja."));
         // No summary sections at all: nothing listens here, a request would fail.
         std::fs::write(&path, note_text("## Sažetak\n\nX.")).unwrap();
-        let none = block_on(suggest_for_note_at("http://127.0.0.1:9", &settings_in(&dir), &|| Ok(None), &path)).unwrap();
+        let none = block_on(suggest_for_note_at("http://127.0.0.1:9", &settings_in(&dir), &|| Ok(None), &path, None)).unwrap();
         assert_eq!(none, Suggestions::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3677,6 +3772,78 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     }
 
     #[test]
+    fn saved_nudges_reach_the_suggest_message_and_none_or_empty_changes_nothing() {
+        let dir = temp_dir("suggest-nudges");
+        let path = dir.join("2026-11-17 1405 Rivian prep.md");
+        let text = note_text(SOME_FILLED);
+        std::fs::write(&path, &text).unwrap();
+        let id = notes::parse_note_loose(&text).unwrap().meta.id;
+        let nudges = dir.join("nudges");
+        let wanted = asked_sections(&text).unwrap();
+        let build = |n: &[NudgeNote]| {
+            build_suggest_message("Rivian prep", TRANSCRIPT, &[], NaiveDate::from_ymd_opt(2026, 11, 17).unwrap(), false, &wanted, n)
+        };
+        let key = || Ok(Some("sk-k".to_owned()));
+        let sent_message = |nudge_dir: Option<&Path>| {
+            let body = r#"{"content":[{"type":"text","text":"{\"actions\": [], \"questions\": [], \"followup\": null, \"hints\": []}"}]}"#;
+            let (url, rx) = fake_server(200, body);
+            block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path, nudge_dir)).unwrap();
+            rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned()
+        };
+        let before = build(&[]);
+        assert!(!before.contains("Huginn primetio"));
+        // No directory, a directory without a file, and an empty file: the message is unchanged.
+        assert_eq!(sent_message(None), before);
+        assert_eq!(sent_message(Some(&nudges)), before);
+        std::fs::create_dir_all(&nudges).unwrap();
+        std::fs::write(nudges.join(format!("{id}.json")), r#"{"version":1,"nudges":[]}"#).unwrap();
+        assert_eq!(sent_message(Some(&nudges)), before);
+        // A saved nudge is a labeled lead, before the closing line, and the rest is as before.
+        let lead = NudgeNote { text: "Pitanje za crash course\nje ostalo na tebi.".into(), at_ms: 754_000 };
+        save_nudges(&nudges, &path, std::slice::from_ref(&lead));
+        let with = sent_message(Some(&nudges));
+        assert_eq!(with, build(std::slice::from_ref(&lead)));
+        assert!(with.contains("Šta je Huginn primetio uživo"));
+        assert!(with.contains("- [12:34] Pitanje za crash course je ostalo na tebi."));
+        assert!(with.ends_with("Predlozi se traže samo za: akcije, otvorena pitanja."));
+        assert!(with.starts_with(before.trim_end_matches("\n\nPredlozi se traže samo za: akcije, otvorena pitanja.")));
+        assert!(!with.contains('\u{2014}'));
+        // Reading never writes the note.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saved_nudges_round_trip_and_follow_the_note_through_a_rename() {
+        let dir = temp_dir("nudges-rename");
+        let path = dir.join("2026-11-17 1405 Rivian prep.md");
+        let text = note_text(SOME_FILLED);
+        std::fs::write(&path, &text).unwrap();
+        let id = notes::parse_note_loose(&text).unwrap().meta.id;
+        let store = dir.join("huginn-nudges");
+        let kept = vec![
+            NudgeNote { text: "Ja: pošalji ponudu".into(), at_ms: 1_000 },
+            NudgeNote { text: "Pitanje o ceni je otvoreno".into(), at_ms: 61_000 },
+        ];
+        save_nudges(&store, &path, &kept);
+        assert_eq!(read_nudges(&store, &id), kept);
+        // Nothing to save leaves the earlier file alone (a reprocess has no live chat).
+        save_nudges(&store, &path, &[]);
+        assert_eq!(read_nudges(&store, &id), kept);
+        // A rename changes the file name and path, not the id: the nudges are still found.
+        let renamed = crate::meetings::rename_note_in(&dir, &path, "Potpuno drugi naslov").unwrap();
+        assert_ne!(renamed.old, renamed.new);
+        let after = notes::parse_note_loose(&std::fs::read_to_string(&renamed.new).unwrap()).unwrap();
+        assert_eq!(after.meta.id, id);
+        assert_eq!(read_nudges(&store, &after.meta.id), kept);
+        // An unusable id names no file; a missing or broken file reads as no nudges.
+        assert!(read_nudges(&store, "../x").is_empty());
+        std::fs::write(store.join(format!("{id}.json")), "not json").unwrap();
+        assert!(read_nudges(&store, &id).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn suggest_for_note_bad_json_is_an_error_and_the_note_is_untouched() {
         let dir = temp_dir("suggest-bad");
         let path = dir.join("2026-11-17 1405 Rivian prep.md");
@@ -3684,7 +3851,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         std::fs::write(&path, &text).unwrap();
         let (url, _rx) = fake_server(200, r#"{"content":[{"type":"text","text":"Evo predloga: nema"}]}"#);
         let key = || Ok(Some("sk-k".to_owned()));
-        let err = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path)).unwrap_err();
+        let err = block_on(suggest_for_note_at(&url, &settings_in(&dir), &key, &path, None)).unwrap_err();
         assert!(matches!(err, AppError::Summarize { .. }));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(&dir).unwrap();

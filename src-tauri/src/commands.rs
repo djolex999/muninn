@@ -318,11 +318,14 @@ pub async fn rerun_summary(
 #[tauri::command]
 #[specta::specta]
 pub async fn suggest_for_note(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Suggestions, AppError> {
     let settings = state.settings_snapshot();
-    huginn::suggest_for_note(&settings, &keychain::get_key, &PathBuf::from(path)).await
+    // No app data dir only means no live leads; the suggestions still run.
+    let nudges = huginn::nudge_dir(&app).ok();
+    huginn::suggest_for_note(&settings, &keychain::get_key, &PathBuf::from(path), nudges.as_deref()).await
 }
 
 /// "Ask Muninn": one question over all notes. The notes are found in the index (no model), then

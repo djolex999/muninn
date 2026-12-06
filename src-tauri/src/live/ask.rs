@@ -68,6 +68,9 @@ pub struct LiveChat {
 struct Kept {
     items: Vec<LiveItem>,
     chat: Vec<ChatTurn>,
+    /// What Huginn said on his own in a general look (never an interview answer): kept after the
+    /// call as leads for the suggestions step. Apart from `chat`, so chat trimming never drops one.
+    nudge_leads: Vec<huginn::NudgeNote>,
     /// Start of the newest live line Huginn has already looked at on his own.
     nudged_until_ms: u32,
     /// Session time of Huginn's last look on his own (general mode: one per `NUDGE_EVERY_MS`).
@@ -152,7 +155,8 @@ impl LiveAsk {
     }
 
     /// Keeps what Huginn said on his own (`None`: he stayed quiet) and its cost.
-    fn record_nudge(&self, generation: u64, said: Option<ChatTurn>, input_tokens: u32, output_tokens: u32, looked_until_ms: u32) {
+    /// `lead`: a general look, whose words may be a commitment worth proposing after the call.
+    fn record_nudge(&self, generation: u64, said: Option<ChatTurn>, lead: bool, input_tokens: u32, output_tokens: u32, looked_until_ms: u32) {
         let mut k = self.kept();
         if k.generation != generation {
             return;
@@ -161,6 +165,9 @@ impl LiveAsk {
         k.output_tokens += u64::from(output_tokens);
         k.nudged_until_ms = k.nudged_until_ms.max(looked_until_ms);
         if let Some(t) = said {
+            if lead && k.nudge_leads.len() < huginn::NUDGE_LEADS_MAX {
+                k.nudge_leads.push(huginn::NudgeNote { text: t.text.clone(), at_ms: t.at_ms });
+            }
             k.chat.push(t);
             let extra = k.chat.len().saturating_sub(KEEP_CHAT);
             k.chat.drain(..extra);
@@ -203,6 +210,11 @@ impl LiveAsk {
 
     fn nudged_until_ms(&self) -> u32 {
         self.kept().nudged_until_ms
+    }
+
+    /// The general-mode nudges of this recording, for saving with its note.
+    pub fn nudge_leads(&self) -> Vec<huginn::NudgeNote> {
+        self.kept().nudge_leads.clone()
     }
 
     pub fn chat_history(&self) -> Vec<ChatTurn> {
@@ -460,7 +472,7 @@ async fn nudge_interview(app: &AppHandle, mut ctx: LiveContext, generation: u64)
     let said = (!r.text.is_empty())
         .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
     let spoke = said.is_some();
-    state.live_ask.record_nudge(generation, said, r.input_tokens, r.output_tokens, until);
+    state.live_ask.record_nudge(generation, said, false, r.input_tokens, r.output_tokens, until);
     if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
         eprintln!("live chat event: {e}");
     }
@@ -506,7 +518,7 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
     let said = (!r.text.is_empty())
         .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
     let spoke = said.is_some();
-    state.live_ask.record_nudge(generation, said, r.input_tokens, r.output_tokens, until);
+    state.live_ask.record_nudge(generation, said, true, r.input_tokens, r.output_tokens, until);
     if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(&app) {
         eprintln!("live chat event: {e}");
     }
@@ -601,12 +613,24 @@ mod tests {
         assert_eq!(new_talk(&lines, 5_000), (1, 9_000));
         assert_eq!(new_talk(&lines, 9_000), (0, 9_000), "nothing new");
         let ask = LiveAsk::default();
-        ask.record_nudge(0, None, 500, 3, 9_000);
+        ask.record_nudge(0, None, true, 500, 3, 9_000);
         assert_eq!(ask.nudged_until_ms(), 9_000);
         assert!(ask.chat_history().is_empty(), "staying quiet adds no turn");
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "but it is counted");
         ask.reset();
         assert_eq!(ask.nudged_until_ms(), 0);
+    }
+
+    #[test]
+    fn only_general_nudges_are_kept_as_leads_and_a_new_recording_clears_them() {
+        let ask = LiveAsk::default();
+        let said = |text: &str, at_ms| Some(ChatTurn { role: ChatRole::Huginn, text: text.to_owned(), at_ms, proactive: true });
+        ask.record_nudge(0, said("Ja: pošalji ponudu", 5_000), true, 1, 1, 5_000);
+        ask.record_nudge(0, said("Odgovor za intervju", 6_000), false, 1, 1, 6_000);
+        assert_eq!(ask.chat_history().len(), 2, "both are in the chat");
+        assert_eq!(ask.nudge_leads(), [huginn::NudgeNote { text: "Ja: pošalji ponudu".to_owned(), at_ms: 5_000 }]);
+        ask.reset();
+        assert!(ask.nudge_leads().is_empty());
     }
 
     fn line(speaker: &str, start_ms: u32, text: &str) -> crate::live::worker::LiveLine {
@@ -666,7 +690,7 @@ mod tests {
         ask.reset();
         let t = |role, text: &str| ChatTurn { role, text: text.to_owned(), at_ms: 3_600_000, proactive: true };
         ask.record_chat(old, t(ChatRole::User, "q"), t(ChatRole::Huginn, "a"), 1_000, 100);
-        ask.record_nudge(old, Some(t(ChatRole::Huginn, "late")), 1_000, 100, 3_600_000);
+        ask.record_nudge(old, Some(t(ChatRole::Huginn, "late")), true, 1_000, 100, 3_600_000);
         assert!(ask.chat_history().is_empty());
         assert_eq!(ask.nudged_until_ms(), 0, "a late look does not silence Auto in the new call");
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd.abs() < f64::EPSILON);
