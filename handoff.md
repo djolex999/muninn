@@ -19,3 +19,6 @@ Every M26-M29 UI, the Reminders permission dialog (if none: check entitlements.p
 2. People page vs the Map's person view overlap: decide whether to keep both.
 3. Djole to do (from 2026-11-26): Settings > Language to Serbian; rotate the Speechmatics key; Google in Internet Accounts; confirm the Speechmatics price.
 4. Merge this branch into main once the walk-through passes.
+
+## Update 2026-12-06 (branch claude/huginn-interview-listening-db8e5f, commit aa2c5ff)
+Two Huginn fixes from a live call review: (1) the pasted reference (CV etc.) goes to Huginn only in interview calls or when edited during the current recording (`reference_applies`, `touch_reference`); (2) general-mode nudges no longer repeat (prompt rule + `repeats_earlier` word-overlap guard in huginn.rs). tsc, clippy, targeted tests pass; not verified on a real call. Nothing pushed.
