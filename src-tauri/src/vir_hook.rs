@@ -12,6 +12,7 @@
 //! guess, which is why it is a setting.
 
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -40,8 +41,12 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The startup retry waits this long so launch stays quick.
 const STARTUP_RETRY_DELAY: Duration = Duration::from_secs(30);
 const ERROR_TEXT_CHARS: usize = 500;
+// The login-shell lookup runs on unix only; the parser stays tested everywhere.
+#[cfg_attr(not(unix), allow(dead_code))]
 const VIR_MARK: &str = "__MUNINN_VIR__";
+#[cfg_attr(not(unix), allow(dead_code))]
 const PATH_MARK: &str = "__MUNINN_PATH__";
+#[cfg(unix)]
 const DETECT_SCRIPT: &str =
     r#"printf '__MUNINN_VIR__%s\n__MUNINN_PATH__%s\n' "$(command -v vir)" "$PATH""#;
 
@@ -58,6 +63,7 @@ pub struct Detected {
 /// Reads only the marked lines: rc files may print anything. The marker is searched inside the
 /// line, so output that had no trailing newline before ours does not hide it. `command -v` can
 /// also print an alias or function text, so only an absolute path counts as `vir`.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn parse_login_shell_output(out: &str) -> Detected {
     let marked = |mark: &str| {
         out.lines()
@@ -72,6 +78,7 @@ pub fn parse_login_shell_output(out: &str) -> Detected {
 
 /// Runs `zsh -lic` once (about half a second) with a timeout. A hang, a missing shell or an
 /// error gives an empty result: detection failing must never be more than "not found".
+#[cfg(unix)]
 pub fn detect_login_shell(timeout: Duration) -> Detected {
     let args = ["-lic".to_owned(), DETECT_SCRIPT.to_owned()];
     match exec(Path::new("/bin/zsh"), &args, None, timeout) {
@@ -81,6 +88,12 @@ pub fn detect_login_shell(timeout: Duration) -> Detected {
             Detected::default()
         }
     }
+}
+
+/// No login-shell lookup off Unix: `vir` is reported as not found, so the hand-over stays off.
+#[cfg(not(unix))]
+pub fn detect_login_shell(_timeout: Duration) -> Detected {
+    Detected::default()
 }
 
 // ---------- command building ----------
@@ -136,8 +149,14 @@ pub fn check_template(template: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 fn is_executable_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file())
 }
 
 fn find_in_path(word: &str, path: &str) -> Option<PathBuf> {
@@ -221,6 +240,7 @@ struct Exited {
 /// Spawns without a shell, stdin null, output captured on reader threads (a full pipe cannot
 /// stall the child), killed after `timeout`. A grandchild that keeps a pipe open cannot hold us
 /// up: the readers are given 2 s after the exit and then abandoned.
+#[cfg(unix)]
 fn exec(
     program: &Path,
     args: &[String],
@@ -815,6 +835,7 @@ mod tests {
         assert_eq!(args, ["ingest", "--source", "muninn", "/n/a.md"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn another_bare_word_is_found_in_the_detected_path() {
         let (prog, args) = build_command("echo {file}", Path::new("/n/a.md"), &detected()).unwrap();
@@ -898,6 +919,7 @@ mod tests {
         Detected::default()
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_ok_and_error() {
         assert_eq!(run("/usr/bin/true {file}", Path::new("/x"), &none(), SECS), Ok(()));
@@ -911,6 +933,7 @@ mod tests {
         assert!(e.contains("could not start /no/such/program"), "{e}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_kills_a_slow_child_on_timeout() {
         let start = Instant::now();
@@ -919,6 +942,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(4), "the child was not killed");
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_passes_the_file_as_one_argument() {
         for name in ["/tmp/plain.md", "/tmp/with space; and 'quotes'.md"] {
@@ -927,6 +951,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failure_carries_the_stderr_text_cut_to_500_chars() {
         let long = "e".repeat(800);
@@ -938,6 +963,7 @@ mod tests {
         assert_eq!(e, "only-stdout", "stdout is the fallback");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_detected_path_reaches_the_child() {
         let d = Detected { vir: None, path: Some("/some/dir:/usr/bin".to_owned()) };

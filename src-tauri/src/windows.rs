@@ -108,14 +108,27 @@ const PROMPT_MARGIN: f64 = 12.0;
 /// Clear of the menu bar on every Mac (the notch models are the tallest, about 38 pt).
 const PROMPT_TOP: f64 = 44.0;
 
-/// Top right of the primary display, in logical points.
-fn prompt_position(app: &AppHandle, width: f64) -> (f64, f64) {
+/// Where the prompt's top-left corner goes inside `area` (x, y, width, height, logical points):
+/// the right edge, under the menu bar (`at_bottom` false, macOS) or above the taskbar at the
+/// bottom (`at_bottom` true, Windows; `area` is then the work area, which excludes the taskbar).
+fn prompt_origin(area: (f64, f64, f64, f64), width: f64, height: f64, at_bottom: bool) -> (f64, f64) {
+    let (x, y, w, h) = area;
+    let top = if at_bottom { y + h - height - PROMPT_MARGIN } else { y + PROMPT_TOP };
+    (x + w - width - PROMPT_MARGIN, top)
+}
+
+/// Top right of the primary display on macOS, bottom right above the taskbar on Windows.
+fn prompt_position(app: &AppHandle, width: f64, height: f64) -> (f64, f64) {
     match app.primary_monitor() {
         Ok(Some(monitor)) => {
             let scale = monitor.scale_factor();
-            let origin = monitor.position().to_logical::<f64>(scale);
-            let size = monitor.size().to_logical::<f64>(scale);
-            (origin.x + size.width - width - PROMPT_MARGIN, origin.y + PROMPT_TOP)
+            #[cfg(windows)]
+            let (pos, size) = (monitor.work_area().position, monitor.work_area().size);
+            #[cfg(not(windows))]
+            let (pos, size) = (*monitor.position(), *monitor.size());
+            let origin = pos.to_logical::<f64>(scale);
+            let size = size.to_logical::<f64>(scale);
+            prompt_origin((origin.x, origin.y, size.width, size.height), width, height, cfg!(windows))
         }
         _ => (PROMPT_MARGIN, PROMPT_TOP),
     }
@@ -130,7 +143,7 @@ pub fn open_prompt(app: &AppHandle) -> Result<(), AppError> {
         return window.show().map_err(window_err);
     }
     let (width, height) = PROMPT_SIZE;
-    let (x, y) = prompt_position(app, width);
+    let (x, y) = prompt_position(app, width, height);
     WebviewWindowBuilder::new(app, PROMPT_LABEL, WebviewUrl::App("index.html".into()))
         .title("Muninn")
         .inner_size(width, height)
@@ -222,6 +235,20 @@ mod tests {
         assert!(!notepad_on_top(Some(SessionKind::Idea)));
         assert!(!notepad_on_top(Some(SessionKind::Clip)));
         assert!(!notepad_on_top(None), "after Stop it is a normal window again");
+    }
+
+    #[test]
+    fn the_prompt_sits_top_right_under_the_menu_bar_on_macos() {
+        // 1440x900 pt screen: x = 1440 - 380 - 12, y = 44 (what the old code computed).
+        assert_eq!(prompt_origin((0.0, 0.0, 1440.0, 900.0), 380.0, 170.0, false), (1048.0, 44.0));
+        // A second display to the right keeps its own origin.
+        assert_eq!(prompt_origin((1440.0, 0.0, 1920.0, 1080.0), 380.0, 170.0, false), (2968.0, 44.0));
+    }
+
+    #[test]
+    fn the_prompt_sits_bottom_right_above_the_taskbar_on_windows() {
+        // Work area 1920x1040 (taskbar excluded): y = 1040 - 170 - 12.
+        assert_eq!(prompt_origin((0.0, 0.0, 1920.0, 1040.0), 380.0, 170.0, true), (1528.0, 858.0));
     }
 
     #[test]

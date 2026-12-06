@@ -1,7 +1,9 @@
 //! The recording notice (M17): when an online meeting recording starts, a short text goes on the
 //! clipboard so the user can paste it into the call chat. Never fails or delays a recording.
 
+#[cfg(any(target_os = "macos", windows))]
 use std::io::Write;
+#[cfg(any(target_os = "macos", windows))]
 use std::process::{Command, Stdio};
 
 use tauri::AppHandle;
@@ -9,6 +11,12 @@ use tauri::AppHandle;
 use crate::capture::session::SessionKind;
 use crate::notify::notify;
 use crate::settings::Settings;
+
+/// The paste shortcut named in the notification.
+#[cfg(target_os = "windows")]
+const PASTE_KEYS: &str = "Ctrl+V";
+#[cfg(not(target_os = "windows"))]
+const PASTE_KEYS: &str = "⌘V";
 
 /// The text to copy for a recording of `kind`, or `None` when nothing should be copied: the
 /// notice is off, its text is blank, or the recording is not an online meeting.
@@ -20,6 +28,7 @@ pub fn notice_to_copy(settings: &Settings, kind: SessionKind) -> Option<String> 
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+#[cfg(target_os = "macos")]
 fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     let mut child = Command::new("/usr/bin/pbcopy")
         // A Finder-launched app has no LANG; without it pbcopy reads the bytes as MacRoman (🔴 garbles).
@@ -39,6 +48,54 @@ fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
     }
 }
 
+/// What `clip.exe` reads from stdin: UTF-16LE with a byte order mark, so it takes the text as
+/// Unicode instead of the OEM code page (which would garble "🔴", "č", "š").
+#[cfg(any(windows, test))]
+fn clip_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// `clip.exe` from the system folder (`%SystemRoot%`, falling back to `C:\Windows`), never a
+/// PATH lookup.
+#[cfg(windows)]
+fn clip_exe() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    std::path::PathBuf::from(root).join("System32").join("clip.exe")
+}
+
+#[cfg(windows)]
+fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let mut child = Command::new(clip_exe())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(crate::moment::CREATE_NO_WINDOW)
+        .spawn()?;
+    // Dropping the handle closes stdin, which is what lets clip.exe finish.
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("clip.exe has no stdin"))?
+        .write_all(&clip_bytes(text))?;
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("clip.exe exited with {status}")))
+    }
+}
+
+/// No clipboard access on this platform yet: the caller logs the error and the recording goes on.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn copy_to_clipboard(_text: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other("copying to the clipboard is not available on this platform yet"))
+}
+
 /// Copies the notice (if any) on a background thread and says so. A failure is only logged.
 pub fn copy_on_start(app: &AppHandle, settings: &Settings, kind: SessionKind) {
     let Some(text) = notice_to_copy(settings, kind) else {
@@ -47,7 +104,7 @@ pub fn copy_on_start(app: &AppHandle, settings: &Settings, kind: SessionKind) {
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("recording-notice".to_owned()).spawn(move || {
         match copy_to_clipboard(&text) {
-            Ok(()) => notify(&app, "Recording notice copied: paste it in the call chat (⌘V)"),
+            Ok(()) => notify(&app, &format!("Recording notice copied: paste it in the call chat ({PASTE_KEYS})")),
             Err(e) => eprintln!("recording notice not copied: {e}"),
         }
     });
@@ -74,6 +131,14 @@ mod tests {
         let got = notice_to_copy(&s, SessionKind::Meeting).unwrap();
         assert!(got.contains("recording this call with Muninn"), "{got}");
         assert_eq!(notice_to_copy(&settings(true, "  Hi  "), SessionKind::Meeting).as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn clip_bytes_are_utf16le_with_a_bom() {
+        assert_eq!(clip_bytes("Hi"), [0xFF, 0xFE, b'H', 0, b'i', 0]);
+        // "č" is U+010D; "🔴" is U+1F534, a surrogate pair D83D DD34.
+        assert_eq!(clip_bytes("č"), [0xFF, 0xFE, 0x0D, 0x01]);
+        assert_eq!(clip_bytes("🔴"), [0xFF, 0xFE, 0x3D, 0xD8, 0x34, 0xDD]);
     }
 
     #[test]

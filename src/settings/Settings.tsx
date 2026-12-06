@@ -11,6 +11,7 @@ import {
 } from "../bindings";
 import { useEvent } from "../notepad/hooks";
 import { describeError } from "../popover/useRecorder";
+import { IS_WINDOWS, macOr, THIS_COMPUTER, usePlatform } from "../shared/platform";
 import { useNotes } from "../shared/useNotes";
 import { useTheme, type Theme } from "../shared/theme";
 import { SETTINGS_KEY, useSettings } from "../shared/useSettings";
@@ -52,6 +53,7 @@ function Row(props: { label: string; hint?: ReactNode; error?: string | undefine
   );
 }
 
+const STORE_NAME = macOr("Keychain", "Windows Credential Manager");
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** A warning (not an error) when Ollama is not on this Mac: transcripts would leave it. */
@@ -60,7 +62,7 @@ function ollamaRemoteWarning(url: string): string | undefined {
     const { hostname } = new URL(url);
     return LOOPBACK_HOSTS.has(hostname)
       ? undefined
-      : `${hostname} is not this Mac: your transcripts will be sent there.`;
+      : `${hostname} is not ${THIS_COMPUTER}: your transcripts will be sent there.`;
   } catch {
     return undefined; // the backend rejects a URL that does not parse and the error shows below
   }
@@ -210,7 +212,7 @@ function KeyRow({ label, mask, placeholder, notSetHint, queryKey, has: hasKey, s
   return (
     <Row
       label={label}
-      hint={stored ? "Stored in Keychain" : notSetHint}
+      hint={stored ? `Stored in ${STORE_NAME}` : notSetHint}
       error={error ?? checkError}
     >
       {editing ? (
@@ -326,7 +328,7 @@ function ClaudeKeyRow() {
       label="Claude API key"
       mask="sk-ant-••••••••"
       placeholder="sk-ant-…"
-      notSetHint="Not set. Stored in Keychain once you save it."
+      notSetHint={`Not set. Stored in ${STORE_NAME} once you save it.`}
       queryKey="has-claude-key"
       has={commands.hasClaudeKey}
       save={commands.setClaudeKey}
@@ -341,7 +343,7 @@ function SpeechmaticsKeyRow() {
       label="Speechmatics key"
       mask="••••••••"
       placeholder="Speechmatics API key"
-      notSetHint="For the cloud live transcript. Saved in the Keychain, never shown again."
+      notSetHint={`For the cloud live transcript. Saved in ${STORE_NAME}, never shown again.`}
       queryKey="has-speechmatics-key"
       has={commands.hasSpeechmaticsKey}
       save={commands.setSpeechmaticsKey}
@@ -472,7 +474,92 @@ function ScreenshotRow() {
   );
 }
 
+/** Windows has no system calendar: the user pastes the calendar's secret ICS address. */
+function CalendarFeedRow() {
+  const client = useQueryClient();
+  const status = useQuery({
+    queryKey: ["calendar-status"],
+    queryFn: () => commands.calendarStatus(),
+    staleTime: 0,
+  });
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const refresh = () => client.invalidateQueries({ queryKey: ["calendar-status"] });
+
+  const onSave = async () => {
+    const url = value;
+    // The address is a secret: it leaves React state right away, like the API key.
+    setValue("");
+    setBusy(true);
+    setError(undefined);
+    try {
+      await commands.setCalendarFeed(url);
+    } catch (e) {
+      setError(describeError(e));
+    }
+    setBusy(false);
+    await refresh();
+  };
+
+  const onRemove = async () => {
+    setError(undefined);
+    try {
+      await commands.clearCalendarFeed();
+    } catch (e) {
+      setError(describeError(e));
+    }
+    await refresh();
+  };
+
+  const connected = status.data === "Authorized";
+  return (
+    <Row
+      label="Calendar"
+      hint={
+        status.data === undefined
+          ? "Checking…"
+          : connected
+            ? "Feed connected"
+            : "Paste your calendar's secret ICS address. Google Calendar: Settings, your calendar, Integrate calendar, Secret address in iCal format. Outlook: Settings, Calendar, Shared calendars, Publish a calendar, ICS link."
+      }
+      error={error ?? (status.isError ? describeError(status.error) : undefined)}
+    >
+      {connected ? (
+        <button className="st-link st-link--danger" onClick={() => void onRemove()}>
+          Remove
+        </button>
+      ) : (
+        <div className="st-inline">
+          <input
+            className="st-input st-input--mono"
+            type="password"
+            autoComplete="off"
+            aria-label="Calendar ICS address"
+            placeholder="https://…"
+            value={value}
+            disabled={busy}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && value.trim() !== "" && !busy) void onSave();
+            }}
+          />
+          <button className="st-btn" onClick={() => void onSave()} disabled={busy || value.trim() === ""}>
+            {busy ? "Checking…" : "Connect"}
+          </button>
+        </div>
+      )}
+    </Row>
+  );
+}
+
 function CalendarRow() {
+  const platform = usePlatform();
+  return platform === "windows" ? <CalendarFeedRow /> : <SystemCalendarRow />;
+}
+
+function SystemCalendarRow() {
   const client = useQueryClient();
   const status = useQuery({
     queryKey: ["calendar-status"],
@@ -650,9 +737,9 @@ const ENGINES: readonly { value: Summarizer; title: string; text: string }[] = [
   {
     value: "Claude",
     title: "Claude",
-    text: "Best quality. The transcript text is sent to Anthropic, audio never leaves this Mac.",
+    text: `Best quality. The transcript text is sent to Anthropic, audio never leaves ${THIS_COMPUTER}.`,
   },
-  { value: "Ollama", title: "Local (Ollama)", text: "Nothing leaves this Mac. Use for client and NDA calls." },
+  { value: "Ollama", title: "Local (Ollama)", text: `Nothing leaves ${THIS_COMPUTER}. Use for client and NDA calls.` },
 ];
 
 // ---------- Vir (optional) ----------
@@ -848,7 +935,7 @@ export function Settings() {
       <h1 className="st-title">Settings</h1>
 
       <Section title="Appearance">
-        <Row label="Theme" hint="System follows macOS light or dark mode">
+        <Row label="Theme" hint={`System follows ${macOr("macOS", "Windows")} light or dark mode`}>
           <Segmented label="Theme" value={theme} options={THEME_OPTIONS} onChange={setTheme} />
         </Row>
       </Section>
@@ -959,12 +1046,12 @@ export function Settings() {
           Not active yet: for now Muninn keeps the audio whatever this is set to.
         </p>
         <Row
-          label="Separate voices (Osoba 1, 2, …)"
-          hint="Tells the other people on the call apart in the transcript. Runs on this Mac; needs the speaker models from the model download. In the note they appear as Osoba 1, 2, … (person 1, 2, …). Off: everyone else is one label, “Oni” (them)."
+          label="Stormr: separate voices (Osoba 1, 2, …)"
+          hint={`Stormr tells the other people on the call apart in the transcript. Runs on ${THIS_COMPUTER}; needs the speaker models from the model download. In the note they appear as Osoba 1, 2, … (person 1, 2, …). Off: everyone else is one label, “Oni” (them).`}
           error={errors["separate_voices"]}
         >
           <Switch
-            label="Separate voices (Osoba 1, 2, …)"
+            label="Stormr: separate voices (Osoba 1, 2, …)"
             checked={s.separate_voices}
             onChange={(separate_voices) => void commit("separate_voices", { separate_voices })}
           />
@@ -1033,7 +1120,7 @@ export function Settings() {
         />
         <ShortcutField
           label="Save moment shortcut"
-          hint="Works while watch mode is on (switch it on in the menu bar popover)"
+          hint={`Works while watch mode is on (switch it on in the ${macOr("menu bar", "tray")} popover)`}
           shortcut={s.moment_shortcut}
           error={errors["moment_shortcut"]}
           onCommit={(moment_shortcut) => commit("moment_shortcut", { moment_shortcut })}
@@ -1078,7 +1165,7 @@ export function Settings() {
             onChange={(live_transcript) => void commit("live_transcript", { live_transcript })}
           />
         </Row>
-        <ScreenshotRow />
+        {!IS_WINDOWS && <ScreenshotRow />}
         <Row
           label="Moment length"
           hint="How much system audio watch mode keeps in memory. Changing it empties the buffer."
@@ -1133,10 +1220,10 @@ export function Settings() {
           </p>
           <p>
             This app works the same way. <strong>Muninn</strong> remembers: it records the call,
-            transcribes it on this Mac and keeps the notes, the transcript and your commitments.
+            transcribes it on {THIS_COMPUTER} and keeps the notes, the transcript and your commitments.
             <strong> Huginn</strong> thinks: it writes the summary, rebuilds it around your own lines
             with Enhance notes, shapes ideas, and suggests what might be missing. Huginn uses Claude, or
-            Ollama when nothing may leave this Mac.
+            Ollama when nothing may leave {THIS_COMPUTER}.
           </p>
           <p className="st-about__quiet">Thought can be asked again. Memory is what you keep.</p>
         </div>

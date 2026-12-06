@@ -1,0 +1,88 @@
+# Windows port (tasks/windows-port.md): proves the crate compiles and its tests pass on Windows, and
+# builds an unsigned NSIS installer for manual testing, published as the `windows-beta` prerelease.
+name: windows-check
+
+on:
+  push:
+    branches: ["claude/windows-**", "windows/**"]
+  workflow_dispatch:
+
+env:
+  # Match sherpa-onnx's /MT static libs (see src-tauri/.cargo/config.toml).
+  CMAKE_POLICY_DEFAULT_CMP0091: NEW
+  CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # tauri::generate_context! needs ../dist to exist at compile time.
+      - run: pnpm build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          # Keep the compiled native deps even when a later step fails.
+          cache-on-failure: true
+
+      - name: clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: tests
+        working-directory: src-tauri
+        run: cargo test
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      # Runs `pnpm build` itself (beforeBuildCommand); tauri.windows.conf.json picks the NSIS target.
+      - name: build installer
+        run: pnpm tauri build
+
+      # A prerelease, not an Actions artifact: release files do not count toward the account's
+      # artifact storage quota (which is full). Each build replaces the previous windows-beta.
+      - name: publish windows-beta prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=(src-tauri/target/release/bundle/nsis/*.exe)
+          gh release delete windows-beta --cleanup-tag --yes || true
+          gh release create windows-beta "${files[@]}" --prerelease --target "$GITHUB_SHA" \
+            --title "Windows beta (untested)" \
+            --notes "Unsigned test build from $GITHUB_REF_NAME at $GITHUB_SHA. Not tried on a real Windows PC yet; see tasks/windows-test-plan.md."

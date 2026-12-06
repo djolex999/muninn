@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } fr
 import { commands, events, type LineKind, type NoteLine_Serialize, type Tag } from "../bindings";
 import { describeError } from "../popover/useRecorder";
 import { formatLongDate } from "../shared/dates";
+import { hasModKey, MOD_LABEL } from "../shared/platform";
 import { formatClock, useEvent } from "./hooks";
 import { BriefRow, HuginnStrip } from "./HuginnStrip";
 import { LiveTranscript } from "./LiveTranscript";
@@ -222,7 +223,7 @@ export function LivePad({ title }: { title: string }) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>, row: Row, index: number) => {
-    if (e.metaKey && !e.shiftKey && !e.altKey) {
+    if (hasModKey(e) && !e.shiftKey && !e.altKey) {
       const tag = TAG_KEYS[e.key];
       if (tag !== undefined) {
         e.preventDefault();
@@ -290,7 +291,7 @@ export function LivePad({ title }: { title: string }) {
         )}
         {error !== null && <p className="np-error">{error}</p>}
         <p className="np-hint">
-          ⌘1 Action · ⌘2 Decision · ⌘3 Question here, ⌘M marks a moment and ⌘⇧J asks Huginn from any app. Every line is
+          {MOD_LABEL}1 Action · {MOD_LABEL}2 Decision · {MOD_LABEL}3 Question here, {MOD_LABEL}M marks a moment and {MOD_LABEL}⇧J asks Huginn from any app. Every line is
           stamped to the recording; the summary is built around what you write.
         </p>
       </main>

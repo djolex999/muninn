@@ -46,6 +46,27 @@ pub fn ping(name: String) -> Result<PingReply, AppError> {
     })
 }
 
+/// Which OS the app runs on, for the few places where the UI differs (Settings' calendar row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum AppPlatform {
+    Macos,
+    Windows,
+    Other,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn app_platform() -> AppPlatform {
+    if cfg!(target_os = "macos") {
+        AppPlatform::Macos
+    } else if cfg!(windows) {
+        AppPlatform::Windows
+    } else {
+        AppPlatform::Other
+    }
+}
+
 fn lock_err<T>(_: std::sync::PoisonError<T>) -> AppError {
     AppError::Internal {
         message: "state lock poisoned".to_owned(),
@@ -161,6 +182,8 @@ pub fn reprocess(
 }
 
 /// What `reprocess_note` would run, or why it cannot.
+// Short-lived; only over clippy's size limit with Windows' larger PathBuf.
+#[allow(clippy::large_enum_variant)]
 enum ReprocessPlan {
     Ready {
         old: PathBuf,

@@ -15,9 +15,11 @@ import { REMINDERS_KEY, reminderNotice } from "../commitments/reminders";
 import { describeError } from "../popover/useRecorder";
 import { engineLabel, formatLongDate, languageName } from "../shared/dates";
 import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
+import { macOr } from "../shared/platform";
 import { NOTES_KEY } from "../shared/useNotes";
 import { isFollowUp, splitSections } from "./sections";
 
+const TRASH_NAME = macOr("Trash", "Recycle Bin");
 const NOTE_KEY = "note";
 
 const TEMPLATES: { value: Template; label: string }[] = [
@@ -818,7 +820,7 @@ function Header({
           disabled={reprocess.blocked !== null || reprocess.running || confirmingReprocess || rerun.isPending}
           title={
             reprocess.blocked ??
-            "Transcribes and summarizes the meeting again from the recording. The current note goes to the Trash."
+            `Transcribes and summarizes the meeting again from the recording. The current note goes to the ${TRASH_NAME}.`
           }
         >
           {reprocess.running ? (
@@ -869,7 +871,7 @@ function Header({
           Notes &amp; Enhance
         </button>
         <button className="mt-btn" onClick={() => reveal.mutate()}>
-          Reveal in Finder
+          {macOr("Reveal in Finder", "Show in Explorer")}
         </button>
         <button className="mt-btn mt-btn--primary" onClick={() => obsidian.mutate()}>
           Open in Obsidian
@@ -878,16 +880,19 @@ function Header({
           className="mt-btn mt-btn--danger"
           onClick={() => setConfirmingTrash(true)}
           disabled={trash.isPending || confirmingTrash}
-          title="Moves the note to the Trash. Finder's Put Back restores it."
+          title={macOr(
+            "Moves the note to the Trash. Finder's Put Back restores it.",
+            "Moves the note to the Recycle Bin. Restore it from the Recycle Bin.",
+          )}
         >
-          Move to Trash
+          {macOr("Move to Trash", "Move to Recycle Bin")}
         </button>
       </div>
       {confirmingTrash && (
-        <div className="mt-confirm" role="alertdialog" aria-label="Move note to Trash?">
-          <p>Move this note to the Trash? Its audio in ~/Meetings/raw stays.</p>
+        <div className="mt-confirm" role="alertdialog" aria-label={`Move note to ${TRASH_NAME}?`}>
+          <p>Move this note to the {TRASH_NAME}? Its audio in ~/Meetings/raw stays.</p>
           <button className="mt-btn mt-btn--danger" onClick={() => trash.mutate()} disabled={trash.isPending}>
-            Move to Trash
+            {macOr("Move to Trash", "Move to Recycle Bin")}
           </button>{" "}
           <button className="mt-btn" onClick={() => setConfirmingTrash(false)}>
             Cancel
@@ -898,7 +903,7 @@ function Header({
       {confirmingReprocess && (
         <div className="mt-confirm" role="alertdialog" aria-label="Reprocess this meeting?">
           <p>
-            Transcribe and summarize this meeting again from the recording? The current note goes to the Trash; ticked
+            Transcribe and summarize this meeting again from the recording? The current note goes to the {TRASH_NAME}; ticked
             actions are kept.
           </p>
           <button

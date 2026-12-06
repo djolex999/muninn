@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, events, type ConsentState, type Levels } from "../bindings";
 import { Meter } from "./Meter";
+import { macOr } from "../shared/platform";
 import { describeError } from "./useRecorder";
 
 /** "Check now" is offered from here (the same number as `CHECK_NOW_FROM_MS` in Rust). */
@@ -198,7 +199,7 @@ export function InPersonScreen({ levels, micDevice, clock, stopping, inPerson, o
       </div>
       <ConsentCard consent={inPerson.consent} elapsedMs={levels.elapsed_ms} onCheckNow={onCheckNow} />
       {checkError && <p className="popover__error">{checkError}</p>}
-      <p className="popover__hint">Keep the lid open, the Mac mic turns off when it closes.</p>
+      <p className="popover__hint">Keep the lid open, the {macOr("Mac", "laptop")} mic turns off when it closes.</p>
       <div className="popover__actions">
         <label className="consent__mail">
           <span>Send summary to attendees after</span>

@@ -23,6 +23,7 @@ export function describeError(e: unknown): string {
   switch (err?.kind) {
     case "Capture":
     case "Download":
+    case "Calendar":
     case "Transcribe":
     case "Summarize":
     case "Note":

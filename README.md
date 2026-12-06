@@ -8,7 +8,7 @@ Records your mic and the Mac's sound, transcribes on the Mac, and writes a plain
 </p>
 
 <p align="center">
-macOS 14.6+ · Apple Silicon · Tauri v2 · Rust + React
+macOS 14.6+ · Apple Silicon · Windows 10 (2004+) / 11 in beta · Tauri v2 · Rust + React
 </p>
 
 ---
@@ -123,6 +123,40 @@ tccutil reset ScreenCapture com.growthqlab.muninn
 The Keychain may ask once per build to allow access to the Claude key: choose "Always Allow".
 
 </details>
+
+## Windows (beta)
+
+Muninn also builds for Windows 10 (version 2004 or newer) and Windows 11, x64. It compiles and its tests pass on Windows CI, but it has **not been tried on a real Windows PC yet**: expect rough edges. The test plan is [`tasks/windows-test-plan.md`](tasks/windows-test-plan.md).
+
+**Get it.** On GitHub, open Releases > **Windows beta (untested)** (tag `windows-beta`, rebuilt by the `windows-check` workflow) and download `Muninn_<version>_x64-setup.exe`. The installer is not signed, so SmartScreen warns: click "More info", then "Run anyway". It installs WebView2 if it is missing. There are no permission prompts; just make sure Settings > Privacy & security > Microphone > "Let desktop apps access your microphone" is on.
+
+**Build it yourself** (instead of the artifact): Rust (stable, MSVC), Visual Studio Build Tools with C++, CMake, LLVM, Node and pnpm. Then, in PowerShell:
+
+```powershell
+$env:CMAKE_POLICY_DEFAULT_CMP0091="NEW"; $env:CMAKE_MSVC_RUNTIME_LIBRARY="MultiThreaded"
+pnpm install
+pnpm tauri build
+```
+
+The two variables make whisper.cpp use the static C runtime, which sherpa-onnx's Windows libraries require (see `src-tauri/.cargo/config.toml`). The installer lands in `src-tauri/target/release/bundle/nsis/`.
+
+**Bring your own key.** Each user pastes their own Claude API key in Settings (stored in Windows Credential Manager), or picks Ollama and needs no key. Transcription runs locally with Whisper, as on the Mac.
+
+**What differs from the Mac**
+
+| | macOS | Windows |
+|---|---|---|
+| Others (system audio) | global Core Audio tap | WASAPI process loopback: every app except Muninn, on any output device |
+| Call detection | Core Audio process list | active capture sessions on every microphone; Zoom, Teams, Slack, Discord, Webex, browsers |
+| Calendar | system calendar (EventKit) | paste your calendar's secret ICS address in Settings (Google: Settings > your calendar > "Secret address in iCal format"; Outlook: Publish calendar > ICS) |
+| Save moment | browser tab title, address and window screenshot | browser tab title and window screenshot; no address yet |
+| Transcription | Whisper on Metal (GPU) | Whisper on the CPU: slower |
+| Lives in | menu bar | system tray (popover opens above the taskbar) |
+| Deleted notes go to | Trash | Recycle Bin |
+| Shortcuts | ⌘ | Ctrl |
+| Notes and raw audio | `~/Obsidian/Meetings`, `~/Meetings/raw` | `%USERPROFILE%\Obsidian\Meetings`, `%USERPROFILE%\Meetings\raw` |
+
+Not on Windows yet: the vir hook, browser addresses in moments, GPU transcription, a signed installer.
 
 ## Using it
 
@@ -299,6 +333,9 @@ src-tauri/src/
   index.rs         SQLite FTS5 index; queries.rs: search, commitments, digest
   detect.rs        call detection; calendar.rs: EventKit; brief.rs: pre-meeting brief
   moment.rs        Save moment; consent.rs: in-person consent
+  *_windows.rs     Windows side: capture/tap_windows.rs (WASAPI process loopback),
+                   detect_windows.rs (mic users), calendar_windows.rs + calendar_ics.rs (ICS feed),
+                   moment_windows.rs; paths.rs holds the per-OS folders
   mcp.rs           MCP server (binary in bin/muninn-mcp.rs)
   models.rs        model download with SHA-256
 src/               React UI: popover, meetings (notes, Ask, Brief), notepad,
@@ -321,10 +358,10 @@ The spec is [`BRIEF.md`](BRIEF.md) (milestones M0 to M6) and [`BRIEF2.md`](BRIEF
 
 ## Status
 
-Personal tool, used on real calls since November 2026. Built through M25. Not yet released: no signed DMG and no license file yet.
+Personal tool, used on real calls since November 2026. Built through M25. Not yet released: no signed DMG and no license file yet. The Windows port compiles and passes its tests on Windows CI but has not been tried on a real Windows PC yet; see [Windows (beta)](#windows-beta).
 
 ## Credits
 
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [whisper-rs](https://crates.io/crates/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), [Tauri](https://tauri.app), [cpal](https://github.com/RustAudio/cpal), [objc2](https://github.com/madsmtm/objc2). The tap approach owes a lot to [AudioCap](https://github.com/insidegui/AudioCap) and Apple's Core Audio tap documentation.
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [whisper-rs](https://crates.io/crates/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), [Tauri](https://tauri.app), [cpal](https://github.com/RustAudio/cpal), [objc2](https://github.com/madsmtm/objc2), [wasapi-rs](https://github.com/HEnquist/wasapi-rs), [rrule](https://crates.io/crates/rrule). The tap approach owes a lot to [AudioCap](https://github.com/insidegui/AudioCap) and Apple's Core Audio tap documentation.
 
 Made by Đorđe Marković · GrowthQ Lab

@@ -65,6 +65,28 @@ pub fn clear_speechmatics_key() -> Result<(), AppError> {
     clear_in(SPEECHMATICS_USER)
 }
 
+/// The Windows calendar feed's secret ICS address (`calendar_windows.rs`). Same service as the
+/// API key, its own user name; it is a credential, so it never goes in settings.json or a log.
+#[cfg(any(windows, test))]
+const FEED_USER: &str = "calendar-ics-url";
+
+/// `None` when no feed is stored.
+#[cfg(any(windows, test))]
+pub fn get_calendar_feed() -> Result<Option<String>, AppError> {
+    get_in(FEED_USER)
+}
+
+#[cfg(any(windows, test))]
+pub fn set_calendar_feed(url: &str) -> Result<(), AppError> {
+    set_in(FEED_USER, url)
+}
+
+/// Removing a feed that is not there is fine.
+#[cfg(any(windows, test))]
+pub fn clear_calendar_feed() -> Result<(), AppError> {
+    clear_in(FEED_USER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

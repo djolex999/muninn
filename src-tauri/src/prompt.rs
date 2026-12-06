@@ -587,7 +587,8 @@ mod tests {
 
     /// The body of the function named `name` (to the next top-level `}`), from the non-test code.
     fn fn_body(name: &str) -> String {
-        let code = include_str!("prompt.rs").split("#[cfg(test)]").next().unwrap_or_default();
+        let code = include_str!("prompt.rs").replace("\r\n", "\n");
+        let code = code.split("#[cfg(test)]").next().unwrap_or_default();
         let start = code.find(&format!("fn {name}")).unwrap_or_else(|| panic!("no fn {name}"));
         code[start..].split("\n}\n").next().unwrap_or_default().to_owned()
     }

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { commands, type PipelineUpdate, type RecordingResult } from "../bindings";
 import { shortcutGlyphs } from "../settings/shortcut";
+import { THIS_COMPUTER } from "../shared/platform";
 import { useSettings } from "../shared/useSettings";
 import { ClipScreen, IdeaScreen } from "./Idea";
 import { ConsentRefused, InPersonScreen, useInPerson, usePendingInPerson } from "./InPerson";
@@ -230,7 +231,7 @@ export function Popover() {
             </button>
             {r.warning && <p className="popover__error">{r.warning}</p>}
             <p className="popover__hint">
-              Audio stays on this Mac. Wear headphones so your mic hears only you.
+              Audio stays on {THIS_COMPUTER}. Wear headphones so your mic hears only you.
             </p>
           </div>
         </>

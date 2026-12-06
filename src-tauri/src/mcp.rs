@@ -36,8 +36,8 @@ impl Ctx {
     /// The app's data directory and the notes folder from its `settings.json` (read only: unlike
     /// `Settings::load_from`, a bad file is never renamed aside).
     pub fn from_home() -> Result<Self, String> {
-        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-        let dir = PathBuf::from(home).join("Library/Application Support").join(BUNDLE_ID);
+        let support = crate::paths::app_support_dir().ok_or("HOME is not set")?;
+        let dir = support.join(BUNDLE_ID);
         let folder = std::fs::read_to_string(dir.join("settings.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -592,11 +592,14 @@ mod tests {
             assert!(!text_of(&r).contains("top secret"), "{p}");
         }
         // A symlink inside the folder that points outside is refused as well.
-        let link = ctx.notes_dir.join("link.md");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let r = call(&ctx, "get_note", &json!({"path": "link.md"}));
-        assert_eq!(r["isError"], true);
-        assert!(!text_of(&r).contains("top secret"));
+        #[cfg(unix)]
+        {
+            let link = ctx.notes_dir.join("link.md");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let r = call(&ctx, "get_note", &json!({"path": "link.md"}));
+            assert_eq!(r["isError"], true);
+            assert!(!text_of(&r).contains("top secret"));
+        }
         // Not a Markdown file.
         std::fs::write(ctx.notes_dir.join("x.txt"), "plain").unwrap();
         assert_eq!(call(&ctx, "get_note", &json!({"path": "x.txt"}))["isError"], true);

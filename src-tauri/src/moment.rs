@@ -7,6 +7,12 @@
 //!
 //! The parsers and command builders are pure functions (tested with canned strings); only
 //! `run_with_timeout` touches the system.
+//!
+//! macOS: the frontmost-app lookup (osascript) and the Screen Recording permission (CoreGraphics).
+//! Windows: `moment_windows.rs` (user32 FFI for the window, PowerShell for the picture; no permission
+//! exists). Elsewhere they are stubs, so no screenshot and no context is taken.
+// The AppleScript helpers are pure and tested on every platform, but only macOS calls them yet.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -30,6 +36,11 @@ use crate::notify::notify;
 use crate::pipeline::{JobKind, MomentCtx};
 use crate::state::AppState;
 use crate::watch;
+
+// The Windows side (pure helpers are also built under test, so the Mac runs their tests).
+#[cfg(any(windows, test))]
+#[path = "moment_windows.rs"]
+mod win;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const SCREENCAPTURE: &str = "/usr/sbin/screencapture";
@@ -157,6 +168,7 @@ pub fn parse_context(output: &str) -> Context {
 
 /// The frontmost app and, for a known browser, its tab and window. Soft: whatever fails (no
 /// Automation permission, an app that is not scriptable, a timeout) leaves its fields empty.
+#[cfg(target_os = "macos")]
 pub fn frontmost_context() -> Context {
     let front = match run_with_timeout(OSASCRIPT, &osascript_args(&frontmost_script()), OSASCRIPT_TIMEOUT) {
         Ok(out) => out,
@@ -178,6 +190,18 @@ pub fn frontmost_context() -> Context {
         }
     }
     parse_context(&output)
+}
+
+/// The foreground window's app and, for a browser, its tab title (the URL stays empty).
+#[cfg(windows)]
+pub fn frontmost_context() -> Context {
+    win::frontmost_context()
+}
+
+/// No frontmost-app lookup on this platform yet: an empty context.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn frontmost_context() -> Context {
+    Context::default()
 }
 
 // ---------- screenshot ----------
@@ -235,12 +259,28 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// The screenshot as a base64 JPEG for Claude, or `None` (with the reason logged) when sips fails
+/// A smaller JPEG copy of the PNG: sips on the Mac, System.Drawing in PowerShell on Windows.
+#[cfg(target_os = "macos")]
+fn resize_to_jpeg(png: &Path, jpg: &Path) -> Result<(), AppError> {
+    run_with_timeout(SIPS, &sips_args(png, jpg), SIPS_TIMEOUT).map(|_| ())
+}
+
+#[cfg(windows)]
+fn resize_to_jpeg(png: &Path, jpg: &Path) -> Result<(), AppError> {
+    win::resize_to_jpeg(png, jpg, IMAGE_MAX_SIDE)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn resize_to_jpeg(_png: &Path, _jpg: &Path) -> Result<(), AppError> {
+    Err(AppError::capture("no image resizer on this platform"))
+}
+
+/// The screenshot as a base64 JPEG for Claude, or `None` (with the reason logged) when the resize fails
 /// or the copy is too big. The temporary copy is always removed.
 fn image_for_claude(png: &Path, tmp_jpg: &Path) -> Option<String> {
-    let result = run_with_timeout(SIPS, &sips_args(png, tmp_jpg), SIPS_TIMEOUT);
+    let result = resize_to_jpeg(png, tmp_jpg);
     let bytes = match result {
-        Ok(_) => std::fs::metadata(tmp_jpg).ok().and_then(|m| {
+        Ok(()) => std::fs::metadata(tmp_jpg).ok().and_then(|m| {
             if m.len() > IMAGE_MAX_BYTES {
                 eprintln!("moment: image not sent: {} bytes is over the limit", m.len());
                 None
@@ -259,6 +299,7 @@ fn image_for_claude(png: &Path, tmp_jpg: &Path) -> Option<String> {
 
 // ---------- Screen Recording permission (M20) ----------
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
@@ -266,9 +307,22 @@ extern "C" {
 }
 
 /// Whether Muninn may capture the screen. Without it `screencapture` writes the wallpaper only.
+#[cfg(target_os = "macos")]
 pub fn screen_capture_allowed_now() -> bool {
     // SAFETY: a plain CoreGraphics call with no arguments and no pointers.
     unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+/// Windows has no screen-recording permission: any app may capture the screen.
+#[cfg(windows)]
+pub fn screen_capture_allowed_now() -> bool {
+    true
+}
+
+/// Screenshots are not available on this platform yet.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn screen_capture_allowed_now() -> bool {
+    false
 }
 
 #[tauri::command]
@@ -281,8 +335,20 @@ pub fn screen_capture_allowed() -> bool {
 #[tauri::command]
 #[specta::specta]
 pub fn request_screen_capture() -> bool {
-    // SAFETY: as above.
-    unsafe { CGRequestScreenCaptureAccess() }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: as above.
+        unsafe { CGRequestScreenCaptureAccess() }
+    }
+    #[cfg(windows)]
+    {
+        // Nothing to ask for on Windows.
+        true
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
 }
 
 pub const SCREEN_OFF_NOTICE: &str = "Screen Recording is off for Muninn: moments are saved without a screenshot. Turn it on in System Settings, Privacy & Security, Screen Recording.";
@@ -303,15 +369,36 @@ pub fn check_screen_access(app: &AppHandle) -> bool {
     allowed
 }
 
+/// Win32 process creation flag: start the child without a console window.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Runs `program` and returns its stdout; kills it when `timeout` passes. A non-zero exit is an error.
 pub fn run_with_timeout(program: &str, args: &[OsString], timeout: Duration) -> Result<String, AppError> {
-    let mut child = Command::new(program)
+    run_with_env(program, args, &[], timeout)
+}
+
+/// `run_with_timeout` with extra environment variables on the child. On Windows the child gets no
+/// console window (CREATE_NO_WINDOW), so a tool started from the tray app never flashes one.
+pub fn run_with_env(
+    program: &str,
+    args: &[OsString],
+    env: &[(&str, &OsString)],
+    timeout: Duration,
+) -> Result<String, AppError> {
+    let mut command = Command::new(program);
+    command
         .args(args)
+        .envs(env.iter().map(|(k, v)| (*k, *v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AppError::capture(format!("{program}: {e}")))?;
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|e| AppError::capture(format!("{program}: {e}")))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(|e| AppError::capture(format!("{program}: {e}")))? {
@@ -454,6 +541,23 @@ pub fn save(app: &AppHandle) -> Result<MomentSaved, AppError> {
     Ok(saved)
 }
 
+/// Writes the window's rectangle to `png`: `screencapture` on the Mac, PowerShell on Windows.
+#[cfg(target_os = "macos")]
+fn capture_png(window: Bounds, png: &Path) -> Result<(), AppError> {
+    let args = screenshot_args(Some(window), png).ok_or_else(|| AppError::capture("no screenshot arguments"))?;
+    run_with_timeout(SCREENCAPTURE, &args, SCREENSHOT_TIMEOUT).map(|_| ())
+}
+
+#[cfg(windows)]
+fn capture_png(window: Bounds, png: &Path) -> Result<(), AppError> {
+    win::capture_png(window, png)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn capture_png(_window: Bounds, _png: &Path) -> Result<(), AppError> {
+    Err(AppError::capture("screenshots are not available on this platform yet"))
+}
+
 /// Takes the screenshot into `moments_dir`; `None` (and no empty file left) if anything fails. Without
 /// the Screen Recording permission macOS still writes a picture, only with the wallpaper alone.
 fn take_screenshot(
@@ -463,7 +567,7 @@ fn take_screenshot(
     bounds: Option<Bounds>,
 ) -> Option<PathBuf> {
     // Checked before anything is created: no window bounds, no picture.
-    bounds?;
+    let window = bounds?;
     if let Err(e) = std::fs::create_dir_all(moments_dir) {
         eprintln!("moment: {}: {e}", moments_dir.display());
         return None;
@@ -471,8 +575,7 @@ fn take_screenshot(
     let name = notes::note_file_name(title, started);
     let base = name.strip_suffix(".md").unwrap_or(&name);
     let png = moments_dir.join(format!("{}.png", free_stem(moments_dir, base)));
-    let args = screenshot_args(bounds, &png)?;
-    let result = run_with_timeout(SCREENCAPTURE, &args, SCREENSHOT_TIMEOUT);
+    let result = capture_png(window, &png);
     let has_picture = std::fs::metadata(&png).is_ok_and(|m| m.len() > 0);
     match (result, has_picture) {
         (Ok(_), true) => Some(png),
@@ -852,6 +955,7 @@ mod tests {
         assert!(!moments.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_command_that_hangs_is_killed_at_the_timeout() {
         let t = Instant::now();

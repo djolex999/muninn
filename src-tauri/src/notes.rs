@@ -2597,7 +2597,15 @@ Tekst.\n\
         }
         let names: Vec<String> = note_files(&dir)
             .iter()
-            .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+            .map(|p| {
+                let parts: Vec<_> = p
+                    .strip_prefix(&dir)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                parts.join("/")
+            })
             .collect();
         // Sorted by path (uppercase before lowercase), so callers see a stable order.
         assert_eq!(names, ["Ideas/i.md", "Moments/m.MD", "a.md"]);

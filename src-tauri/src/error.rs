@@ -27,6 +27,8 @@ pub enum AppError {
     Summarize { message: String },
     #[error("keychain error: {message}")]
     Keychain { message: String },
+    #[error("calendar error: {message}")]
+    Calendar { message: String },
     #[error("note error: {message}")]
     Note { message: String },
     #[error("the action changed in the note: refresh and try again")]

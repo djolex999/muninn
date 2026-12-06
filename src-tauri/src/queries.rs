@@ -1072,7 +1072,7 @@ mod tests {
         let dg = weekly_digest_in(&conn, None, d(2026, 11, 19)).unwrap();
         assert_eq!((dg.meeting_count, dg.idea_count, dg.moment_count), (1, 1, 1));
         assert_eq!(dg.ideas[0].title, "Naplata po satu");
-        assert!(dg.ideas[0].path.ends_with("Ideas/2026-11-18 1200 Naplata po satu.md"));
+        assert!(std::path::Path::new(&dg.ideas[0].path).ends_with("Ideas/2026-11-18 1200 Naplata po satu.md"));
         assert_eq!(dg.moments[0].title, "Karpathy talk");
 
         // Search finds the idea's text, and the list shows all three kinds.
