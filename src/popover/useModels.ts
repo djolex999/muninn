@@ -2,13 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { commands, events, type DownloadProgress, type ModelsStatus } from "../bindings";
 import { describeError } from "./useRecorder";
 
-const TURBO_FILE = "ggml-large-v3-turbo.bin";
-
 export interface ModelsView {
   /** null until the first status arrives. */
   status: ModelsStatus | null;
   downloading: boolean;
-  /** Overall progress across both files, 0..1. */
+  /** Progress of the file downloading now (the last one reported), 0..1. */
   fraction: number;
   downloadedBytes: number;
   totalBytes: number;
@@ -22,6 +20,7 @@ export function useModels(): ModelsView {
   const [status, setStatus] = useState<ModelsStatus | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({});
+  const [lastFile, setLastFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
 
@@ -36,7 +35,10 @@ export function useModels(): ModelsView {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void events.downloadProgress
-      .listen((e) => setProgress((prev) => ({ ...prev, [e.payload.file]: e.payload })))
+      .listen((e) => {
+        setProgress((prev) => ({ ...prev, [e.payload.file]: e.payload }));
+        setLastFile(e.payload.file);
+      })
       .then((fn) => {
         if (cancelled) fn();
         else unlisten = fn;
@@ -53,6 +55,7 @@ export function useModels(): ModelsView {
     busy.current = true;
     setError(null);
     setProgress({});
+    setLastFile(null);
     setDownloading(true);
     try {
       await commands.downloadModels();
@@ -70,10 +73,11 @@ export function useModels(): ModelsView {
     await commands.cancelDownload();
   }, []);
 
-  // The bar follows the Whisper model (1.6 GB); the 885 KB VAD file goes first and is not worth a bar.
-  const turbo = progress[TURBO_FILE];
-  const downloadedBytes = turbo?.downloaded_bytes ?? 0;
-  const totalBytes = turbo?.total_bytes ?? 0;
+  // The bar follows the file the download is on now: with Whisper already present it must not
+  // jump to 100% while the smaller files still stream.
+  const current = lastFile !== null ? progress[lastFile] : undefined;
+  const downloadedBytes = current?.downloaded_bytes ?? 0;
+  const totalBytes = current?.total_bytes ?? 0;
 
   return {
     status,

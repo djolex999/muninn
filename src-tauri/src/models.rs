@@ -74,6 +74,8 @@ pub struct DownloadProgress {
 pub struct ModelsStatus {
     pub turbo_present: bool,
     pub vad_present: bool,
+    /// Both speaker (voice split) models are on disk.
+    pub voices_present: bool,
     pub dir: String,
     pub downloading: bool,
 }
@@ -134,6 +136,11 @@ pub fn models_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
 /// Present means: the final file exists and its size matches. No rehash (1.6 GB) on every start.
 pub fn is_present(dir: &Path, spec: &ModelSpec) -> bool {
     fs::metadata(dir.join(spec.name)).is_ok_and(|m| m.is_file() && m.len() == spec.size)
+}
+
+/// Both speaker models (segmentation and embedding) are present, so voice split can run.
+pub fn voices_present(dir: &Path) -> bool {
+    is_present(dir, &SEGMENTATION) && is_present(dir, &EMBEDDING)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -266,6 +273,7 @@ pub fn status(app: &AppHandle, ctl: &DownloadControl) -> Result<ModelsStatus, Ap
     Ok(ModelsStatus {
         turbo_present: is_present(&dir, &TURBO),
         vad_present: is_present(&dir, &VAD),
+        voices_present: voices_present(&dir),
         dir: dir.to_string_lossy().into_owned(),
         downloading: ctl.running.load(Ordering::SeqCst),
     })
@@ -376,6 +384,21 @@ mod tests {
         let f = File::create(dir.join(VAD.name)).expect("create");
         f.set_len(VAD.size).expect("set_len");
         assert!(is_present(&dir, &VAD));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn voices_present_needs_both_files() {
+        let dir = temp_dir("voices");
+        assert!(!voices_present(&dir), "empty dir has no voices");
+        let seg = File::create(dir.join(SEGMENTATION.name)).expect("create");
+        seg.set_len(SEGMENTATION.size).expect("set_len");
+        assert!(!voices_present(&dir), "segmentation alone is not enough");
+        let emb = File::create(dir.join(EMBEDDING.name)).expect("create");
+        emb.set_len(EMBEDDING.size).expect("set_len");
+        assert!(voices_present(&dir), "both files present");
+        fs::remove_file(dir.join(EMBEDDING.name)).expect("remove");
+        assert!(!voices_present(&dir), "one missing is not enough");
         fs::remove_dir_all(dir).ok();
     }
 

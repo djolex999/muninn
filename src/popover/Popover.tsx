@@ -6,7 +6,7 @@ import { useSettings } from "../shared/useSettings";
 import { ClipScreen, IdeaScreen } from "./Idea";
 import { ConsentRefused, InPersonScreen, useInPerson, usePendingInPerson } from "./InPerson";
 import { Meter } from "./Meter";
-import { ModelCard } from "./ModelCard";
+import { ModelCard, VoiceModelsCard } from "./ModelCard";
 import { MomentPanel, WatchRow } from "./Moment";
 import { Processing } from "./Processing";
 import { QuickSettings } from "./QuickSettings";
@@ -266,6 +266,10 @@ export function Popover() {
           <ModelCard
             models={models}
             text="Transcription model not downloaded (1.6 GB). Recording works without it."
+          />
+          <VoiceModelsCard
+            models={models}
+            text="Speaker models not downloaded (32 MB). Needed to tell the other people on the call apart."
           />
           {pipe.update && !isSettled(pipe.update.stage) && (
             <p className="popover__hint">Making notes for “{pipe.update.title}” in the background…</p>

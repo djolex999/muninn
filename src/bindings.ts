@@ -834,6 +834,8 @@ export type MapView_Serialize = {
 export type ModelsStatus = {
 	turbo_present: boolean,
 	vad_present: boolean,
+	/**  Both speaker (voice split) models are on disk. */
+	voices_present: boolean,
 	dir: string,
 	downloading: boolean,
 };
