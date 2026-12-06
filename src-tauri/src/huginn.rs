@@ -1945,7 +1945,7 @@ pub fn build_chat_message_with(ctx: &LiveContext, vocabulary: &[String], referen
     write_live_body(&mut m, ctx, vocabulary);
     let reference = reference.trim();
     if !reference.is_empty() {
-        m.push_str("\n## Moj materijal (zalepio sam ga za ovaj razgovor: CV, opis posla, pripremljeni odgovori)\n");
+        m.push_str("\n## Moj materijal (zalepio sam ga za ovaj razgovor: CV, opis posla, pripremljeni odgovori; samo pozadina, ne pominji ga osim ako se direktno odnosi na ono što se sada priča)\n");
         m.push_str(reference);
         m.push('\n');
     }
@@ -1988,7 +1988,7 @@ pub const LIVE_NUDGE_RULES: &str = r#"Sada te korisnik ništa nije pitao. Ti sam
 - pitanje koje su postavili a nije odgovoreno, ili obećanje koje treba zabeležiti,
 - kontradikcija, rizik ili nejasnoća u onome što su upravo rekli,
 - dobro pitanje koje bi korisnik mogao da postavi sledeće.
-Jedna stvar, jedna ili dve rečenice, na jeziku sastanka. Ne ponavljaj ono što si već rekao u ovom razgovoru.
+Jedna stvar, jedna ili dve rečenice, na jeziku sastanka. Ne ponavljaj ono što si već rekao u ovom razgovoru: ako je ista tema već u tvojim ranijim porukama, odgovori NIŠTA, osim ako je od tada stiglo nešto novo (rok, odluka, odgovor, novo pitanje).
 Ako ništa nije vredno pomena, ili je transkript nerazumljiv ili liči na muziku, odgovori tačno: NIŠTA"#;
 
 /// The reply that means "nothing worth saying".
@@ -1998,6 +1998,35 @@ pub const NUDGE_NOTHING: &str = "NIŠTA";
 pub fn is_nothing(reply: &str) -> bool {
     let word: String = reply.trim().chars().filter(|c| c.is_alphabetic()).collect::<String>().to_uppercase();
     reply.trim().chars().count() <= 12 && (word == NUDGE_NOTHING || matches!(word.as_str(), "NISTA" | "NOTHING"))
+}
+
+/// Words of a nudge reduced to 5-letter prefixes (so "sastanak" and "sastanka" match), for the
+/// repeat check. Words under 4 letters carry no topic.
+fn topic_keys(text: &str) -> std::collections::HashSet<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4)
+        .map(|w| w.chars().take(5).collect())
+        .collect()
+}
+
+/// True when `text` mostly repeats something Huginn already said in the last `REPEAT_LOOKBACK`
+/// turns: at least `REPEAT_OVERLAP` of the shorter one's topic words are in both. A backstop for
+/// the prompt rule, which the model does not always keep (a call had the same two reminders twice).
+/// shortcut: word overlap, not meaning; a repeat in other words still gets through, upgrade to embeddings if it shows up.
+pub fn repeats_earlier(text: &str, history: &[ChatTurn]) -> bool {
+    const REPEAT_LOOKBACK: usize = 6;
+    const REPEAT_OVERLAP: f64 = 0.6;
+    const REPEAT_MIN_KEYS: usize = 4;
+    let new = topic_keys(text);
+    if new.len() < REPEAT_MIN_KEYS {
+        return false;
+    }
+    history.iter().rev().filter(|t| t.role == ChatRole::Huginn).take(REPEAT_LOOKBACK).any(|t| {
+        let old = topic_keys(&t.text);
+        let shorter = new.len().min(old.len());
+        shorter >= REPEAT_MIN_KEYS && new.intersection(&old).count() as f64 / shorter as f64 >= REPEAT_OVERLAP
+    })
 }
 
 /// Huginn looks at the call on his own. `Ok(None)`: nothing worth saying.
@@ -2028,7 +2057,7 @@ async fn live_nudge_at(
     let message = build_chat_message(ctx, &settings.vocabulary, "(Ništa te nisam pitao. Da li je sada nešto vredno da mi šapneš?)");
     let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
     let text = strip_think(&reply.text).trim().to_owned();
-    if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) {
+    if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) || repeats_earlier(&text, history) {
         // Still billed: the caller counts the tokens.
         return Ok(Some(ChatReply { text: String::new(), input_tokens: reply.input_tokens, output_tokens: reply.output_tokens }));
     }
@@ -3657,6 +3686,23 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let r = with.find("## Moj materijal").expect("reference section");
         assert!(r < with.find("## Moja poruka").unwrap());
         assert!(with.contains("CV: 5 godina Rust"));
+    }
+
+    #[test]
+    fn reference_is_background_only() {
+        let with = build_chat_message_with(&live_ctx(), &[], "CV: 5 godina Rust", "q");
+        assert!(with.contains("samo pozadina"));
+    }
+
+    #[test]
+    fn a_nudge_that_repeats_an_earlier_one_is_caught_and_a_new_topic_is_not() {
+        let said = |text: &str| ChatTurn { role: ChatRole::Huginn, text: text.to_owned(), at_ms: 0, proactive: true };
+        let history = vec![said("Dogovoreno je da AI tim zakaže sastanak sledeće nedelje i da svako do tada istražuje.")];
+        assert!(repeats_earlier("Dogovorili su da AI tim zakaže sastanak sledeće nedelje, svako istražuje open source modele.", &history));
+        assert!(!repeats_earlier("Pitaj ko piše završni workflow i u kom formatu očekuje izlaz modula.", &history));
+        assert!(!repeats_earlier("Rok?", &history), "too short to judge");
+        let mine = ChatTurn { role: ChatRole::User, text: history[0].text.clone(), at_ms: 0, proactive: false };
+        assert!(!repeats_earlier(&history[0].text, &[mine]), "only Huginn's own words count");
     }
 
     #[test]

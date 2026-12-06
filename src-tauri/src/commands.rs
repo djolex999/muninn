@@ -810,6 +810,9 @@ pub fn set_huginn_reference(app: AppHandle, state: State<'_, AppState>, text: St
         s.clone()
     };
     new.save(&app)?;
+    if !kept.trim().is_empty() {
+        state.live_ask.touch_reference();
+    }
     Ok(kept)
 }
 

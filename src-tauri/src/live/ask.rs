@@ -81,6 +81,8 @@ struct Kept {
     input_tokens: u64,
     output_tokens: u64,
     transcript_available: bool,
+    /// The reference text was pasted or edited during this recording.
+    reference_touched: bool,
 }
 
 /// On-demand state kept in `AppState` for the recording that runs now (RAM only).
@@ -104,6 +106,17 @@ impl LiveAsk {
         let mut k = self.kept();
         let generation = k.generation.wrapping_add(1);
         *k = Kept { generation, ..Kept::default() };
+    }
+
+    /// The user pasted or edited the reference during this recording.
+    pub fn touch_reference(&self) {
+        self.kept().reference_touched = true;
+    }
+
+    /// The saved reference text goes to Huginn only in an interview, or when it was edited during
+    /// this recording. Otherwise last week's CV would show up in an unrelated call.
+    fn reference_applies(&self, title: &str) -> bool {
+        huginn::pick_template(title) == huginn::Template::Interview || self.kept().reference_touched
     }
 
     /// The recording this state belongs to now; pass it back to `record_*`.
@@ -350,7 +363,10 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
         .and_then(|r| r);
     let result = match gathered {
         Ok(ctx) => {
-            let settings = state.settings_snapshot();
+            let mut settings = state.settings_snapshot();
+            if !state.live_ask.reference_applies(&ctx.title) {
+                settings.huginn_reference.clear();
+            }
             let history = state.live_ask.chat_history();
             huginn::live_chat(&settings, &keychain::get_key, &ctx, &history, &question).await.map(|r| {
                 let asked = ChatTurn { role: ChatRole::User, text: question.clone(), at_ms: ctx.elapsed_ms, proactive: false };
@@ -533,6 +549,17 @@ mod tests {
         let st = ask.snapshot("claude-sonnet-5-5");
         assert!(st.items.is_empty());
         assert_eq!(st.presses, 0);
+    }
+
+    #[test]
+    fn saved_reference_applies_to_interviews_or_when_edited_during_the_call() {
+        let ask = LiveAsk::default();
+        assert!(ask.reference_applies("Interview with Acme"));
+        assert!(!ask.reference_applies("Sync with Velja"));
+        ask.touch_reference();
+        assert!(ask.reference_applies("Sync with Velja"));
+        ask.reset();
+        assert!(!ask.reference_applies("Sync with Velja"), "a new recording starts without it");
     }
 
     #[test]

@@ -6,8 +6,8 @@ import { describeError } from "../popover/useRecorder";
 const MAX_CHARS = 20_000;
 
 /**
- * Text pasted for Huginn (CV, job description, prepared answers). Saved on blur, kept across
- * calls; Huginn reads it with every chat message and interview answer (M30).
+ * Text pasted for Huginn (CV, job description, prepared answers). Saved on blur. Huginn reads it
+ * in interview calls (M30), and in other calls only if it was edited during that call.
  */
 export function ReferencePanel() {
   const [text, setText] = useState("");
@@ -56,7 +56,7 @@ export function ReferencePanel() {
         onBlur={() => void save()}
       />
       <p className="hg-reference__status">
-        {status ?? (text === saved ? `${text.length.toLocaleString()} characters · kept for every call` : "Saves when you click away")}
+        {status ?? (text === saved ? `${text.length.toLocaleString()} characters · used in interview calls, or when edited during a call` : "Saves when you click away")}
       </p>
     </div>
   );
