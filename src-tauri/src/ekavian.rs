@@ -12,7 +12,6 @@ const WORDS: &[(&str, &str)] = &[
     ("cijelo", "celo"),
     ("dijelovi", "delovi"),
     ("dijete", "dete"),
-    ("dio", "deo"),
     ("djeca", "deca"),
     ("gdje", "gde"),
     ("htjeti", "hteti"),
@@ -28,11 +27,14 @@ const WORDS: &[(&str, &str)] = &[
     ("razumjeti", "razumeti"),
     ("rijec", "rec"),
     ("riječ", "reč"),
+    ("sljedeci", "sledeci"),
     ("sljedeći", "sledeći"),
     ("svijet", "svet"),
+    ("takodjer", "takodje"),
     ("također", "takođe"),
     ("tijekom", "tokom"),
     ("uvijek", "uvek"),
+    ("vidio", "video"),
     ("vidjela", "videla"),
     ("vidjeli", "videli"),
     ("vidjeo", "video"),
@@ -108,7 +110,8 @@ mod tests {
     fn maps_every_listed_word() {
         let cases = [
             ("vidjeli", "videli"),
-            ("vidjela", "videla"),
+            ("vidio", "video"),
+    ("vidjela", "videla"),
             ("vidjeti", "videti"),
             ("vidjeo", "video"),
             ("podjele", "podele"),
@@ -135,10 +138,11 @@ mod tests {
             ("poslije", "posle"),
             ("gdje", "gde"),
             ("dijelovi", "delovi"),
-            ("dio", "deo"),
-            ("sljedeći", "sledeći"),
+                    ("sljedeci", "sledeci"),
+    ("sljedeći", "sledeći"),
             ("tijekom", "tokom"),
-            ("također", "takođe"),
+            ("takodjer", "takodje"),
+    ("također", "takođe"),
         ];
         for (ijekavian, ekavian) in cases {
             assert_eq!(ekavianize(ijekavian), ekavian, "word: {ijekavian}");
@@ -165,10 +169,31 @@ mod tests {
     }
 
     #[test]
-    fn leaves_english_and_names_alone() {
+    fn leaves_longer_words_containing_a_table_word_alone() {
+        for word in ["prijem", "dioda", "gdjegod", "Marijeta", "Mijo", "believe", "diesel", "dio", "Dio", "DIO"] {
+            assert_eq!(ekavianize(word), word, "word: {word}");
+        }
+    }
+
+    #[test]
+    fn maps_new_entries_and_diacritic_less_spellings() {
+        assert_eq!(ekavianize("vidio"), "video");
+        assert_eq!(ekavianize("takodjer"), "takodje");
+        assert_eq!(ekavianize("sljedeci"), "sledeci");
+    }
+
+    #[test]
+    fn preserves_case_of_diacritic_words() {
+        assert_eq!(ekavianize("RIJEČ"), "REČ");
+        assert_eq!(ekavianize("TAKOĐER"), "TAKOĐE");
+        assert_eq!(ekavianize("Također"), "Takođe");
+    }
+
+    #[test]
+    fn handles_mixed_sentence_with_punctuation_and_digits() {
         assert_eq!(
-            ekavianize("Marijeta i Mijo believe diesel."),
-            "Marijeta i Mijo believe diesel."
+            ekavianize("Jesmo li vidjeli 3 dijete? Uvijek (2x), takodjer 10. put!"),
+            "Jesmo li videli 3 dete? Uvek (2x), takodje 10. put!"
         );
     }
 
