@@ -44,7 +44,7 @@
 - [ ] Download button for the M15 voice models: the popover only offers a download when Whisper is missing, so existing installs never get them (copied by hand 2026-11-23)
 - [ ] Voice split speed: ~4 min on a 41-min call with 6 threads; Reprocess of 19:57 took ~11 min end to end
 - [ ] Reprocess writes a fresh summary: hand-added actions and good details can drop out (19:57 lost "Ja: public speaking", added back by hand). Consider keeping non-ticked hand-added lines too
-- [ ] Commitments: actions owned by "Osoba N" / "Ime (Osoba N)" index as owner "other" with the whole line as text
+- [x] Commitments: "Osoba N" / "Ime (Osoba N)" owners (done in M28, 5f4ead3: owner person, name in owner_name, text after the colon; tests actions::owner_forms and the index osoba test)
 - [ ] Cloud transcription option (opt-in): first compare 1-2 services on the 19:57 WAVs (Serbian quality, 5 voices, ijekavian) before building
 
 ## Live colleague + cloud transcript (built 2026-11-24..26, installed, signed release)
