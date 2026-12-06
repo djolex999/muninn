@@ -23,6 +23,8 @@ export function useModels(): ModelsView {
   const [lastFile, setLastFile] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
+  /** Files that streamed at least once; a lone `done` is a file that was already on disk. */
+  const streamed = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     const s = await commands.modelsStatus();
@@ -36,8 +38,11 @@ export function useModels(): ModelsView {
     let cancelled = false;
     void events.downloadProgress
       .listen((e) => {
-        setProgress((prev) => ({ ...prev, [e.payload.file]: e.payload }));
-        setLastFile(e.payload.file);
+        const { file, done } = e.payload;
+        if (!done) streamed.current.add(file);
+        else if (!streamed.current.has(file)) return;
+        setProgress((prev) => ({ ...prev, [file]: e.payload }));
+        setLastFile(file);
       })
       .then((fn) => {
         if (cancelled) fn();
@@ -56,6 +61,7 @@ export function useModels(): ModelsView {
     setError(null);
     setProgress({});
     setLastFile(null);
+    streamed.current.clear();
     setDownloading(true);
     try {
       await commands.downloadModels();

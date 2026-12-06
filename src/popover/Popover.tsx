@@ -267,10 +267,12 @@ export function Popover() {
             models={models}
             text="Transcription model not downloaded (1.6 GB). Recording works without it."
           />
-          <VoiceModelsCard
-            models={models}
-            text="Speaker models not downloaded (32 MB). Needed to tell the other people on the call apart."
-          />
+          {settings?.separate_voices && (
+            <VoiceModelsCard
+              models={models}
+              text="Speaker models not downloaded (33 MB). Needed to tell the other people on the call apart."
+            />
+          )}
           {pipe.update && !isSettled(pipe.update.stage) && (
             <p className="popover__hint">Making notes for “{pipe.update.title}” in the background…</p>
           )}

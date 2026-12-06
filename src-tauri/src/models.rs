@@ -55,8 +55,9 @@ pub const EMBEDDING: ModelSpec = ModelSpec {
     sha256: "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012",
 };
 
-/// Every model the download flow fetches, small ones first.
-const ALL: [&ModelSpec; 4] = [&VAD, &SEGMENTATION, &EMBEDDING, &TURBO];
+/// Every model the download flow fetches. The optional speaker models go last, so a blocked URL
+/// for them can never stop the Whisper download.
+const ALL: [&ModelSpec; 4] = [&VAD, &TURBO, &SEGMENTATION, &EMBEDDING];
 
 /// Progress is emitted at most this often (~10 Hz); the final event of a file always goes out.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -393,9 +394,11 @@ mod tests {
         assert!(!voices_present(&dir), "empty dir has no voices");
         let seg = File::create(dir.join(SEGMENTATION.name)).expect("create");
         seg.set_len(SEGMENTATION.size).expect("set_len");
+        drop(seg);
         assert!(!voices_present(&dir), "segmentation alone is not enough");
         let emb = File::create(dir.join(EMBEDDING.name)).expect("create");
         emb.set_len(EMBEDDING.size).expect("set_len");
+        drop(emb);
         assert!(voices_present(&dir), "both files present");
         fs::remove_file(dir.join(EMBEDDING.name)).expect("remove");
         assert!(!voices_present(&dir), "one missing is not enough");
