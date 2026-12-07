@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { commands, type PipelineUpdate, type RecordingResult } from "../bindings";
 import { shortcutGlyphs } from "../settings/shortcut";
 import { THIS_COMPUTER } from "../shared/platform";
@@ -67,6 +67,13 @@ export function Popover() {
   const [commentAfter, setCommentAfter] = useState<number | null>(null);
   const recording = r.phase === "recording" || r.phase === "stopping";
   const kind = r.kind ?? "Meeting";
+  /** Discard deletes the audio and makes no note, so it asks first; the recording keeps running meanwhile. */
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  useEffect(() => {
+    if (!recording) setConfirmingDiscard(false);
+  }, [recording]);
+  const askDiscard = () => setConfirmingDiscard(true);
+  const live = recording && !confirmingDiscard;
 
   // The job screen follows the pipeline. Right after Stop its first event may not have arrived.
   const justStopped = r.phase === "done" && r.result;
@@ -140,18 +147,18 @@ export function Popover() {
         )}
       </header>
 
-      {recording && kind === "Idea" && (
+      {live && kind === "Idea" && (
         <IdeaScreen
           levels={r.levels}
           micDevice={r.micDevice}
           clock={formatClock(r.levels.elapsed_ms)}
           stopping={r.phase === "stopping"}
           onStop={() => void onStop()}
-          onDiscard={() => void r.discard()}
+          onDiscard={askDiscard}
         />
       )}
 
-      {recording && kind === "InPerson" && (
+      {live && kind === "InPerson" && (
         <InPersonScreen
           levels={r.levels}
           micDevice={r.micDevice}
@@ -159,8 +166,29 @@ export function Popover() {
           stopping={r.phase === "stopping"}
           inPerson={inPerson}
           onStop={() => void onStop()}
-          onDiscard={() => void r.discard()}
+          onDiscard={askDiscard}
         />
+      )}
+
+      {recording && confirmingDiscard && (
+        <div className="popover__confirm" role="alertdialog" aria-label="Discard this recording?">
+          <p className="popover__confirm-title">Discard this recording?</p>
+          <p className="popover__hint">The audio is deleted and no note is made. It is still recording until you choose.</p>
+          <div className="popover__actions">
+            <button className="btn btn--ghost" onClick={() => setConfirmingDiscard(false)} autoFocus>
+              Keep recording
+            </button>
+            <button
+              className="btn btn--ghost btn--danger"
+              onClick={() => {
+                setConfirmingDiscard(false);
+                void r.discard();
+              }}
+            >
+              Discard
+            </button>
+          </div>
+        </div>
       )}
 
       {refusal !== null && (
@@ -178,17 +206,17 @@ export function Popover() {
         </>
       )}
 
-      {recording && kind === "Clip" && (
+      {live && kind === "Clip" && (
         <ClipScreen
           levels={r.levels}
           micDevice={r.micDevice}
           stopping={r.phase === "stopping"}
           onStop={() => void r.stop()}
-          onDiscard={() => void r.discard()}
+          onDiscard={askDiscard}
         />
       )}
 
-      {recording && kind === "Meeting" && (
+      {live && kind === "Meeting" && (
         <>
           <div className="popover__clock">
             <span className="popover__time">{formatClock(r.levels.elapsed_ms)}</span>
@@ -224,7 +252,7 @@ export function Popover() {
             </button>
             <button
               className="btn btn--ghost btn--danger"
-              onClick={() => void r.discard()}
+              onClick={askDiscard}
               disabled={r.phase === "stopping"}
             >
               Discard
