@@ -135,7 +135,7 @@ fn default_true() -> bool {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            notes_folder: "~/Obsidian/Meetings".to_owned(),
+            notes_folder: "~/Documents/Muninn".to_owned(),
             language: Language::Sr,
             summarizer: Summarizer::Claude,
             claude_model: "claude-sonnet-5-5".to_owned(),
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn defaults_match_the_spec() {
         let s = Settings::default();
-        assert_eq!(s.notes_folder, "~/Obsidian/Meetings");
+        assert_eq!(s.notes_folder, "~/Documents/Muninn");
         assert_eq!(s.language, Language::Sr);
         assert_eq!(s.summarizer, Summarizer::Claude);
         assert!(!s.delete_audio_after_note);
@@ -522,10 +522,10 @@ mod tests {
         assert_eq!(abs.notes_dir().unwrap(), abs_path);
         if let Some(home) = crate::paths::home_dir() {
             let p = Settings::default().notes_dir().unwrap();
-            assert_eq!(p, home.join("Obsidian/Meetings"));
+            assert_eq!(p, home.join("Documents/Muninn"));
             // normalize stores the expanded path.
             let n = Settings::default().normalize().unwrap();
-            assert_eq!(PathBuf::from(&n.notes_folder), home.join("Obsidian/Meetings"));
+            assert_eq!(PathBuf::from(&n.notes_folder), home.join("Documents/Muninn"));
         }
     }
 
