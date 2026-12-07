@@ -67,12 +67,38 @@ pub fn pick_mic(wanted: Option<&str>) -> Result<(cpal::Device, Option<String>), 
     }
 }
 
-/// Every input device except the one named `skip`, for falling back when it will not start.
+/// Virtual inputs deliver silence, so a "working" fallback onto one is worse than an error.
+/// shortcut: matched by name (cpal does not expose the transport), extend when a new one shows up.
+fn is_virtual_input(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["teams audio", "zoom", "blackhole", "loopback", "aggregate", "soundflower", "virtual"]
+        .iter()
+        .any(|v| n.contains(v))
+}
+
+/// Real input devices except the one named `skip`, for falling back when it will not start.
 pub fn other_inputs(skip: &str) -> Vec<cpal::Device> {
     cpal::default_host()
         .input_devices()
-        .map(|it| it.filter(|d| device_name(d) != skip).collect())
+        .map(|it| {
+            it.filter(|d| {
+                let name = device_name(d);
+                name != skip && !is_virtual_input(&name)
+            })
+            .collect()
+        })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod virtual_tests {
+    use super::is_virtual_input;
+
+    #[test]
+    fn teams_is_virtual_builtin_is_not() {
+        assert!(is_virtual_input("Microsoft Teams Audio"));
+        assert!(!is_virtual_input("MacBook Pro Microphone"));
+    }
 }
 
 fn missing_mic_warning(name: &str) -> String {
