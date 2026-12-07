@@ -276,7 +276,6 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
     try {
       await commands.setClaudeKey(key);
       setHasKey(true);
-      setEngine("Claude");
       try {
         await commands.testClaudeKey();
         setKeyTest("ok");
@@ -391,11 +390,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
               </div>
 
               <div className="ob-field">
-                <span
-                  id="ob-folder-label"
-                  className="ob-label"
-                  aria-describedby="ob-folder-path"
-                >
+                <span id="ob-folder-label" className="ob-label">
                   Notes folder
                 </span>
                 <div className="ob-folder">
@@ -406,6 +401,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                     type="button"
                     className="st-btn"
                     aria-label="Change notes folder"
+                    aria-describedby="ob-folder-path"
                     onClick={() => void changeFolder()}
                   >
                     Change…
@@ -438,6 +434,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                       name="ob-engine"
                       value="Claude"
                       checked={engine === "Claude"}
+                      disabled={keyBusy}
                       onChange={() => setEngine("Claude")}
                     />
                     <span className="ob-engine__text">
@@ -451,6 +448,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                       name="ob-engine"
                       value="Ollama"
                       checked={engine === "Ollama"}
+                      disabled={keyBusy}
                       onChange={() => setEngine("Ollama")}
                     />
                     <span className="ob-engine__text">

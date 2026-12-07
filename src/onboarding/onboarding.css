@@ -496,10 +496,10 @@ body:has(.onboarding) {
   gap: 10px;
 }
 
-.st-btn:focus-visible,
-.st-link:focus-visible,
-.st-input:focus-visible,
-.st-seg__btn:focus-visible,
+.onboarding .st-btn:focus-visible,
+.onboarding .st-link:focus-visible,
+.onboarding .st-input:focus-visible,
+.onboarding .st-seg__btn:focus-visible,
 .ob-role:focus-visible,
 .ob-engine input:focus-visible {
   outline: 2px solid var(--ink);

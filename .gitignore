@@ -13,3 +13,5 @@ src-tauri/gen/
 !tasks/lessons.md
 *.key
 .anthropic-api-key
+.dsworker/
+.dsworker-log.md
