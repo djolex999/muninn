@@ -296,6 +296,65 @@ pub async fn clear_claude_key() -> Result<(), AppError> {
     blocking(keychain::clear_key).await
 }
 
+/// One tiny request with the stored Claude key, so a wrong key shows up at setup and not after the
+/// first meeting. Costs a few tokens. The key never leaves Rust; only the outcome does.
+#[tauri::command]
+#[specta::specta]
+pub async fn test_claude_key(state: State<'_, AppState>) -> Result<(), AppError> {
+    let mut settings = state.settings_snapshot();
+    settings.summarizer = crate::settings::Summarizer::Claude;
+    huginn::complete(&settings, &keychain::get_key, "Reply with the single word OK.", "ping")
+        .await
+        .map(|_| ())
+}
+
+/// The System Settings pages a permission problem sends the user to.
+#[derive(Debug, Clone, Copy, serde::Deserialize, Type)]
+pub enum PrivacyPane {
+    Microphone,
+    SystemAudio,
+    Calendar,
+}
+
+impl PrivacyPane {
+    #[cfg(target_os = "macos")]
+    fn url(self) -> &'static str {
+        match self {
+            Self::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            Self::SystemAudio => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+            Self::Calendar => "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars",
+        }
+    }
+
+    #[cfg(windows)]
+    fn url(self) -> &'static str {
+        match self {
+            Self::Microphone | Self::SystemAudio => "ms-settings:privacy-microphone",
+            Self::Calendar => "ms-settings:privacy-calendar",
+        }
+    }
+}
+
+/// Opens the matching privacy page of System Settings. A fixed list, never a caller's URL.
+#[tauri::command]
+#[specta::specta]
+pub fn open_privacy_pane(pane: PrivacyPane) -> Result<(), AppError> {
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(pane.url()).status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("cmd").args(["/C", "start", "", pane.url()]).status();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let status: std::io::Result<std::process::ExitStatus> = {
+        let _ = pane;
+        Err(std::io::Error::other("not supported on this system"))
+    };
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(AppError::io(format!("could not open System Settings ({s})"))),
+        Err(e) => Err(AppError::io(format!("could not open System Settings: {e}"))),
+    }
+}
+
 /// Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned.
 #[tauri::command]
 #[specta::specta]

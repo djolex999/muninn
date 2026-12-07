@@ -17,6 +17,8 @@ pub enum AppWindow {
     Notepad,
     /// The Huginn chat during a call.
     Huginn,
+    /// First-run setup.
+    Onboarding,
 }
 
 impl AppWindow {
@@ -27,6 +29,7 @@ impl AppWindow {
             Self::Settings => "settings",
             Self::Notepad => "notepad",
             Self::Huginn => "huginn",
+            Self::Onboarding => "onboarding",
         }
     }
 
@@ -36,6 +39,7 @@ impl AppWindow {
             Self::Settings => (640.0, 720.0),
             Self::Notepad => (760.0, 720.0),
             Self::Huginn => (420.0, 620.0),
+            Self::Onboarding => (560.0, 640.0),
         }
     }
 

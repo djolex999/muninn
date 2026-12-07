@@ -113,12 +113,24 @@ pub struct Settings {
     pub live_shortcut: String,
     /// Local Whisper or Speechmatics for the live transcript; applies from the next recording.
     pub live_source: LiveSource,
+    /// False only on a fresh install (no settings file yet): the first-run window shows until the
+    /// user finishes or skips it. A file written before this field existed means an existing
+    /// user, so it loads as true.
+    #[serde(default = "default_true")]
+    pub onboarding_done: bool,
+    /// What the user does ("investor", "engineer", "manager", "other"; empty = not chosen).
+    /// Stored only for now: it will pick the summary template and which features show.
+    pub role: String,
 }
 
 /// Longest reference text kept (about 5,000 tokens).
 pub const HUGINN_REFERENCE_MAX_CHARS: usize = 20_000;
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
+
+fn default_true() -> bool {
+    true
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -150,6 +162,8 @@ impl Default for Settings {
             live_transcript: true,
             live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
             live_source: LiveSource::Local,
+            onboarding_done: false,
+            role: String::new(),
         }
     }
 }
@@ -485,7 +499,17 @@ mod tests {
         assert_eq!(s.claude_model, "claude-sonnet-5-5");
         assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
         let empty: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty, Settings::default());
+        // A file without the first-run flag belongs to an existing user: no onboarding for them.
+        assert!(empty.onboarding_done);
+        assert_eq!(Settings { onboarding_done: false, ..empty }, Settings::default());
+    }
+
+    #[test]
+    fn a_fresh_install_needs_onboarding_and_an_old_file_does_not() {
+        assert!(!Settings::default().onboarding_done);
+        let old: Settings = serde_json::from_str(r#"{"language":"Sr"}"#).unwrap();
+        assert!(old.onboarding_done);
+        assert_eq!(old.role, "");
     }
 
     #[test]
