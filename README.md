@@ -11,6 +11,8 @@ Muninn records your mic and your Mac's sound, transcribes on your machine, and w
 macOS 14.6+ · Apple Silicon · Windows 10 (2004+) / 11 in beta · Tauri v2 · Rust + React
 </p>
 
+<p align="center"><img src="docs/popover.png" width="320" alt="The Muninn menu bar popover: meeting title, language, summary engine, Start recording, Record idea, Record in person, Watch mode" /></p>
+
 ---
 
 ## Why
