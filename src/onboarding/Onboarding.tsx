@@ -1,4 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import {
   commands,
@@ -7,14 +6,18 @@ import {
   type Settings_Serialize,
   type Summarizer,
 } from "../bindings";
+import { ModelCard, modelsReady } from "../popover/ModelCard";
 import { describeError } from "../popover/useRecorder";
 import { useModels } from "../popover/useModels";
 import { useSettings } from "../shared/useSettings";
 import { ROLES } from "./roles";
+import "../popover/popover.css";
+import "../settings/settings.css";
 import "./onboarding.css";
 
 type SaveSettings = (patch: Partial<Settings_Serialize>) => Promise<Settings_Serialize>;
 type Pending = "save" | "skip" | "finish" | null;
+type KeyTest = "ok" | "failed" | null;
 
 const STEP_LABELS = ["Welcome", "You", "Privacy", "Access", "Done"] as const;
 const STEP_TITLES = [
@@ -24,14 +27,6 @@ const STEP_TITLES = [
   "Let Muninn listen",
   "You're set.",
 ] as const;
-const STEP_LEADS = [
-  "Muninn records the call, keeps the transcript on this computer, and turns it into a note you can search.",
-  "These details go into your notes and help Huginn know whose voice is yours.",
-  "Choose how Muninn turns a transcript into a note.",
-  "Muninn needs two permissions to record both sides of a call. You can change them later in Settings.",
-  "Here is what Muninn will use. You can change all of it later in Settings.",
-] as const;
-const DEFAULT_NOTES_FOLDER = "~/Documents/Muninn";
 
 const LANGUAGE_OPTIONS: readonly { value: Language; text: string }[] = [
   { value: "Auto", text: "Auto" },
@@ -45,40 +40,31 @@ const LANGUAGE_TITLES: Record<Language, string> = {
   En: "English",
 };
 
-function preferredLanguage(): Language {
-  const language = navigator.language.toLowerCase();
-  return language.startsWith("sr") || language.startsWith("hr") || language.startsWith("bs") ? "Sr" : "En";
-}
-
-function roleTitle(value: string): string {
-  return ROLES.find((role) => role.value === value)?.title ?? "Not chosen";
-}
-
-function megabytes(bytes: number): string {
-  return Math.round(bytes / 1_000_000).toString();
+/** Fresh install: Serbian only for an `sr` browser language; hr/bs are ijekavian and stay Auto. */
+function freshLanguage(): Language {
+  return navigator.language.toLowerCase().startsWith("sr") ? "Sr" : "Auto";
 }
 
 function StepIndicator({ step }: { step: number }) {
   return (
-    <nav className="ob-progress" aria-label="Setup steps">
-      <ol className="ob-progress__list">
-        {STEP_LABELS.map((label, index) => {
-          const state = index < step ? "done" : index === step ? "current" : "next";
-          return (
-            <li
-              key={label}
-              className={`ob-progress__item ob-progress__item--${state}`}
-              aria-current={index === step ? "step" : undefined}
-            >
-              <span className="ob-progress__dot" aria-hidden="true">
-                {index < step ? "✓" : index + 1}
-              </span>
-              <span className="ob-progress__label">{label}</span>
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
+    <ol className="ob-progress" aria-label="Setup steps">
+      {STEP_LABELS.map((label, index) => {
+        const state = index < step ? "done" : index === step ? "current" : "next";
+        return (
+          <li
+            key={label}
+            className={`ob-progress__item ob-progress__item--${state}`}
+            aria-current={index === step ? "step" : undefined}
+          >
+            <span className="ob-progress__dot" aria-hidden="true">
+              {index < step ? "✓" : index + 1}
+            </span>
+            <span className="ob-progress__label">{label}</span>
+            {index < step && <span className="st-visually-hidden">completed</span>}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -86,8 +72,6 @@ function PermissionRow(props: {
   label: string;
   hint: string;
   badge: string;
-  busy: boolean;
-  disabled: boolean;
   onOpen: () => void;
 }) {
   return (
@@ -95,28 +79,18 @@ function PermissionRow(props: {
       <div className="ob-perm__text">
         <div className="ob-perm__head">
           <span className="ob-perm__label">{props.label}</span>
-          <span className="ob-badge">{props.badge}</span>
+          <span className="st-badge">{props.badge}</span>
         </div>
         <span className="ob-hint">{props.hint}</span>
       </div>
       <button
         type="button"
-        className="ob-btn"
+        className="st-btn"
         aria-label={`Open ${props.label} settings`}
         onClick={props.onOpen}
-        disabled={props.disabled}
       >
-        {props.busy ? "Opening…" : "Open settings"}
+        Open settings
       </button>
-    </div>
-  );
-}
-
-function SummaryRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="ob-summary__row">
-      <dt>{label}</dt>
-      <dd className={mono === true ? "ob-mono" : undefined}>{value}</dd>
     </div>
   );
 }
@@ -151,16 +125,15 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
   const [step, setStep] = useState(0);
   const [role, setRole] = useState(initial.role);
   const [name, setName] = useState(initial.user_name);
-  const [language, setLanguage] = useState<Language>(preferredLanguage);
-  const [folder, setFolder] = useState(DEFAULT_NOTES_FOLDER);
+  const [language, setLanguage] = useState<Language>(() =>
+    initial.onboarding_done ? initial.language : freshLanguage(),
+  );
+  const [folder, setFolder] = useState(initial.notes_folder);
   const [engine, setEngine] = useState<Summarizer>(initial.summarizer);
   const [pending, setPending] = useState<Pending>(null);
   const [stepError, setStepError] = useState<string | undefined>(undefined);
 
-  const [folderBusy, setFolderBusy] = useState(false);
   const [folderError, setFolderError] = useState<string | undefined>(undefined);
-
-  const [paneBusy, setPaneBusy] = useState<PrivacyPane | null>(null);
   const [paneError, setPaneError] = useState<string | undefined>(undefined);
 
   const [hasKey, setHasKey] = useState<boolean | null>(null);
@@ -168,7 +141,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyHasText, setKeyHasText] = useState(false);
   const [keyError, setKeyError] = useState<string | undefined>(undefined);
-  const [keyOk, setKeyOk] = useState<string | undefined>(undefined);
+  const [keyTest, setKeyTest] = useState<KeyTest>(null);
   const keyInput = useRef<HTMLInputElement>(null);
 
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -178,12 +151,9 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
   const {
     status: modelsStatus,
     downloading: modelsDownloading,
-    fraction,
-    downloadedBytes,
-    totalBytes,
-    error: modelsError,
     download: downloadModels,
   } = models;
+  const ready = modelsReady(models);
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -205,12 +175,10 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
     if (step < 2 || modelsStarted.current || modelsStatus === null) return;
     modelsStarted.current = true;
     if (modelsStatus.turbo_present && modelsStatus.vad_present) return;
-    if (!modelsStatus.downloading) void downloadModels();
-  }, [step, modelsStatus, downloadModels]);
+    if (!modelsDownloading) void downloadModels();
+  }, [step, modelsStatus, modelsDownloading, downloadModels]);
 
-  const navLocked = pending !== null || keyBusy || folderBusy;
-  const modelsReady =
-    modelsStatus !== null && modelsStatus.turbo_present && modelsStatus.vad_present;
+  const navLocked = pending !== null || keyBusy;
 
   const saveStep = async (patch: Partial<Settings_Serialize>): Promise<boolean> => {
     setStepError(undefined);
@@ -237,7 +205,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
       return;
     }
     try {
-      await getCurrentWindow().close();
+      await commands.closeWindow("onboarding");
     } catch (e) {
       setStepError(describeError(e));
       setPending(null);
@@ -245,12 +213,18 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
   };
 
   const next = async () => {
+    if (keyInput.current !== null && keyInput.current.value.trim() !== "") {
+      setStepError("Save and test your key first, or clear the field.");
+      return;
+    }
     if (step === 0) {
       if (await saveStep({ role })) setStep(1);
       return;
     }
     if (step === 1) {
-      if (await saveStep({ user_name: name.trim(), language, notes_folder: folder })) setStep(2);
+      const patch: Partial<Settings_Serialize> = { user_name: name.trim(), language };
+      if (folder !== initial.notes_folder) patch.notes_folder = folder;
+      if (await saveStep(patch)) setStep(2);
       return;
     }
     if (step === 2) {
@@ -273,27 +247,17 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
 
   const changeFolder = async () => {
     setFolderError(undefined);
-    setFolderBusy(true);
     try {
       const picked = await commands.pickFolder();
       if (picked !== null) setFolder(picked);
     } catch (e) {
       setFolderError(describeError(e));
-    } finally {
-      setFolderBusy(false);
     }
   };
 
-  const openPane = async (pane: PrivacyPane) => {
+  const openPane = (pane: PrivacyPane) => {
     setPaneError(undefined);
-    setPaneBusy(pane);
-    try {
-      await commands.openPrivacyPane(pane);
-    } catch (e) {
-      setPaneError(describeError(e));
-    } finally {
-      setPaneBusy(null);
-    }
+    commands.openPrivacyPane(pane).catch((e: unknown) => setPaneError(describeError(e)));
   };
 
   const saveClaudeKey = async () => {
@@ -308,15 +272,16 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
 
     setKeyBusy(true);
     setKeyError(undefined);
-    setKeyOk(undefined);
+    setKeyTest(null);
     try {
       await commands.setClaudeKey(key);
       setHasKey(true);
       setEngine("Claude");
       try {
         await commands.testClaudeKey();
-        setKeyOk("Key saved and tested.");
+        setKeyTest("ok");
       } catch (e) {
+        setKeyTest("failed");
         setKeyError(`Key saved, but the test failed: ${describeError(e)}`);
       }
     } catch (e) {
@@ -326,15 +291,16 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
     }
   };
 
-  const primaryLabel = step === 4 ? "Finish" : "Next";
   const engineSummary =
     engine === "Ollama"
       ? "Local (Ollama)"
-      : hasKey === true
-        ? "Claude, key saved"
-        : hasKey === false
-          ? "Claude, key not added yet"
-          : "Claude";
+      : keyTest === "failed"
+        ? "Claude, key not verified"
+        : keyTest === "ok" || hasKey === true
+          ? "Claude, key saved and working"
+          : hasKey === false
+            ? "Claude, key not added yet"
+            : "Claude";
 
   return (
     <div className="onboarding">
@@ -342,7 +308,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
         <span className="ob-wordmark">Muninn</span>
         <button
           type="button"
-          className="ob-link"
+          className="st-link"
           onClick={() => void complete("skip")}
           disabled={navLocked}
         >
@@ -357,7 +323,6 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
           <h1 id="ob-heading" ref={headingRef} tabIndex={-1} className="ob-h1">
             {STEP_TITLES[step] ?? "Setup"}
           </h1>
-          <p className="ob-lead">{STEP_LEADS[step] ?? ""}</p>
 
           {step === 0 && (
             <div className="ob-group" role="group" aria-labelledby="ob-role-label">
@@ -365,7 +330,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                 <span id="ob-role-label" className="ob-label">
                   What do you do?
                 </span>
-                <span className="ob-badge">Optional</span>
+                <span className="st-badge">Optional</span>
               </div>
               <p className="ob-hint">It helps Huginn choose what to look for. You can change it later.</p>
               <div className="ob-roles">
@@ -393,7 +358,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                 </label>
                 <input
                   id="ob-name"
-                  className="ob-input"
+                  className="st-input"
                   type="text"
                   autoComplete="name"
                   placeholder="Your name"
@@ -407,13 +372,13 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                 <span id="ob-language-label" className="ob-label">
                   Notes language
                 </span>
-                <div className="ob-seg">
+                <div className="st-seg">
                   {LANGUAGE_OPTIONS.map((option) => (
                     <button
                       key={option.value}
                       type="button"
                       className={
-                        language === option.value ? "ob-seg__btn ob-seg__btn--on" : "ob-seg__btn"
+                        language === option.value ? "st-seg__btn st-seg__btn--on" : "st-seg__btn"
                       }
                       aria-pressed={language === option.value}
                       onClick={() => setLanguage(option.value)}
@@ -426,18 +391,24 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
               </div>
 
               <div className="ob-field">
-                <span className="ob-label">Notes folder</span>
+                <span
+                  id="ob-folder-label"
+                  className="ob-label"
+                  aria-describedby="ob-folder-path"
+                >
+                  Notes folder
+                </span>
                 <div className="ob-folder">
-                  <span className="ob-folder__path" title={folder}>
+                  <span id="ob-folder-path" className="ob-folder__path" title={folder}>
                     {folder}
                   </span>
                   <button
                     type="button"
-                    className="ob-btn"
+                    className="st-btn"
+                    aria-label="Change notes folder"
                     onClick={() => void changeFolder()}
-                    disabled={folderBusy}
                   >
-                    {folderBusy ? "Choosing…" : "Change…"}
+                    Change…
                   </button>
                 </div>
                 <span className="ob-hint">New notes are written here.</span>
@@ -497,11 +468,11 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                   <label className="ob-label" htmlFor="ob-claude-key">
                     Claude API key
                   </label>
-                  <div className="ob-inline">
+                  <div className="st-inline">
                     <input
                       id="ob-claude-key"
                       ref={keyInput}
-                      className="ob-input ob-input--mono"
+                      className="st-input st-input--mono"
                       type="password"
                       autoComplete="off"
                       spellCheck={false}
@@ -517,7 +488,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                     />
                     <button
                       type="button"
-                      className="ob-btn"
+                      className="st-btn"
                       onClick={() => void saveClaudeKey()}
                       disabled={!keyHasText || keyBusy}
                     >
@@ -543,9 +514,9 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                       {keyError}
                     </span>
                   )}
-                  {keyOk !== undefined && (
+                  {keyTest === "ok" && (
                     <span className="ob-success" role="status">
-                      {keyOk}
+                      Key saved and tested.
                     </span>
                   )}
                 </div>
@@ -556,61 +527,25 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                 {modelsStatus === null ? (
                   <>
                     <span className="ob-hint" role="status">
-                      {modelsError === null ? "Checking speech models…" : "Could not check the speech models."}
+                      {models.error === null
+                        ? "Checking speech models…"
+                        : "Could not check the speech models."}
                     </span>
-                    {modelsError !== null && (
+                    {models.error !== null && (
                       <span className="ob-error" role="alert">
-                        {modelsError}
+                        {models.error}
                       </span>
                     )}
                   </>
-                ) : modelsReady ? (
+                ) : ready ? (
                   <span className="ob-success" role="status">
                     Speech models are ready on this computer.
                   </span>
                 ) : (
-                  <>
-                    {modelsDownloading ? (
-                      <>
-                        <div
-                          className="ob-model__bar"
-                          role="progressbar"
-                          aria-label="Speech model download progress"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(fraction * 100)}
-                        >
-                          <div
-                            className="ob-model__fill"
-                            style={{ width: `${(fraction * 100).toFixed(1)}%` }}
-                          />
-                        </div>
-                        <div className="ob-model__meta">
-                          <span>
-                            {totalBytes > 0
-                              ? `${megabytes(downloadedBytes)} of ${megabytes(totalBytes)} MB`
-                              : "Starting…"}
-                          </span>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="ob-model__meta">
-                        <span>Not downloaded yet.</span>
-                        <button
-                          type="button"
-                          className="ob-link"
-                          onClick={() => void downloadModels()}
-                        >
-                          Download now
-                        </button>
-                      </div>
-                    )}
-                    {modelsError !== null && (
-                      <span className="ob-error" role="alert">
-                        {modelsError}
-                      </span>
-                    )}
-                  </>
+                  <ModelCard
+                    models={models}
+                    text="Muninn transcribes on this computer. Download the speech models to record your first call."
+                  />
                 )}
               </div>
             </>
@@ -623,25 +558,19 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                   label="Microphone"
                   badge="Needed"
                   hint="Muninn records your voice. The first time you record, macOS asks for permission."
-                  busy={paneBusy === "Microphone"}
-                  disabled={paneBusy !== null}
-                  onOpen={() => void openPane("Microphone")}
+                  onOpen={() => openPane("Microphone")}
                 />
                 <PermissionRow
                   label="System Audio"
                   badge="Needed"
                   hint="Muninn records the other people on the call. After enabling Muninn, quit and open it again before the first call."
-                  busy={paneBusy === "SystemAudio"}
-                  disabled={paneBusy !== null}
-                  onOpen={() => void openPane("SystemAudio")}
+                  onOpen={() => openPane("SystemAudio")}
                 />
                 <PermissionRow
                   label="Calendar"
                   badge="Optional"
                   hint="Lets Muninn ask before a calendar meeting and brief you ten minutes ahead."
-                  busy={paneBusy === "Calendar"}
-                  disabled={paneBusy !== null}
-                  onOpen={() => void openPane("Calendar")}
+                  onOpen={() => openPane("Calendar")}
                 />
               </div>
               {paneError !== undefined && (
@@ -658,14 +587,12 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
 
           {step === 4 && (
             <>
-              <dl className="ob-summary">
-                <SummaryRow label="Role" value={roleTitle(role)} />
-                <SummaryRow label="Your name" value={name.trim() === "" ? "Not set" : name.trim()} />
-                <SummaryRow label="Language" value={LANGUAGE_TITLES[language]} />
-                <SummaryRow label="Notes folder" value={folder} mono />
-                <SummaryRow label="Summary engine" value={engineSummary} />
-              </dl>
-              {modelsStatus !== null && !modelsReady && (
+              <p className="ob-summary">
+                Notes are saved to <span className="st-mono">{folder}</span>.
+                <br />
+                Language {LANGUAGE_TITLES[language]}; summaries use {engineSummary}.
+              </p>
+              {modelsStatus !== null && !ready && (
                 <p className="ob-note">
                   {modelsDownloading
                     ? "Speech models are still downloading. Muninn keeps downloading them after you finish."
@@ -684,24 +611,16 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
           </p>
         )}
         <div className="ob-foot__row">
-          <button
-            type="button"
-            className="ob-btn"
-            onClick={back}
-            disabled={step === 0 || navLocked}
-          >
+          <button type="button" className="st-btn" onClick={back} disabled={step === 0 || navLocked}>
             Back
           </button>
-          <span className="ob-foot__count">
-            Step {step + 1} of {STEP_LABELS.length}
-          </span>
           <button
             type="button"
-            className="ob-btn ob-btn--primary"
+            className="st-btn ob-btn--primary"
             onClick={() => void next()}
             disabled={navLocked}
           >
-            {pending === "save" || pending === "finish" ? "Saving…" : primaryLabel}
+            {pending === "save" || pending === "finish" ? "Saving…" : step === 4 ? "Finish" : "Next"}
           </button>
         </div>
       </footer>
