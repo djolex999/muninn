@@ -108,3 +108,8 @@
 - [ ] Walk it on a real call: nudge during call -> Stop -> note written -> file exists -> Huginn suggests shows the dropped commitment; check the model really proposes it
 - [ ] Delete a note's nudge file when the note is trashed (files are tiny, low priority)
 - [ ] Merge PR #1 into main (main is far behind: ~70 commits / 85 files)
+
+## Open source (2026-12-07, PR djolex999/muninn#2, merged d09f795)
+- [x] Apache-2.0 (LICENSE, NOTICE, CONTRIBUTING), contact email, internal files removed from the repo (handoff.md, tasks/jobs, .klin/, meet.py, old plans/research). Checked before merge: scripts/check.sh OK, cargo test 826 passed, 15 ignored
+- [ ] The repo no longer tracks handoff.md or .klin/log.csv (CLAUDE.md klin section removed too): /done has nothing to write there; keep session state out of the public repo
+- [ ] Credibility plan after the license: tap crate + posts (see memory: muninn-open-source-goal)

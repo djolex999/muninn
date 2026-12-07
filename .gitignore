@@ -15,3 +15,5 @@ src-tauri/gen/
 .anthropic-api-key
 .dsworker/
 .dsworker-log.md
+
+handoff.md
