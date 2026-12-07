@@ -21,7 +21,9 @@ use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 use block2::RcBlock;
-use chrono::{Datelike, NaiveDate};
+#[cfg(any(target_os = "macos", test))]
+use chrono::Datelike;
+use chrono::NaiveDate;
 #[cfg(target_os = "macos")]
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
@@ -166,7 +168,8 @@ pub fn notes_text(note_title: &str, note_date: NaiveDate) -> String {
     format!("{} ({})", note_title.trim(), note_date.format("%Y-%m-%d"))
 }
 
-/// `(year, month, day)` of the due date components.
+/// `(year, month, day)` of the due date components. Only EventKit (macOS) and the tests use it.
+#[cfg(any(target_os = "macos", test))]
 pub fn due_parts(date: NaiveDate) -> (isize, isize, isize) {
     (date.year() as isize, date.month() as isize, date.day() as isize)
 }
