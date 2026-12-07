@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use specta::Type;
 
 use crate::error::AppError;
+use crate::labels::{self, Section};
 use crate::notes::{self, ParsedNoteLine};
 use crate::queries::{AskContext, AskSource};
 use crate::settings::{Settings, Summarizer};
@@ -354,7 +355,7 @@ fn osoba_voices(transcript: &str) -> Vec<u32> {
         .lines()
         .filter_map(|line| {
             let after_time = line.strip_prefix('[')?.split_once("] ")?.1;
-            let digits = after_time.strip_prefix("Osoba ")?.split_once(':')?.0;
+            let digits = after_time.strip_prefix("Osoba ").or_else(|| after_time.strip_prefix("Person "))?.split_once(':')?.0;
             digits.parse::<u32>().ok()
         })
         .collect();
@@ -1013,8 +1014,6 @@ const SUGGEST_MAX_EACH: usize = 3;
 const SUGGEST_MAX_FILLED: usize = 2;
 const SUGGEST_MAX_HINTS: usize = 3;
 const SUGGEST_MAX_CHARS: usize = 4000;
-/// Added to an accepted suggestion so it is never mistaken for something said in the meeting.
-pub const SUGGESTION_MARK: &str = "(predlog)";
 
 /// Most live nudges kept for the suggestions step, and the longest one.
 pub const NUDGE_LEADS_MAX: usize = 30;
@@ -1125,8 +1124,8 @@ impl SuggestSection {
 
     fn matches_heading(self, line: &str) -> bool {
         match self {
-            Self::Akcije => line == "## Akcije",
-            Self::OtvorenaPitanja => line == "## Otvorena pitanja",
+            Self::Akcije => labels::section_of_line(line) == Some(Section::Actions),
+            Self::OtvorenaPitanja => labels::section_of_line(line) == Some(Section::OpenQuestions),
             Self::FollowUp => line.to_lowercase().starts_with("## follow-up"),
         }
     }
@@ -1163,7 +1162,7 @@ struct RawSuggestions {
 }
 
 fn is_action_text(text: &str) -> bool {
-    ["Ja: ", "Oni: "]
+    ["Ja: ", "Oni: ", "Me: ", "Them: "]
         .iter()
         .any(|p| text.strip_prefix(p).is_some_and(|rest| !rest.trim().is_empty()))
 }
@@ -1215,7 +1214,7 @@ fn section_body(text: &str, section: SuggestSection) -> Result<Option<(usize, us
     let mut start = None;
     for line in text[body_start..].split_inclusive('\n') {
         let trimmed = line.trim_end();
-        let region_ends = trimmed == notes::NOTES_HEADING || trimmed.starts_with(notes::CALLOUT);
+        let region_ends = labels::section_of_line(trimmed) == Some(Section::MyNotes) || labels::is_callout_line(trimmed);
         if region_ends || line.starts_with("## ") {
             if let Some(s) = start {
                 return Ok(Some((s, offset)));
@@ -1249,7 +1248,7 @@ fn asked_sections(text: &str) -> Result<Vec<Ask>, AppError> {
             continue;
         };
         let body = text[s..e].trim();
-        if body == "Nema." || body.is_empty() {
+        if labels::is_none(body) || body.is_empty() {
             out.push(Ask { section, existing: None });
         } else if section != SuggestSection::FollowUp {
             out.push(Ask {
@@ -1268,6 +1267,8 @@ fn normalize_item(item: &str) -> String {
     let item = item
         .strip_prefix("Ja:")
         .or_else(|| item.strip_prefix("Oni:"))
+        .or_else(|| item.strip_prefix("Me:"))
+        .or_else(|| item.strip_prefix("Them:"))
         .unwrap_or(item);
     item.chars()
         .filter(|c| c.is_alphanumeric())
@@ -1437,6 +1438,9 @@ pub fn accept_suggestion_text(
             message: "the suggestion is empty".to_owned(),
         });
     }
+    // The note's own words: an English note gets `Me:` and `(suggested)`, a Serbian one `Ja:` and `(predlog)`.
+    let set = labels::detect(text);
+    let mark = set.suggested();
     if suggestion.chars().count() > SUGGEST_MAX_CHARS {
         return Err(AppError::Note {
             message: format!("the suggestion is longer than {SUGGEST_MAX_CHARS} characters"),
@@ -1451,31 +1455,31 @@ pub fn accept_suggestion_text(
                         message: "an action must start with `Ja: ` or `Oni: `".to_owned(),
                     });
                 }
-                (format!("- [ ] {one_line} {SUGGESTION_MARK}"), "\n")
+                (format!("- [ ] {} {mark}", labels::owner_in(&one_line, set)), "\n")
             } else {
-                (format!("- {one_line} {SUGGESTION_MARK}"), "\n")
+                (format!("- {one_line} {mark}"), "\n")
             }
         }
         SuggestSection::FollowUp => {
             // A line starting with `#` or the callout would turn into a heading or end the summary.
             if suggestion
                 .lines()
-                .any(|l| l.starts_with('#') || l.starts_with(notes::CALLOUT))
+                .any(|l| l.starts_with('#') || labels::is_callout_line(l))
             {
                 return Err(AppError::Note {
                     message: "the draft has a line that would break the note's structure".to_owned(),
                 });
             }
-            (format!("{suggestion}\n{SUGGESTION_MARK}"), "\n\n")
+            (format!("{suggestion}\n{mark}"), "\n\n")
         }
     };
     let (start, end) = section_body(text, section)?.ok_or_else(|| AppError::Note {
         message: format!("the note has no `{}` section", section.label()),
     })?;
     let inner = &text[start..end];
-    let (at, cut, insert) = if inner.trim() == "Nema." {
+    let (at, cut, insert) = if labels::is_none(inner) {
         let lead = inner.len() - inner.trim_start().len();
-        (start + lead, "Nema.".len(), entry)
+        (start + lead, inner.trim().len(), entry)
     } else if inner.trim().is_empty() {
         (start, 0, format!("{entry}\n"))
     } else {

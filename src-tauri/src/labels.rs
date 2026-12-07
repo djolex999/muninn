@@ -226,6 +226,18 @@ pub fn speaker_prefix(body: &str) -> Option<(bool, &str)> {
     None
 }
 
+/// `text` starting with an owner word (`Ja: `, `Oni: `, `Me: `, `Them: `) with that word in the
+/// set `to`; any other text is returned as it is.
+pub fn owner_in(text: &str, to: Labels) -> String {
+    for (word, mine) in [("Ja: ", true), ("Me: ", true), ("Oni: ", false), ("Them: ", false)] {
+        if let Some(rest) = text.strip_prefix(word) {
+            let new = if mine { to.me() } else { to.them() };
+            return format!("{new}: {rest}");
+        }
+    }
+    text.to_owned()
+}
+
 /// The two speaker words of either set are never a person's name.
 pub fn is_speaker_word(name: &str) -> bool {
     matches!(name, "Ja" | "Oni" | "Me" | "Them")
@@ -311,6 +323,25 @@ mod tests {
         let note = crate::notes::parse_note(&mixed).unwrap();
         assert_eq!(crate::actions::parse_actions(&note.summary_md).len(), 4);
         assert!(crate::actions::parse_actions(&note.summary_md)[0].due.is_some());
+    }
+
+    #[test]
+    fn accepting_a_suggestion_into_an_english_note_uses_its_words() {
+        use crate::huginn::{accept_suggestion_text, SuggestSection};
+        let out = accept_suggestion_text(EN_NOTE, SuggestSection::Akcije, "Ja: book the room").unwrap();
+        assert!(out.contains("- [ ] Ana (Person 2): call back\n- [ ] Me: book the room (suggested)\n"), "{out}");
+        let q = accept_suggestion_text(EN_NOTE, SuggestSection::OtvorenaPitanja, "Who owns it?").unwrap();
+        assert!(q.contains("- Who owns it? (suggested)"), "{q}");
+        let sr = EN_NOTE
+            .replace("## Summary", "## Sažetak")
+            .replace("## Actions", "## Akcije")
+            .replace("- [ ] Me:", "- [ ] Ja:");
+        assert_eq!(detect(&sr), Labels::Sr);
+        let out = accept_suggestion_text(&sr, SuggestSection::Akcije, "Me: x").unwrap();
+        assert!(out.contains("- [ ] Ja: x (predlog)"), "{out}");
+        assert_eq!(owner_in("Oni: a", Labels::En), "Them: a");
+        assert_eq!(owner_in("Me: a", Labels::Sr), "Ja: a");
+        assert_eq!(owner_in("Ana: a", Labels::En), "Ana: a");
     }
 
     #[test]
