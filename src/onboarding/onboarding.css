@@ -433,6 +433,12 @@ body:has(.onboarding) {
   min-width: 0;
 }
 
+.ob-perm .st-btn {
+  flex: 0 0 auto;
+  min-width: 112px;
+  white-space: nowrap;
+}
+
 .ob-perm__head {
   display: flex;
   align-items: center;

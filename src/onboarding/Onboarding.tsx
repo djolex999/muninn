@@ -201,11 +201,24 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
     }
   };
 
+  /** Everything chosen so far, so Skip keeps what the screens already showed (Rust's own defaults differ). */
+  const choices = (): Partial<Settings_Serialize> => {
+    const patch: Partial<Settings_Serialize> = {
+      call_types: callTypes,
+      user_name: name.trim(),
+      language,
+      summarizer: engine,
+      onboarding_done: true,
+    };
+    if (folder !== initial.notes_folder) patch.notes_folder = folder;
+    return patch;
+  };
+
   const complete = async (kind: "skip" | "finish") => {
     setStepError(undefined);
     setPending(kind);
     try {
-      await save({ onboarding_done: true });
+      await save(choices());
     } catch (e) {
       setStepError(describeError(e));
       setPending(null);
