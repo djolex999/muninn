@@ -965,7 +965,24 @@ fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) -> Result<(),
         undo_shortcut();
         return Err(e);
     }
+    #[cfg(target_os = "macos")]
+    if old.show_in_dock != new.show_in_dock {
+        // Cosmetic and reversible: a failure here must not undo the saved settings.
+        if let Err(e) = app.set_activation_policy(dock_policy(new.show_in_dock)) {
+            eprintln!("dock icon: {e}");
+        }
+    }
     Ok(())
+}
+
+/// Regular shows the Dock icon, Accessory (the default) hides it.
+#[cfg(target_os = "macos")]
+pub fn dock_policy(show: bool) -> tauri::ActivationPolicy {
+    if show {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    }
 }
 
 fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), AppError> {

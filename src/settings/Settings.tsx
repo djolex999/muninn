@@ -1084,6 +1084,13 @@ export function Settings() {
             onChange={(open_at_login) => void commit("open_at_login", { open_at_login })}
           />
         </Row>
+        <Row label="Show in Dock" hint="macOS only. Clicking the icon opens Meetings" error={errors["show_in_dock"]}>
+          <Switch
+            label="Show in Dock"
+            checked={s.show_in_dock}
+            onChange={(show_in_dock) => void commit("show_in_dock", { show_in_dock })}
+          />
+        </Row>
       </Section>
 
       <Section title="Capture">

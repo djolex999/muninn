@@ -77,6 +77,8 @@ pub struct Settings {
     /// deletes audio yet.
     pub delete_audio_after_note: bool,
     pub open_at_login: bool,
+    /// Show a Dock icon (macOS). Off by default: Muninn is a menu bar app.
+    pub show_in_dock: bool,
     /// Names and terms the transcriber and summarizer must spell exactly.
     pub vocabulary: Vec<String>,
     /// Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks.
@@ -148,6 +150,7 @@ impl Default for Settings {
             shortcut: DEFAULT_SHORTCUT.to_owned(),
             delete_audio_after_note: false,
             open_at_login: false,
+            show_in_dock: false,
             vocabulary: Vec::new(),
             ask_on_meeting: true,
             idea_shortcut: DEFAULT_IDEA_SHORTCUT.to_owned(),
@@ -505,6 +508,7 @@ mod tests {
             shortcut: "Alt+Shift+R".to_owned(),
             delete_audio_after_note: true,
             open_at_login: true,
+            show_in_dock: true,
             vocabulary: vec!["GrowthQ".to_owned()],
             ..Settings::default()
         };

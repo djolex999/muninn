@@ -1317,6 +1317,8 @@ export type Settings_Deserialize = {
 	 */
 	delete_audio_after_note?: boolean,
 	open_at_login?: boolean,
+	/**  Show a Dock icon (macOS). Off by default: Muninn is a menu bar app. */
+	show_in_dock?: boolean,
 	/**  Names and terms the transcriber and summarizer must spell exactly. */
 	vocabulary?: string[],
 	/**  Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks. */
@@ -1401,6 +1403,8 @@ export type Settings_Serialize = {
 	 */
 	delete_audio_after_note: boolean,
 	open_at_login: boolean,
+	/**  Show a Dock icon (macOS). Off by default: Muninn is a menu bar app. */
+	show_in_dock: boolean,
 	/**  Names and terms the transcriber and summarizer must spell exactly. */
 	vocabulary: string[],
 	/**  Ask "Snimam?" when another app opens the mic or a calendar event starts (M8). It only asks. */

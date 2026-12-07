@@ -227,11 +227,12 @@ pub fn run() {
             let shortcut = settings.shortcut.clone();
             let idea_shortcut = settings.idea_shortcut.clone();
             let first_run = !settings.onboarding_done;
+            let show_in_dock = settings.show_in_dock;
             let pipeline = pipeline::Pipeline::start(app.handle().clone())?;
             app.manage(state::AppState::new(pipeline, settings));
-            // Menu bar app: no Dock icon, no app menu.
+            // Menu bar app: no Dock icon unless Settings turns it on.
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(commands::dock_policy(show_in_dock));
             tray::setup(app.handle())?;
             index::reindex_in_background(app.handle());
             entities::start(app.handle());
@@ -260,8 +261,15 @@ pub fn run() {
         .expect("error while building Muninn")
         .run(|app, event| {
             // A quit while recording stops and keeps the recording first.
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                controller::on_exit_requested(app, &api);
+            if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
+                controller::on_exit_requested(app, api);
+            }
+            // A click on a pinned Dock icon (macOS "reopen") opens the meetings list.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                if let Err(e) = windows::open(app, windows::AppWindow::Meetings) {
+                    eprintln!("dock reopen: {e}");
+                }
             }
         });
 }
