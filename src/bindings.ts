@@ -1375,10 +1375,10 @@ export type Settings_Deserialize = {
 	 */
 	onboarding_done?: boolean,
 	/**
-	 *  What the user does ("investor", "engineer", "manager", "other"; empty = not chosen).
-	 *  Stored only for now: it will pick the summary template and which features show.
+	 *  The kinds of call the user takes most (up to `MAX_CALL_TYPES` of `CALL_TYPES`; empty = not
+	 *  chosen). Stored only for now: it will pick the summary template and what Huginn looks for.
 	 */
-	role?: string,
+	call_types?: string[],
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -1459,10 +1459,10 @@ export type Settings_Serialize = {
 	 */
 	onboarding_done: boolean,
 	/**
-	 *  What the user does ("investor", "engineer", "manager", "other"; empty = not chosen).
-	 *  Stored only for now: it will pick the summary template and which features show.
+	 *  The kinds of call the user takes most (up to `MAX_CALL_TYPES` of `CALL_TYPES`; empty = not
+	 *  chosen). Stored only for now: it will pick the summary template and what Huginn looks for.
 	 */
-	role: string,
+	call_types: string[],
 };
 
 export type Speaker = "Me" | "Others" | 

@@ -10,7 +10,7 @@ import { ModelCard, modelsReady } from "../popover/ModelCard";
 import { describeError } from "../popover/useRecorder";
 import { useModels } from "../popover/useModels";
 import { useSettings } from "../shared/useSettings";
-import { ROLES } from "./roles";
+import { CALL_TYPES, MAX_CALL_TYPES } from "./call-types";
 import "../popover/popover.css";
 import "../settings/settings.css";
 import "./onboarding.css";
@@ -123,7 +123,7 @@ export function Onboarding() {
 
 function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: SaveSettings }) {
   const [step, setStep] = useState(0);
-  const [role, setRole] = useState(initial.role);
+  const [callTypes, setCallTypes] = useState<string[]>(initial.call_types);
   const [name, setName] = useState(initial.user_name);
   const [language, setLanguage] = useState<Language>(() =>
     initial.onboarding_done ? initial.language : freshLanguage(),
@@ -225,7 +225,7 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
       return;
     }
     if (step === 0) {
-      if (await saveStep({ role })) setStep(1);
+      if (await saveStep({ call_types: callTypes })) setStep(1);
       return;
     }
     if (step === 1) {
@@ -334,24 +334,39 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
             <div className="ob-group" role="group" aria-labelledby="ob-role-label">
               <div className="ob-group__head">
                 <span id="ob-role-label" className="ob-label">
-                  What do you do?
+                  Which calls do you take most?
                 </span>
                 <span className="st-badge">Optional</span>
               </div>
-              <p className="ob-hint">It helps Huginn choose what to look for. You can change it later.</p>
+              <p className="ob-hint" role="status">
+                {callTypes.length >= MAX_CALL_TYPES
+                  ? `${callTypes.length} of ${MAX_CALL_TYPES} picked. Tap one to remove it.`
+                  : `Pick up to ${MAX_CALL_TYPES}. It tunes your summaries, and you can change it later.`}
+              </p>
               <div className="ob-roles">
-                {ROLES.map((choice) => (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    className={role === choice.value ? "ob-role ob-role--on" : "ob-role"}
-                    aria-pressed={role === choice.value}
-                    onClick={() => setRole((current) => (current === choice.value ? "" : choice.value))}
-                  >
-                    <span className="ob-role__title">{choice.title}</span>
-                    <span className="ob-role__desc">{choice.description}</span>
-                  </button>
-                ))}
+                {CALL_TYPES.map((choice) => {
+                  const on = callTypes.includes(choice.value);
+                  return (
+                    <button
+                      key={choice.value}
+                      type="button"
+                      className={on ? "ob-role ob-role--on" : "ob-role"}
+                      aria-pressed={on}
+                      onClick={() =>
+                        setCallTypes((current) =>
+                          current.includes(choice.value)
+                            ? current.filter((v) => v !== choice.value)
+                            : current.length < MAX_CALL_TYPES
+                              ? [...current, choice.value]
+                              : current,
+                        )
+                      }
+                    >
+                      <span className="ob-role__title">{choice.title}</span>
+                      <span className="ob-role__desc">{choice.description}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

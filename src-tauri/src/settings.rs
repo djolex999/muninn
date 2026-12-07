@@ -12,6 +12,9 @@ use crate::shortcut;
 use crate::transcribe::Language;
 
 pub const MAX_VOCABULARY: usize = 200;
+/// The values `call_types` may hold (the first-run question's answers).
+pub const CALL_TYPES: [&str; 6] = ["deals", "clients", "team", "engineering", "interviews", "other"];
+pub const MAX_CALL_TYPES: usize = 3;
 pub const DEFAULT_SHORTCUT: &str = "CmdOrCtrl+Shift+M";
 pub const DEFAULT_IDEA_SHORTCUT: &str = "CmdOrCtrl+Shift+I";
 pub const DEFAULT_MOMENT_SHORTCUT: &str = "CmdOrCtrl+Shift+S";
@@ -118,9 +121,9 @@ pub struct Settings {
     /// user, so it loads as true.
     #[serde(default = "default_true")]
     pub onboarding_done: bool,
-    /// What the user does ("investor", "engineer", "manager", "other"; empty = not chosen).
-    /// Stored only for now: it will pick the summary template and which features show.
-    pub role: String,
+    /// The kinds of call the user takes most (up to `MAX_CALL_TYPES` of `CALL_TYPES`; empty = not
+    /// chosen). Stored only for now: it will pick the summary template and what Huginn looks for.
+    pub call_types: Vec<String>,
 }
 
 /// Longest reference text kept (about 5,000 tokens).
@@ -163,7 +166,7 @@ impl Default for Settings {
             live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
             live_source: LiveSource::Local,
             onboarding_done: false,
-            role: String::new(),
+            call_types: Vec::new(),
         }
     }
 }
@@ -250,6 +253,7 @@ impl Settings {
         // the 200 cap so a long term past the cap is not silently dropped.
         check_term_lengths(&split_terms(&self.vocabulary))?;
         self.vocabulary = clean_vocabulary(&self.vocabulary);
+        self.call_types = clean_call_types(&self.call_types)?;
         Ok(self)
     }
 
@@ -359,6 +363,24 @@ fn settings_err(message: &str) -> AppError {
 /// Every entry is split on `,`, `;` and newlines (a separator is never part of a name), control
 /// characters are dropped, then terms are trimmed, de-duplicated (case-insensitive, first
 /// spelling wins, order kept) and capped at 200. Does not reject anything: see `normalize`.
+/// Drops repeats, keeps the order. An unknown value or more than `MAX_CALL_TYPES` is refused: the
+/// UI only sends known values, so either one means a bug and should not be stored quietly.
+fn clean_call_types(values: &[String]) -> Result<Vec<String>, AppError> {
+    let mut out: Vec<String> = Vec::new();
+    for v in values {
+        if !CALL_TYPES.contains(&v.as_str()) {
+            return Err(settings_err(&format!("unknown call type \"{v}\"")));
+        }
+        if !out.contains(v) {
+            out.push(v.clone());
+        }
+    }
+    if out.len() > MAX_CALL_TYPES {
+        return Err(settings_err(&format!("pick at most {MAX_CALL_TYPES} call types")));
+    }
+    Ok(out)
+}
+
 pub fn clean_vocabulary(words: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     split_terms(words)
@@ -505,11 +527,22 @@ mod tests {
     }
 
     #[test]
+    fn call_types_are_validated_deduplicated_and_capped() {
+        let with = |v: &[&str]| {
+            Settings { call_types: v.iter().map(|s| (*s).to_owned()).collect(), ..Settings::default() }.normalize()
+        };
+        assert_eq!(with(&["deals", "team", "deals"]).unwrap().call_types, vec!["deals", "team"]);
+        assert!(with(&[]).unwrap().call_types.is_empty());
+        assert!(with(&["investor"]).is_err());
+        assert!(with(&["deals", "clients", "team", "engineering"]).is_err());
+    }
+
+    #[test]
     fn a_fresh_install_needs_onboarding_and_an_old_file_does_not() {
         assert!(!Settings::default().onboarding_done);
         let old: Settings = serde_json::from_str(r#"{"language":"Sr"}"#).unwrap();
         assert!(old.onboarding_done);
-        assert_eq!(old.role, "");
+        assert!(old.call_types.is_empty());
     }
 
     #[test]
