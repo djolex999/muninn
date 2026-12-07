@@ -67,6 +67,14 @@ pub fn pick_mic(wanted: Option<&str>) -> Result<(cpal::Device, Option<String>), 
     }
 }
 
+/// Every input device except the one named `skip`, for falling back when it will not start.
+pub fn other_inputs(skip: &str) -> Vec<cpal::Device> {
+    cpal::default_host()
+        .input_devices()
+        .map(|it| it.filter(|d| device_name(d) != skip).collect())
+        .unwrap_or_default()
+}
+
 fn missing_mic_warning(name: &str) -> String {
     format!("Microphone \"{name}\" is not connected, recording from the default microphone")
 }
