@@ -479,11 +479,12 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         }
     }
 
-    /// By file name: the index stores the resolved path (/private/var/... for a temp dir).
+    /// By file name: the index stores the resolved path (/private/var/... for a temp dir, `\` separators
+    /// on Windows; SQLite LIKE has no default escape, so `\` is literal).
     fn people_of(conn: &Connection, path: &Path) -> Vec<String> {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let mut st = conn
-            .prepare("SELECT name FROM note_people WHERE note_path LIKE '%/' || ?1 ORDER BY name")
+            .prepare("SELECT name FROM note_people WHERE (note_path LIKE '%/' || ?1 OR note_path LIKE '%\\' || ?1) ORDER BY name")
             .unwrap();
         st.query_map(params![name], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     }
