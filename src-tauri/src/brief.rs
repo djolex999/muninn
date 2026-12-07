@@ -721,7 +721,7 @@ mod tests {
     fn a_short_first_name_must_match_exactly_and_an_email_is_no_name() {
         assert_eq!(first_name("Đorđe Marković"), Some("dorde".to_owned()));
         assert_eq!(first_name("Al Bundy"), None, "under 3 letters");
-        assert_eq!(first_name("djole@growthq.rs"), None);
+        assert_eq!(first_name("djole@example.com"), None);
         assert_eq!(first_name("Oni"), None, "a stop word");
         assert!(is_name_word("markom", "marko"));
         assert!(!is_name_word("marketing", "marko"));

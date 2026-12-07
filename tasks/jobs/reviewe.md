@@ -1,6 +1,0 @@
-Budget: 6
-Model: opus
-
-# Review E: M8 to M12 (the code nobody has reviewed yet)
-Follow tasks/jobs/_review.md (method) and tasks/jobs/_user-rules.md. Report: `tasks/reviews/reviewe.md`. Read `tasks/reviews/reviewd.md` first (what was already found, so you do not repeat it).
-Area: the code added by the M8 to M12 jobs: `detect.rs`, `calendar.rs` (it has `unsafe` and a known partial blocker in tasks/jobs/BLOCKED.md), `consent.rs`, `watch.rs`, `moment.rs`, `vir_hook.rs`, `vir_store.rs`, `prompt.rs`, `mail.rs`, the idea-mode code, and their UI under `src/`. Use Glob and Grep to find any other file those jobs added or changed (`git log --stat` for the m8 to m12 commits). Pay special attention to: anything that records or captures without a click (the spec says NEVER), the in-person consent flow (is a recording discarded if consent is missing, and is the consent clip kept), the watch-mode ring buffer (RAM only, never written unless saved), screenshot and AppleScript/osascript calls (injection through window titles or URLs), the Vir fire-and-forget call (never blocks, never in the critical path, no secrets in its command line), the mail draft (never sends), and Ollama-mode privacy (nothing leaves the machine).

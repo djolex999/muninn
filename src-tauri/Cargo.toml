@@ -3,6 +3,8 @@ name = "muninn"
 version = "0.1.0"
 description = "Meeting notes menu bar app"
 edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/djolex999/muninn"
 default-run = "muninn"
 
 [lib]
