@@ -305,13 +305,14 @@ fn get_note(ctx: &Ctx, args: &Value) -> Result<String, String> {
         note.summary_md,
     );
     if !note.my_notes.is_empty() {
-        out.push_str(&format!("\n{}\n", notes::NOTES_HEADING));
+        out.push_str(&format!("\n{}\n", crate::labels::detect(&note.summary_md).heading_line(crate::labels::Section::MyNotes)));
         for line in &note.my_notes {
             out.push_str(&format!("- {}\n", line.display()));
         }
     }
     if with_transcript {
-        out.push_str(&format!("\n## Transkript\n\n{}\n", note.transcript));
+        let heading = if crate::labels::detect(&note.summary_md) == crate::labels::Labels::En { "Transcript" } else { "Transkript" };
+        out.push_str(&format!("\n## {heading}\n\n{}\n", note.transcript));
     }
     Ok(out)
 }

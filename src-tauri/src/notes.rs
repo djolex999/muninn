@@ -21,6 +21,7 @@ use specta::Type;
 
 use crate::actions::{parse_actions, Owner};
 use crate::error::AppError;
+use crate::labels::{self, Section};
 use crate::notepad::{LineKind, NoteLine, Tag};
 use crate::transcribe::fmt_ts;
 
@@ -210,7 +211,7 @@ fn split_my_notes(region: &str) -> (String, Vec<ParsedNoteLine>) {
     let mut state = 0; // 0 before, 1 inside, 2 after
     for line in region.lines() {
         match state {
-            0 if line.trim_end() == NOTES_HEADING => state = 1,
+            0 if labels::section_of_line(line) == Some(Section::MyNotes) => state = 1,
             0 => before.push(line),
             1 if line.starts_with("## ") => {
                 state = 2;
@@ -791,8 +792,8 @@ fn parse_with(text: &str, loose: bool) -> Result<Note, AppError> {
     }
     let meta = meta_from(&map, loose)?;
 
-    let (head, transcript_part) = match body.rfind(&format!("\n{CALLOUT}")) {
-        Some(i) => (&body[..i], &body[i + 1 + CALLOUT.len()..]),
+    let (head, transcript_part) = match labels::rfind_callout(body) {
+        Some(i) => (&body[..i], &body[i + 1 + labels::callout_len(&body[i + 1..])..]),
         None => (body, ""),
     };
     let head = head.trim_start_matches('\n');
@@ -874,7 +875,7 @@ pub fn replace_summary_text(
     let mut region_end = None;
     for line in text[region_start..].split_inclusive('\n') {
         let trimmed = line.trim_end();
-        if trimmed == NOTES_HEADING || trimmed.starts_with(CALLOUT) {
+        if labels::section_of_line(trimmed) == Some(Section::MyNotes) || labels::is_callout_line(trimmed) {
             region_end = Some(offset);
             break;
         }
@@ -947,9 +948,7 @@ fn carry_ticks(old_summary: &str, new_summary: &str) -> String {
 // ---------- the user's own lines survive a rerun (M19) ----------
 
 /// Sections a user adds list lines to, in note order, then the ones after them (never merged).
-const MERGE_SECTIONS: [&str; 4] = ["Sažetak", "Odluke", "Akcije", "Otvorena pitanja"];
-const SECTION_ORDER: [&str; 5] = ["Sažetak", "Odluke", "Akcije", "Otvorena pitanja", "Follow-up mejl"];
-const PREDLOG: &str = "(predlog)";
+const MERGE_SECTIONS: [Section; 4] = [Section::Summary, Section::Decisions, Section::Actions, Section::OpenQuestions];
 
 /// A list line the user put in a summary section, and the index (into `MERGE_SECTIONS`) of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -960,8 +959,14 @@ pub struct UserLine {
 
 /// Index into `SECTION_ORDER` of a `## Heading` line; `None` for any other line.
 fn heading_index(line: &str) -> Option<usize> {
-    let name = line.trim_end().strip_prefix("## ")?;
-    SECTION_ORDER.iter().position(|s| *s == name)
+    match labels::section_of_line(line)? {
+        Section::Summary => Some(0),
+        Section::Decisions => Some(1),
+        Section::Actions => Some(2),
+        Section::OpenQuestions => Some(3),
+        Section::FollowUp => Some(4),
+        Section::MyNotes => None,
+    }
 }
 
 fn is_heading(line: &str) -> bool {
@@ -1003,14 +1008,14 @@ fn normalize_line(line: &str) -> String {
         }
     }
     s = t.trim_end().to_owned();
-    if let Some(rest) = s.strip_suffix(PREDLOG) {
+    if let Some(rest) = labels::strip_suggested(&s) {
         s = rest.to_owned();
     }
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 fn ends_with_predlog(line: &str) -> bool {
-    strip_comments(line).ends_with(PREDLOG)
+    labels::ends_suggested(&strip_comments(line))
 }
 
 fn is_ticked(line: &str) -> bool {
@@ -1070,7 +1075,7 @@ pub fn merge_user_lines(new_summary: &str, user: &[UserLine]) -> String {
         let heading = lines.iter().position(|l| heading_index(l) == Some(u.section));
         let Some(h) = heading else {
             // Before the first later known section, else at the end.
-            let block = [format!("## {}", MERGE_SECTIONS[u.section]), String::new(), u.line.clone(), String::new()];
+            let block = [labels::detect(new_summary).heading_line(MERGE_SECTIONS[u.section]), String::new(), u.line.clone(), String::new()];
             match lines.iter().position(|l| heading_index(l).is_some_and(|i| i > u.section)) {
                 Some(at) => {
                     lines.splice(at..at, block);
@@ -1098,7 +1103,7 @@ pub fn merge_user_lines(new_summary: &str, user: &[UserLine]) -> String {
         }
         let filled: Vec<usize> = (h + 1..end).filter(|i| !lines[*i].trim().is_empty()).collect();
         match filled.as_slice() {
-            [only] if lines[*only].trim() == "Nema." => lines[*only] = u.line.clone(),
+            [only] if labels::is_none(&lines[*only]) => lines[*only] = u.line.clone(),
             [] => {
                 // Empty body: a blank line under the heading, the line, and a blank line before
                 // whatever heading follows.
@@ -1281,8 +1286,7 @@ pub fn append_section_text(text: &str, heading: &str, body: &str) -> Result<Stri
     if body.is_empty() {
         return Err(note_err("the section is empty"));
     }
-    let at = text
-        .rfind(&format!("\n{CALLOUT}"))
+    let at = labels::rfind_callout(text)
         .map(|i| i + 1)
         .ok_or_else(|| note_err("note has no transcript callout"))?;
     Ok(format!("{}## {heading}\n\n{body}\n\n{}", &text[..at], &text[at..]))
@@ -1328,8 +1332,7 @@ pub fn rename_speaker_text(text: &str, from: &str, to: &str) -> Result<String, A
         .and_then(|rest| rest.find("\n---\n"))
         .ok_or_else(|| note_err("note has no closed frontmatter"))?;
     let front_end = 4 + close + 1;
-    let callout_at = text[front_end..]
-        .rfind(&format!("\n{CALLOUT}"))
+    let callout_at = labels::rfind_callout(&text[front_end..])
         .map(|i| front_end + i + 1)
         .ok_or_else(|| note_err("note has no transcript callout"))?;
 
@@ -1533,7 +1536,7 @@ pub fn rename_voice_in_summary(summary: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(summary.len());
     for line in summary.split_inclusive('\n') {
         if is_heading(line) {
-            in_my_notes = line.trim_end() == NOTES_HEADING;
+            in_my_notes = labels::section_of_line(line) == Some(Section::MyNotes);
         }
         if in_my_notes || line.starts_with("# ") {
             out.push_str(line);
@@ -1592,9 +1595,7 @@ pub fn rename_voice_text(text: &str, from: &str, to: &str) -> Result<String, App
         .and_then(|rest| rest.find("\n---\n"))
         .ok_or_else(|| note_err("note has no closed frontmatter"))?;
     let front_end = 4 + close + 1;
-    let callout_at = text[front_end..]
-        .rfind(&format!("\n{CALLOUT}"))
-        .map_or(text.len(), |i| front_end + i + 1);
+    let callout_at = labels::rfind_callout(&text[front_end..]).map_or(text.len(), |i| front_end + i + 1);
 
     let mut out = rename_in_people(&text[..front_end], from, to);
     out.push_str(&rename_voice_in_summary(&text[front_end..callout_at], from, to));

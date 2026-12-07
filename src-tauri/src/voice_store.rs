@@ -356,7 +356,7 @@ pub fn suggest_names(call: &[(u8, Vec<f32>)], known: &[(String, Vec<f32>)]) -> V
 
 /// True for a label the note still shows as `Osoba N`.
 pub fn is_unnamed(label: &str) -> bool {
-    label.strip_prefix("Osoba ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    crate::labels::is_voice_label(label)
 }
 
 /// The suggestions for one note: only voices still called `Osoba N`, not matched against this
