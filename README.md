@@ -369,4 +369,4 @@ Personal tool, used on real calls since November 2026. Feature-complete through 
 
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [whisper-rs](https://crates.io/crates/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), [Tauri](https://tauri.app), [cpal](https://github.com/RustAudio/cpal), [objc2](https://github.com/madsmtm/objc2), [wasapi-rs](https://github.com/HEnquist/wasapi-rs), [rrule](https://crates.io/crates/rrule). The tap approach owes a lot to [AudioCap](https://github.com/insidegui/AudioCap) and Apple's Core Audio tap documentation.
 
-Made by Đorđe Marković · GrowthQ Lab
+Made by Đorđe Marković · GrowthQ Lab · djordje@growthqlab.com

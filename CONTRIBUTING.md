@@ -9,3 +9,4 @@ Muninn started as one person's tool, so the bar is "small, tested, and explainab
 - **No secrets, ever.** API keys live in the Keychain. Never commit real meeting transcripts, audio or people's names in test data.
 - **Dependencies carry cost.** Say why a new crate or package is needed; keep it permissively licensed.
 - By contributing you agree your work is licensed under Apache-2.0.
+- **Security issues:** please email djordje@growthqlab.com instead of opening a public issue.
