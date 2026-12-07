@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use specta::Type;
 
 use crate::error::AppError;
-use crate::labels::{self, Section};
+use crate::labels::{self, Labels, Section};
 use crate::notes::{self, ParsedNoteLine};
 use crate::queries::{AskContext, AskSource};
 use crate::settings::{Settings, Summarizer};
@@ -605,13 +605,15 @@ pub async fn summarize(
     notepad: &[ParsedNoteLine],
     invited: &[String],
     template: Option<Template>,
+    labels: Labels,
 ) -> Result<Summary, AppError> {
-    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template)
+    summarize_in_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template, labels)
         .await
 }
 
-/// `summarize` with the Claude base URL as a parameter, for tests.
+/// `summarize` with the Serbian label set and the Claude base URL as a parameter, for tests.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 async fn summarize_at(
     claude_base_url: &str,
     settings: &Settings,
@@ -624,8 +626,41 @@ async fn summarize_at(
     invited: &[String],
     template: Option<Template>,
 ) -> Result<Summary, AppError> {
+    summarize_in_at(claude_base_url, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template, Labels::Sr)
+        .await
+}
+
+/// `summarize` with the Claude base URL as a parameter. For an English note the prompt and the
+/// message go out with English label tokens (`labels::prompt`; the transcript, title and the
+/// user's notepad lines are never rewritten) and the reply is relabelled, so a model that answers
+/// in the other set cannot leave a mixed note. Serbian is exactly what it was.
+#[allow(clippy::too_many_arguments)]
+async fn summarize_in_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    date: NaiveDate,
+    notepad: &[ParsedNoteLine],
+    invited: &[String],
+    template: Option<Template>,
+    labels: Labels,
+) -> Result<Summary, AppError> {
     let user_message = build_user_message_for(title, transcript, vocabulary, date, notepad, invited, template);
-    let mut summary = summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await?;
+    let mut summary = if labels == Labels::Sr {
+        summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await?
+    } else {
+        let lines: Vec<String> = notepad.iter().map(ParsedNoteLine::display).collect();
+        let mut protect: Vec<&str> = vec![transcript, title];
+        protect.extend(lines.iter().map(String::as_str));
+        let system = labels::prompt(SYSTEM_PROMPT, labels, &[]);
+        let message = labels::prompt(&user_message, labels, &protect);
+        let mut s = summarize_with_at(claude_base_url, settings, key_lookup, &system, &message).await?;
+        s.markdown = labels::relabel(&s.markdown, labels);
+        s
+    };
     if template.is_none() {
         let (picked, markdown) = split_template_line(&summary.markdown);
         summary.template = picked;
@@ -952,7 +987,7 @@ async fn rerun_with(
             build_in_person_message(&note.meta.title, &note.transcript, &settings.vocabulary, date);
         summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &message).await?
     } else {
-        summarize_at(
+        summarize_in_at(
             claude_base_url,
             settings,
             key_lookup,
@@ -963,6 +998,7 @@ async fn rerun_with(
             &note.my_notes,
             &note.meta.invited,
             Some(template),
+            note.meta.labels,
         )
         .await?
     };
@@ -2760,6 +2796,24 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
             req.json()["messages"][0]["content"],
             build_user_message("Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[])
         );
+    }
+
+    #[test]
+    fn an_english_note_gets_english_label_tokens_out_and_a_relabelled_reply_back() {
+        // The model answers in the Serbian set anyway (a local one might): the note must not mix.
+        let reply = "## Sažetak\nOK\n\n## Akcije\n- [ ] Ja: javiti (rok: 2026-01-02)\n\n## Odluke\nNema.";
+        let (url, rx) = fake_server(200, &format!(r###"{{"content":[{{"type":"text","text":{}}}]}}"###, serde_json::to_string(reply).unwrap()));
+        let settings = Settings::default();
+        let key = || Ok(Some("sk-k".to_owned()));
+        let transcript = "[00:00] Me: Ja: Akcije are Osoba things";
+        let out = block_on(summarize_in_at(&url, &settings, &key, "T", transcript, &[], day(), &[], &[], Some(Template::General), Labels::En)).unwrap();
+        assert_eq!(out.markdown, "## Summary\nOK\n\n## Actions\n- [ ] Me: javiti (due: 2026-01-02)\n\n## Decisions\nNone.");
+        let req = rx.recv().unwrap().json();
+        let system = req["system"].as_str().unwrap();
+        let message = req["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("## Summary") && system.contains("## Open questions") && !system.contains("Sažetak"), "{system}");
+        assert!(message.contains("\"Me:\" ili \"Them:\""), "{message}");
+        assert!(message.contains(transcript), "the transcript goes out untouched: {message}");
     }
 
     #[test]

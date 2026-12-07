@@ -140,7 +140,7 @@ fn live_replay() {
             );
             let text: String = lines
                 .iter()
-                .map(|l| format!("[{}] {}: {}\n", fmt_ts(l.start_s), l.label(), l.text))
+                .map(|l| format!("[{}] {}: {}\n", fmt_ts(l.start_s), l.label_in(crate::labels::Labels::Sr), l.text))
                 .collect();
             let tag = std::env::var("MUNINN_LIVE_TAG").unwrap_or_default();
             let out = std::env::temp_dir().join(format!("live_replay_{name}_{mode}{tag}.txt"));

@@ -14,6 +14,7 @@ use whisper_rs::{
 };
 
 use crate::error::AppError;
+use crate::labels::Labels;
 
 /// Segments whose no-speech probability is above this are dropped (meet.py: `> 0.6`).
 const NO_SPEECH_MAX: f32 = 0.6;
@@ -110,11 +111,14 @@ pub struct Segment {
 }
 
 impl Segment {
-    /// The transcript label: `Osoba N` for a separated voice, else the speaker's label.
-    pub fn label(&self) -> String {
+    /// The transcript label in a note's label set: `Osoba N` / `Person N` for a separated voice,
+    /// else `Ja`, `Oni`, `Govornik` or `Me`, `Them`, `Speaker`.
+    pub fn label_in(&self, labels: Labels) -> String {
         match (self.speaker, self.voice) {
-            (Speaker::Others, Some(n)) => format!("Osoba {n}"),
-            (speaker, _) => speaker.label().to_owned(),
+            (Speaker::Others, Some(n)) => labels.person(usize::from(n)),
+            (Speaker::Me, _) => labels.me().to_owned(),
+            (Speaker::Others, _) => labels.them().to_owned(),
+            (Speaker::Room, _) => labels.room().to_owned(),
         }
     }
 }
@@ -843,9 +847,14 @@ pub fn fmt_ts(seconds: f64) -> String {
 
 /// meet.py `render_transcript`: `[ts] Speaker: text` per line.
 pub fn render_transcript(segments: &[Segment]) -> String {
+    render_transcript_in(segments, Labels::Sr)
+}
+
+/// `render_transcript` in a note's label set.
+pub fn render_transcript_in(segments: &[Segment], labels: Labels) -> String {
     segments
         .iter()
-        .map(|s| format!("[{}] {}: {}", fmt_ts(s.start_s), s.label(), s.text))
+        .map(|s| format!("[{}] {}: {}", fmt_ts(s.start_s), s.label_in(labels), s.text))
         .collect::<Vec<_>>()
         .join("\n")
 }

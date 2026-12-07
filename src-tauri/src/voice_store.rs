@@ -131,7 +131,8 @@ pub fn save_for_note(dir: &Path, note_path: &Path, fps: Option<&BTreeMap<u8, Vec
 /// `None` when the note has no fingerprint for it (nothing changes then).
 pub fn relabel(dir: &Path, id: &str, from: &str, to: &str) -> Result<Option<(u8, Vec<f32>)>, AppError> {
     let Some(mut saved) = read_note_voices(dir, id) else { return Ok(None) };
-    let Some((n, voice)) = saved.by_label(from).map(|(n, v)| (n, v.embedding.clone())) else {
+    let from = crate::labels::stored_voice_label(from);
+    let Some((n, voice)) = saved.by_label(&from).map(|(n, v)| (n, v.embedding.clone())) else {
         return Ok(None);
     };
     if let Some(v) = saved.voices.get_mut(&n.to_string()) {

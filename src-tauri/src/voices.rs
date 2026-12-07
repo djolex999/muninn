@@ -186,13 +186,13 @@ pub fn voices_in(segments: &[Segment]) -> Vec<u8> {
 
 /// The note's `people` list: `Ja`, then `Osoba N` for every voice on a line. `None` when there
 /// are none (the note keeps today's list).
-pub fn people(segments: &[Segment]) -> Option<Vec<String>> {
+pub fn people(segments: &[Segment], labels: crate::labels::Labels) -> Option<Vec<String>> {
     let voices = voices_in(segments);
     if voices.is_empty() {
         return None;
     }
-    let mut people = vec![Speaker::Me.label().to_owned()];
-    people.extend(voices.iter().map(|n| format!("Osoba {n}")));
+    let mut people = vec![labels.me().to_owned()];
+    people.extend(voices.iter().map(|n| labels.person(usize::from(*n))));
     Some(people)
 }
 
@@ -420,8 +420,8 @@ mod tests {
             line(6.0, 7.0, Speaker::Me),
         ];
         apply(&mut segs, Some(&[span(0.0, 2.0, 1), span(3.0, 5.0, 2)]));
-        assert_eq!(people(&segs), Some(vec!["Ja".to_owned(), "Osoba 1".to_owned(), "Osoba 2".to_owned()]));
-        assert_eq!(people(&[line(0.0, 1.0, Speaker::Others)]), None);
+        assert_eq!(people(&segs, crate::labels::Labels::Sr), Some(vec!["Ja".to_owned(), "Osoba 1".to_owned(), "Osoba 2".to_owned()]));
+        assert_eq!(people(&[line(0.0, 1.0, Speaker::Others)], crate::labels::Labels::Sr), None);
     }
 
     #[test]

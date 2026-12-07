@@ -243,10 +243,135 @@ pub fn is_speaker_word(name: &str) -> bool {
     matches!(name, "Ja" | "Oni" | "Me" | "Them")
 }
 
+impl Labels {
+    /// The set for a call language setting (`en`, `sr`, `auto`): English only when the user said
+    /// English. `auto` stays Serbian until the detected language is measured on real recordings.
+    pub fn for_language(language_key: &str) -> Self {
+        if language_key == "en" {
+            Self::En
+        } else {
+            Self::Sr
+        }
+    }
+
+    /// The speaker label for a voice-separated person or the room, in this set.
+    pub fn room(self) -> &'static str {
+        match self {
+            Self::Sr => "Govornik",
+            Self::En => "Speaker",
+        }
+    }
+}
+
+/// A voice label in the stored (Serbian) form: `Person 3` is `Osoba 3`; anything else is as it is.
+pub fn stored_voice_label(label: &str) -> String {
+    match label.strip_prefix("Person ") {
+        Some(n) if is_voice_label(label) => format!("Osoba {n}"),
+        _ => label.to_owned(),
+    }
+}
+
 /// `Osoba 3` / `Person 3`: a separated voice nobody named yet.
 pub fn is_voice_label(s: &str) -> bool {
     let rest = s.strip_prefix("Osoba ").or_else(|| s.strip_prefix("Person "));
     rest.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Serbian prompt tokens and their English label-set words, longest first so `## Sažetak` is
+/// swapped before the bare `Sažetak`. Only label tokens: the prose around them stays Serbian.
+const TO_ENGLISH: &[(&str, &str)] = &[
+    ("## Sažetak", "## Summary"),
+    ("## Odluke", "## Decisions"),
+    ("## Akcije", "## Actions"),
+    ("## Otvorena pitanja", "## Open questions"),
+    ("## Follow-up mejl", "## Follow-up email"),
+    ("Follow-up mejl", "Follow-up email"),
+    ("Otvorena pitanja", "Open questions"),
+    ("Sažetak", "Summary"),
+    ("Akcije", "Actions"),
+    ("Odluke", "Decisions"),
+    ("\"Ja:\"", "\"Me:\""),
+    ("\"Oni:\"", "\"Them:\""),
+    ("\"Osoba N:\"", "\"Person N:\""),
+    ("\"Osoba N\"", "\"Person N\""),
+    ("\"Ja / Oni", "\"Me / Them"),
+    ("\"Ja\"", "\"Me\""),
+    ("\"Oni\"", "\"Them\""),
+    ("Ja:", "Me:"),
+    ("Oni:", "Them:"),
+    ("Osoba ", "Person "),
+    ("Ja / Oni", "Me / Them"),
+    ("(rok", "(due"),
+    ("\"Nema.\"", "\"None.\""),
+];
+
+/// `text` (a Serbian prompt or message) with its label tokens in the set `to`. Serbian returns it
+/// as it is. The `protect` strings (the transcript, the title, the user's notepad lines) are set
+/// aside while the swap runs, so what people said is never rewritten.
+pub fn prompt(text: &str, to: Labels, protect: &[&str]) -> String {
+    if to == Labels::Sr {
+        return text.to_owned();
+    }
+    let mut keep: Vec<&str> = protect.iter().copied().filter(|p| !p.is_empty()).collect();
+    keep.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut out = text.to_owned();
+    let mut slots: Vec<&str> = Vec::new();
+    for p in keep {
+        if out.contains(p) {
+            out = out.replace(p, &format!("\u{1}{}\u{1}", slots.len()));
+            slots.push(p);
+        }
+    }
+    for (from, new) in TO_ENGLISH {
+        out = out.replace(from, new);
+    }
+    for (i, p) in slots.iter().enumerate() {
+        out = out.replace(&format!("\u{1}{i}\u{1}"), p);
+    }
+    out
+}
+
+/// A reply with its headings, action owners, due markers and empty markers in the set `to`, so a
+/// model that answered in the other set (a local one, mostly) cannot leave a mixed note. Only
+/// label positions are touched: headings, the owner at the start of an action, `(rok:`/`(due:` in
+/// an action and a line that is only the empty marker.
+pub fn relabel(md: &str, to: Labels) -> String {
+    let mut in_actions = false;
+    let mut lines = Vec::new();
+    for line in md.split('\n') {
+        if let Some(name) = line.trim_end().strip_prefix("## ") {
+            let section = section_of_name(name);
+            in_actions = section == Some(Section::Actions);
+            lines.push(section.map_or_else(|| line.to_owned(), |s| to.heading_line(s)));
+            continue;
+        }
+        if is_none(line) {
+            lines.push(to.none().to_owned());
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let body_at = ["- [ ] ", "- [x] ", "- [X] "].iter().find(|b| line[indent..].starts_with(**b)).map(|b| indent + b.len());
+        match body_at.filter(|_| in_actions) {
+            Some(at) => lines.push(format!("{}{}", &line[..at], relabel_action(&line[at..], to))),
+            None => lines.push(line.to_owned()),
+        }
+    }
+    lines.join("\n")
+}
+
+fn relabel_action(body: &str, to: Labels) -> String {
+    let mut body = owner_in(body, to);
+    // `Osoba 2:` or `Ana (Osoba 2):` before the first colon.
+    if let Some(colon) = body.find(':') {
+        let (head, rest) = body.split_at(colon);
+        let from_word = if to == Labels::En { "Osoba " } else { "Person " };
+        let head = head.replace(from_word, &format!("{} ", to.person_word()));
+        body = format!("{head}{rest}");
+    }
+    for marker in DUE {
+        body = body.replace(marker, &format!("({}:", to.due_word()));
+    }
+    body
 }
 
 #[cfg(test)]
@@ -373,6 +498,28 @@ mod tests {
             m.labels = Labels::Sr;
             m.with_labels(to).people
         }
+    }
+
+    #[test]
+    fn a_serbian_prompt_is_swapped_to_english_tokens_and_the_transcript_is_left_alone() {
+        let msg = "Piši \"Ja:\" ili \"Oni:\" u ## Akcije (rok: 2026-01-01). Ostali: Osoba 1, Osoba 2.\nTranskript: [00:00] Ja: Osoba 1 kaže Akcije";
+        let out = prompt(msg, Labels::En, &["[00:00] Ja: Osoba 1 kaže Akcije"]);
+        assert!(out.starts_with("Piši \"Me:\" ili \"Them:\" u ## Actions (due: 2026-01-01). Ostali: Person 1, Person 2."), "{out}");
+        assert!(out.ends_with("[00:00] Ja: Osoba 1 kaže Akcije"), "the transcript is untouched: {out}");
+        assert_eq!(prompt(msg, Labels::Sr, &[]), msg);
+        assert!(!prompt(crate::huginn::SYSTEM_PROMPT, Labels::En, &[]).contains("Sažetak"));
+    }
+
+    #[test]
+    fn a_reply_in_the_wrong_set_is_relabelled_and_only_at_label_positions() {
+        let sr = "## Sažetak\n\nRekao je Ja: ok.\n\n## Odluke\n\nNema.\n\n## Akcije\n\n- [ ] Ja: poslati (rok: 2026-01-02)\n- [x] Ana (Osoba 2): zvati\n- [ ] Oni: javiti\n\n## Otvorena pitanja\n\n- Ko?\n\n## Follow-up mejl\n\nZdravo.";
+        let en = relabel(sr, Labels::En);
+        assert_eq!(
+            en,
+            "## Summary\n\nRekao je Ja: ok.\n\n## Decisions\n\nNone.\n\n## Actions\n\n- [ ] Me: poslati (due: 2026-01-02)\n- [x] Ana (Person 2): zvati\n- [ ] Them: javiti\n\n## Open questions\n\n- Ko?\n\n## Follow-up email\n\nZdravo."
+        );
+        assert_eq!(relabel(&en, Labels::En), en, "idempotent");
+        assert_eq!(relabel(&en, Labels::Sr), sr, "and reversible");
     }
 
     #[test]
