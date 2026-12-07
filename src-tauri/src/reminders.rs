@@ -12,15 +12,25 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{mpsc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
+
+#[cfg(target_os = "macos")]
+use std::sync::mpsc;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 use block2::RcBlock;
 use chrono::{Datelike, NaiveDate};
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2::runtime::Bool;
+#[cfg(target_os = "macos")]
 use objc2::AnyThread;
+#[cfg(target_os = "macos")]
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStore, EKReminder};
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSDateComponents, NSError, NSString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -32,15 +42,18 @@ use crate::notes;
 
 const STORE_VERSION: u32 = 1;
 /// How long the first click waits for the person to answer the macOS permission dialog.
+#[cfg(target_os = "macos")]
 const ACCESS_WAIT: Duration = Duration::from_secs(120);
 
 // ---------- EventKit (thin layer, not testable) ----------
 
+#[cfg(target_os = "macos")]
 thread_local! {
     // EKEventStore is not Send: each worker thread that talks to Reminders keeps its own.
     static STORE: Retained<EKEventStore> = unsafe { EKEventStore::init(EKEventStore::alloc()) };
 }
 
+#[cfg(target_os = "macos")]
 pub fn authorization() -> CalAuth {
     // SAFETY: a plain class method with a valid entity type.
     let status = unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Reminder) };
@@ -56,6 +69,7 @@ pub fn authorization() -> CalAuth {
 /// Asks macOS for full Reminders access and waits (up to `ACCESS_WAIT`) for the answer, so the
 /// first click can finish its job. Call it from a blocking thread, never the UI thread. Only the
 /// "Add to Reminders" buttons and the Settings row call this, never startup.
+#[cfg(target_os = "macos")]
 pub fn request_access() -> Result<CalAuth, AppError> {
     let (tx, rx) = mpsc::channel::<bool>();
     let handler = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
@@ -76,6 +90,7 @@ pub fn request_access() -> Result<CalAuth, AppError> {
 
 /// Creates one reminder in the default Reminders list and returns its `calendarItemIdentifier`.
 /// The due date is a date without a time (year, month, day).
+#[cfg(target_os = "macos")]
 pub fn add(title: &str, notes: &str, due: Option<NaiveDate>) -> Result<String, AppError> {
     STORE.with(|store| {
         // SAFETY: the store is live on this thread; the reminder is created in it, filled with
@@ -102,6 +117,25 @@ pub fn add(title: &str, notes: &str, due: Option<NaiveDate>) -> Result<String, A
             Ok(reminder.calendarItemIdentifier().to_string())
         }
     })
+}
+
+// Windows and other platforms: Apple Reminders does not exist, so access is always "denied" and
+// nothing is added. The commands keep the same shape so the UI bindings match on every platform.
+// shortcut: the Settings row and "Add to Reminders" buttons still render on Windows; hide them in
+// the UI if a tester finds them confusing.
+#[cfg(not(target_os = "macos"))]
+pub fn authorization() -> CalAuth {
+    CalAuth::Denied
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_access() -> Result<CalAuth, AppError> {
+    Ok(CalAuth::Denied)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn add(_title: &str, _notes: &str, _due: Option<NaiveDate>) -> Result<String, AppError> {
+    Err(AppError::Internal { message: "Reminders is available on macOS only".to_owned() })
 }
 
 // ---------- pure parts ----------
