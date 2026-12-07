@@ -145,6 +145,18 @@ pub fn mic_rate(device: &cpal::Device) -> Result<u32, AppError> {
     mic_config(device).map(|c| c.sample_rate())
 }
 
+/// 'stop' (1937010544): macOS itself cannot run the mic (coreaudiod wedged; ffmpeg hangs on it
+/// too), nothing the app can fix. Say what does.
+fn mic_start_error(e: cpal::Error) -> AppError {
+    let text = e.to_string();
+    if text.contains("1937010544") {
+        return AppError::capture(
+            "The microphone will not start: macOS audio is stuck. Run `sudo killall coreaudiod` in Terminal (or restart the Mac), then try again.",
+        );
+    }
+    AppError::capture(text)
+}
+
 pub fn open_mic(
     device: &cpal::Device,
     tx: Sender<Msg>,
@@ -202,6 +214,6 @@ pub fn open_mic(
             None,
         )
         .map_err(AppError::capture)?;
-    stream.play().map_err(AppError::capture)?;
+    stream.play().map_err(mic_start_error)?;
     Ok(stream)
 }
