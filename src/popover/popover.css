@@ -88,6 +88,18 @@
   text-align: center;
 }
 
+.popover__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.popover__confirm-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
 .popover__error {
   margin: 0;
   font-size: 12px;

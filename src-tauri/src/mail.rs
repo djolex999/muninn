@@ -11,8 +11,6 @@ use crate::notes;
 
 /// A `mailto:` body longer than this is cut (mail apps and the OS limit the length of the link).
 pub const BODY_MAX_CHARS: usize = 1800;
-const FOLLOW_UP_HEADING: &str = "## Follow-up mejl";
-const SUMMARY_HEADING: &str = "## Sažetak";
 
 /// Percent-encodes the UTF-8 bytes of `s`: letters, digits and `-._~` stay, everything else
 /// (space, newline, `&`, `#`, `?`, accents) becomes `%XX`. A space is `%20`, never `+`.
@@ -44,11 +42,11 @@ pub fn mailto_url(subject: &str, body: &str) -> String {
     format!("mailto:?subject={}&body={}", encode(subject), encode(&truncate_body(body)))
 }
 
-/// The lines under `heading` up to the next `## ` heading, trimmed; `None` when the heading is
-/// missing or the section is empty.
-fn section(summary_md: &str, heading: &str) -> Option<String> {
+/// The lines under `section` (either label set) up to the next `## ` heading, trimmed; `None` when
+/// the heading is missing or the section is empty.
+fn section(summary_md: &str, section: crate::labels::Section) -> Option<String> {
     let mut lines = summary_md.lines();
-    lines.find(|l| l.trim_end() == heading)?;
+    lines.find(|l| crate::labels::section_of_line(l) == Some(section))?;
     let body: Vec<&str> = lines.take_while(|l| !l.starts_with("## ")).collect();
     let body = body.join("\n");
     let body = body.trim();
@@ -76,8 +74,8 @@ fn strip_comments(text: &str) -> String {
 /// The text of the draft: the follow-up mail section of the summary, or the summary section when
 /// the note has no follow-up (a note written by hand, an old one, a failed summary).
 pub fn draft_body(summary_md: &str) -> Option<String> {
-    section(summary_md, FOLLOW_UP_HEADING)
-        .or_else(|| section(summary_md, SUMMARY_HEADING))
+    section(summary_md, crate::labels::Section::FollowUp)
+        .or_else(|| section(summary_md, crate::labels::Section::Summary))
         .map(|body| strip_comments(&body).trim().to_owned())
         .filter(|body| !body.is_empty())
 }

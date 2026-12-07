@@ -20,6 +20,7 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::error::AppError;
+use crate::labels;
 use crate::models;
 use crate::notepad;
 use crate::notes::{self, NoteMeta, ParsedNoteLine};
@@ -75,6 +76,17 @@ pub struct Job {
     /// The template the user picked by hand on the note this job replaces (a Reprocess of a note
     /// with `template_by: user`). `None`: Huginn picks it from the transcript.
     pub template: Option<huginn::Template>,
+    /// The label set of the note this job replaces (a Reprocess keeps its words). `None`: the set
+    /// follows the language setting (`job_labels`).
+    pub labels: Option<labels::Labels>,
+}
+
+/// The words the note of this job is written in: the replaced note's own set, else English when
+/// the language setting is English, else Serbian (`auto` stays Serbian until the detected
+/// language is measured on real recordings). Meetings only: ideas, moments and in-person notes
+/// stay Serbian.
+fn job_labels(job: &Job, settings: &Settings) -> labels::Labels {
+    job.labels.unwrap_or_else(|| labels::Labels::for_language(settings.language.label()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -334,7 +346,8 @@ fn run_meeting(
     if segments.is_empty() {
         return Err(no_speech());
     }
-    let transcript = transcribe::render_transcript(&segments);
+    let labels = job_labels(job, settings);
+    let transcript = transcribe::render_transcript_in(&segments, labels);
 
     // The lines typed during the recording. An unreadable sidecar must not cost the note: it
     // stays on disk for a later look, and the note is written without them.
@@ -358,9 +371,10 @@ fn run_meeting(
         settings.language.label(),
         Some(engine),
         false,
-    );
+    )
+    .with_labels(labels);
     // Separated voices (M15) replace the single "Oni" in the people list.
-    if let Some(people) = voices::people(&segments) {
+    if let Some(people) = voices::people(&segments, labels) {
         meta.people = people;
     }
     meta.invited.clone_from(&job.invited);
@@ -583,6 +597,7 @@ impl Pipeline {
                 them_path,
                 invited,
                 template: None,
+                labels: None,
             })
             .map_err(|_| AppError::Internal {
                 message: "pipeline worker is gone".to_owned(),
@@ -731,6 +746,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let replaces = shared.replacements.lock().ok().and_then(|mut r| r.remove(&job.me_path));
     let job = &Job {
         template: replaces.as_deref().and_then(hand_picked_template),
+        labels: replaces.as_deref().and_then(|p| notes::read_note(p).ok()).map(|n| n.meta.labels),
         ..job.clone()
     };
     emit(Stage::AudioSaved);
@@ -815,6 +831,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             &job.invited,
             // The user's pick on the note being reprocessed; otherwise Huginn picks (M25).
             job.template,
+            job_labels(job, &settings),
         ))?;
         *raw_summary.borrow_mut() = Some(summary.markdown.clone());
         Ok(summary)
@@ -1064,7 +1081,37 @@ mod tests {
             them_path: them,
             invited: Vec::new(),
             template: None,
+            labels: None,
         }
+    }
+
+    #[test]
+    fn an_english_language_setting_writes_an_english_note_and_a_reprocess_keeps_the_notes_set() {
+        let dir = temp_dir("english");
+        let job = job(&dir, true);
+        let base = settings(&dir);
+        let settings = Settings { language: crate::transcribe::Language::En, ..base.clone() };
+        let path = run_job(
+            &job,
+            &settings,
+            &mut |speaker, _, _| match speaker {
+                Speaker::Me => Ok(vec![seg(5.0, Speaker::Me, "Hello")]),
+                _ => Ok(vec![seg(0.0, Speaker::Others, "Hi there")]),
+            },
+            &|_, _, _| Ok(Summary { markdown: "## Summary\n\nShort.\n\n## Actions\n\n- [ ] Me: reply".to_owned(), engine: "claude", template: None }),
+            &mut |_| {},
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("labels: en\n"), "{text}");
+        assert!(text.contains("> [!note]- Transcript\n> [00:00] Them: Hi there\n> [00:05] Me: Hello"), "{text}");
+        assert!(text.contains("people: [\"Me\", \"Them\"]"), "{text}");
+        assert_eq!(notes::parse_note(&text).unwrap().meta.labels, labels::Labels::En);
+        // The same recording with the language setting on Serbian is the note it always was; a job
+        // that replaces an English note keeps English even then.
+        let sr_settings = Settings { language: crate::transcribe::Language::Sr, ..base };
+        assert_eq!(job_labels(&job, &sr_settings), labels::Labels::Sr);
+        assert_eq!(job_labels(&Job { labels: Some(labels::Labels::En), ..job.clone() }, &sr_settings), labels::Labels::En);
     }
 
     /// The meeting tests below predate `shape`: they keep calling `run_job` with five arguments.
@@ -1724,6 +1771,7 @@ mod tests {
             them_path: dir.join("2026-11-19_1030_them.wav"),
             invited: Vec::new(),
             template: None,
+            labels: None,
         }
     }
 
@@ -1751,6 +1799,7 @@ mod tests {
             them_path: dir.join("none.wav"),
             invited: Vec::new(),
             template: None,
+            labels: None,
         }
     }
 

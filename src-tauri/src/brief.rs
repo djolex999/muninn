@@ -190,7 +190,7 @@ pub fn open_questions(summary_md: &str) -> Vec<String> {
     for line in summary_md.lines() {
         let line = line.trim();
         if line.starts_with("## ") {
-            in_section = line == "## Otvorena pitanja";
+            in_section = crate::labels::section_of_line(line) == Some(crate::labels::Section::OpenQuestions);
             continue;
         }
         if !in_section {

@@ -203,21 +203,27 @@ Each meeting becomes `YYYY-MM-DD HHMM Title.md` in your notes folder. Ideas and 
 
 ### Reading a note
 
-Huginn writes each note in the language of the meeting (Serbian or English). The speaker labels and section headings are **Serbian in every note, whatever the language of the call**. Muninn began as a tool for Serbian calls, and the headings became a fixed format that Commitments, Ask, briefs and the MCP server all read. English headings are a known gap (see [Status](#status)): they need a note-format version bump and a migration, so they are not a quick rename.
+Huginn writes each note in the language of the meeting (Serbian or English). The headings and speaker labels come in two fixed sets, and every reader (Commitments, Ask, briefs, the MCP server) understands both:
 
-| In the note | Means |
-|---|---|
-| **Ja** | Me: lines from your mic, actions you own |
-| **Oni** | Them: everyone on the system-audio side, actions they own |
-| **Osoba 1, 2, …** | Person 1, 2, …: separate voices on the "them" side (when voice split is on) |
-| **Sažetak** | Summary |
-| **Odluke** | Decisions |
-| **Akcije** | Action items (`rok:` = due date) |
-| **Otvorena pitanja** | Open questions |
-| **Follow-up mejl** | Follow-up email draft |
-| **Transkript** | Transcript, in a collapsed callout |
+- **English call** (Settings language is English): `Summary`, `Decisions`, `Actions`, `Open questions`, `Follow-up email`, `My notes`, `Transcript`; speakers `Me`, `Them`, `Person N`; `(due: …)`; `(suggested)`. The note carries `labels: en` in its frontmatter.
+- **Serbian (the default, and Auto for now):** the Serbian set shown in the table below. A note keeps its set for life: Rerun, Reprocess and Enhance never mix them.
 
-A short example of an English call (frontmatter trimmed). The content is English; the headings and the `Ja` / `Oni` / `Osoba N` labels are the fixed format from the table above:
+Ideas, moments and in-person notes still use the Serbian set. Language Auto writes Serbian until the detected language has been measured on real recordings.
+
+| Serbian set | English set | Means |
+|---|---|---|
+| **Ja** | **Me** | Lines from your mic, actions you own |
+| **Oni** | **Them** | Everyone on the system-audio side, actions they own |
+| **Osoba 1, 2, …** | **Person 1, 2, …** | Separate voices on the "them" side (when voice split is on) |
+| **Sažetak** | **Summary** | The summary |
+| **Odluke** | **Decisions** | Decisions |
+| **Akcije** | **Actions** | Action items (`rok:` / `due:` = due date) |
+| **Otvorena pitanja** | **Open questions** | Open questions |
+| **Follow-up mejl** | **Follow-up email** | Follow-up email draft |
+| **Moje beleške** | **My notes** | Your own notepad lines |
+| **Transkript** | **Transcript** | The transcript, in a collapsed callout |
+
+A short example of an English call (frontmatter trimmed):
 
 ```markdown
 ---
@@ -227,35 +233,36 @@ title: "Supabase migration sync"
 date: 2026-11-21T10:00:00+01:00
 duration_min: 24
 language: en
+labels: en
 ---
 
 # Supabase migration sync
 
-## Sažetak
+## Summary
 
 Migration to Supabase moves to Friday, after a production backup. The team will drop two unused tables.
 
-## Odluke
+## Decisions
 
 - Migration on Friday, 28 Nov.
 
-## Akcije
+## Actions
 
-- [ ] Ja: back up the production database (rok: 2026-11-27)
-- [ ] Oni: send the list of tables that stay behind
+- [ ] Me: back up the production database (due: 2026-11-27)
+- [ ] Them: send the list of tables that stay behind
 
-## Otvorena pitanja
+## Open questions
 
 - Who runs the rollback if the migration fails?
 
-## Follow-up mejl
+## Follow-up email
 
 Hi all, quick recap of today's call: …
 
-> [!note]- Transkript
-> [00:00] Osoba 1: Can we do the migration this week?
-> [00:04] Ja: Yes, but backup first.
-> [00:09] Osoba 2: Friday works for me.
+> [!note]- Transcript
+> [00:00] Person 1: Can we do the migration this week?
+> [00:04] Me: Yes, but backup first.
+> [00:09] Person 2: Friday works for me.
 ```
 <details>
 <summary><strong>Where things are stored</strong></summary>
@@ -406,7 +413,7 @@ Version 0.1. A personal tool that one person has used on real calls since Novemb
 - **Unit-tested, few real calls so far:** live transcript (local and cloud), Huginn chat and Auto, the map, Reminders, onboarding.
 - **Not tried on real hardware:** the Windows port. It compiles and its tests pass on Windows CI.
 - **Not available:** a signed or notarized build, an Intel Mac build, an auto-updater. Build it yourself.
-- **Language:** tuned for Serbian and English. Note headings and speaker labels are Serbian even for English calls (see [Reading a note](#reading-a-note)). Other languages depend on Whisper and are not tested.
+- **Language:** tuned for Serbian and English. Notes of English calls use English headings and labels, Serbian calls the Serbian set, and Language Auto writes Serbian for now (see [Reading a note](#reading-a-note)). Other languages depend on Whisper and are not tested.
 
 Bug reports with the `Mic:` line from the Saved report and your OS version are the most useful thing you can send. For security issues see [SECURITY.md](SECURITY.md).
 

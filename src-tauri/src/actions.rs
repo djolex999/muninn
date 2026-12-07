@@ -6,10 +6,10 @@ use std::path::Path;
 use chrono::NaiveDate;
 
 use crate::error::AppError;
+use crate::labels::{self, Section};
 use crate::notes::{lock_note_writes, write_atomic};
 use crate::huginn::note_inside;
 
-const SECTION: &str = "## Akcije";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
@@ -77,7 +77,7 @@ fn name_prefix(body: &str) -> Option<(String, &str)> {
         }
         None => prefix,
     };
-    if name.is_empty() || name.contains(')') || matches!(name, "Ja" | "Oni") {
+    if name.is_empty() || name.contains(')') || labels::is_speaker_word(name) {
         return None;
     }
     Some((name.to_owned(), after))
@@ -114,9 +114,8 @@ fn strict_date(s: &str) -> Option<NaiveDate> {
 /// it. An invalid date leaves the text alone.
 fn take_due(text: &str) -> (String, Option<NaiveDate>) {
     let mut from = 0;
-    while let Some(rel) = text[from..].find("(rok:") {
-        let start = from + rel;
-        let inner_start = start + "(rok:".len();
+    while let Some((start, marker_len)) = labels::find_due(text, from) {
+        let inner_start = start + marker_len;
         if let Some(close_rel) = text[inner_start..].find(')') {
             let close = inner_start + close_rel;
             if let Some(date) = strict_date(text[inner_start..close].trim()) {
@@ -169,10 +168,8 @@ fn parse_line(line: &str) -> Option<(usize, Owner, String, Option<NaiveDate>, bo
     let done = bytes[3] != b' ';
     let body = rest[6..].trim();
     let body = strip_line_comment(body);
-    let (owner, body) = if let Some(t) = body.strip_prefix("Ja:") {
-        (Owner::Me, t)
-    } else if let Some(t) = body.strip_prefix("Oni:") {
-        (Owner::Oni, t)
+    let (owner, body) = if let Some((mine, t)) = labels::speaker_prefix(body) {
+        (if mine { Owner::Me } else { Owner::Oni }, t)
     } else if let Some((name, t)) = name_prefix(body) {
         (Owner::Person(name), t)
     } else {
@@ -194,7 +191,7 @@ fn scan(text: &str) -> Vec<Found> {
             continue;
         }
         if line.starts_with("## ") {
-            in_section = line.trim_end() == SECTION;
+            in_section = labels::section_of_line(line) == Some(Section::Actions);
             continue;
         }
         if !in_section {

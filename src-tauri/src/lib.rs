@@ -25,6 +25,7 @@ mod entities;
 mod error;
 mod index;
 mod keychain;
+mod labels;
 mod live;
 mod mail;
 pub mod mcp;

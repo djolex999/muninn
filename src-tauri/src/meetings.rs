@@ -94,7 +94,7 @@ pub fn count_actions(summary_md: &str) -> u32 {
     let mut n = 0;
     for line in summary_md.lines() {
         if line.starts_with("## ") {
-            in_section = line.trim_end() == "## Akcije";
+            in_section = crate::labels::section_of_line(line) == Some(crate::labels::Section::Actions);
         } else if in_section && (line.starts_with("- [ ]") || line.starts_with("- [x]") || line.starts_with("- [X]")) {
             n += 1;
         }

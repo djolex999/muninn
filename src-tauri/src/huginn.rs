@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use specta::Type;
 
 use crate::error::AppError;
+use crate::labels::{self, Labels, Section};
 use crate::notes::{self, ParsedNoteLine};
 use crate::queries::{AskContext, AskSource};
 use crate::settings::{Settings, Summarizer};
@@ -354,7 +355,7 @@ fn osoba_voices(transcript: &str) -> Vec<u32> {
         .lines()
         .filter_map(|line| {
             let after_time = line.strip_prefix('[')?.split_once("] ")?.1;
-            let digits = after_time.strip_prefix("Osoba ")?.split_once(':')?.0;
+            let digits = after_time.strip_prefix("Osoba ").or_else(|| after_time.strip_prefix("Person "))?.split_once(':')?.0;
             digits.parse::<u32>().ok()
         })
         .collect();
@@ -604,13 +605,15 @@ pub async fn summarize(
     notepad: &[ParsedNoteLine],
     invited: &[String],
     template: Option<Template>,
+    labels: Labels,
 ) -> Result<Summary, AppError> {
-    summarize_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template)
+    summarize_in_at(CLAUDE_BASE_URL, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template, labels)
         .await
 }
 
-/// `summarize` with the Claude base URL as a parameter, for tests.
+/// `summarize` with the Serbian label set and the Claude base URL as a parameter, for tests.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 async fn summarize_at(
     claude_base_url: &str,
     settings: &Settings,
@@ -623,8 +626,41 @@ async fn summarize_at(
     invited: &[String],
     template: Option<Template>,
 ) -> Result<Summary, AppError> {
+    summarize_in_at(claude_base_url, settings, key_lookup, title, transcript, vocabulary, date, notepad, invited, template, Labels::Sr)
+        .await
+}
+
+/// `summarize` with the Claude base URL as a parameter. For an English note the prompt and the
+/// message go out with English label tokens (`labels::prompt`; the transcript, title and the
+/// user's notepad lines are never rewritten) and the reply is relabelled, so a model that answers
+/// in the other set cannot leave a mixed note. Serbian is exactly what it was.
+#[allow(clippy::too_many_arguments)]
+async fn summarize_in_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    title: &str,
+    transcript: &str,
+    vocabulary: &[String],
+    date: NaiveDate,
+    notepad: &[ParsedNoteLine],
+    invited: &[String],
+    template: Option<Template>,
+    labels: Labels,
+) -> Result<Summary, AppError> {
     let user_message = build_user_message_for(title, transcript, vocabulary, date, notepad, invited, template);
-    let mut summary = summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await?;
+    let mut summary = if labels == Labels::Sr {
+        summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &user_message).await?
+    } else {
+        let lines: Vec<String> = notepad.iter().map(ParsedNoteLine::display).collect();
+        let mut protect: Vec<&str> = vec![transcript, title];
+        protect.extend(lines.iter().map(String::as_str));
+        let system = labels::prompt(SYSTEM_PROMPT, labels, &[]);
+        let message = labels::prompt(&user_message, labels, &protect);
+        let mut s = summarize_with_at(claude_base_url, settings, key_lookup, &system, &message).await?;
+        s.markdown = labels::relabel(&s.markdown, labels);
+        s
+    };
     if template.is_none() {
         let (picked, markdown) = split_template_line(&summary.markdown);
         summary.template = picked;
@@ -951,7 +987,7 @@ async fn rerun_with(
             build_in_person_message(&note.meta.title, &note.transcript, &settings.vocabulary, date);
         summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &message).await?
     } else {
-        summarize_at(
+        summarize_in_at(
             claude_base_url,
             settings,
             key_lookup,
@@ -962,6 +998,7 @@ async fn rerun_with(
             &note.my_notes,
             &note.meta.invited,
             Some(template),
+            note.meta.labels,
         )
         .await?
     };
@@ -1013,8 +1050,6 @@ const SUGGEST_MAX_EACH: usize = 3;
 const SUGGEST_MAX_FILLED: usize = 2;
 const SUGGEST_MAX_HINTS: usize = 3;
 const SUGGEST_MAX_CHARS: usize = 4000;
-/// Added to an accepted suggestion so it is never mistaken for something said in the meeting.
-pub const SUGGESTION_MARK: &str = "(predlog)";
 
 /// Most live nudges kept for the suggestions step, and the longest one.
 pub const NUDGE_LEADS_MAX: usize = 30;
@@ -1125,8 +1160,8 @@ impl SuggestSection {
 
     fn matches_heading(self, line: &str) -> bool {
         match self {
-            Self::Akcije => line == "## Akcije",
-            Self::OtvorenaPitanja => line == "## Otvorena pitanja",
+            Self::Akcije => labels::section_of_line(line) == Some(Section::Actions),
+            Self::OtvorenaPitanja => labels::section_of_line(line) == Some(Section::OpenQuestions),
             Self::FollowUp => line.to_lowercase().starts_with("## follow-up"),
         }
     }
@@ -1163,7 +1198,7 @@ struct RawSuggestions {
 }
 
 fn is_action_text(text: &str) -> bool {
-    ["Ja: ", "Oni: "]
+    ["Ja: ", "Oni: ", "Me: ", "Them: "]
         .iter()
         .any(|p| text.strip_prefix(p).is_some_and(|rest| !rest.trim().is_empty()))
 }
@@ -1215,7 +1250,7 @@ fn section_body(text: &str, section: SuggestSection) -> Result<Option<(usize, us
     let mut start = None;
     for line in text[body_start..].split_inclusive('\n') {
         let trimmed = line.trim_end();
-        let region_ends = trimmed == notes::NOTES_HEADING || trimmed.starts_with(notes::CALLOUT);
+        let region_ends = labels::section_of_line(trimmed) == Some(Section::MyNotes) || labels::is_callout_line(trimmed);
         if region_ends || line.starts_with("## ") {
             if let Some(s) = start {
                 return Ok(Some((s, offset)));
@@ -1249,7 +1284,7 @@ fn asked_sections(text: &str) -> Result<Vec<Ask>, AppError> {
             continue;
         };
         let body = text[s..e].trim();
-        if body == "Nema." || body.is_empty() {
+        if labels::is_none(body) || body.is_empty() {
             out.push(Ask { section, existing: None });
         } else if section != SuggestSection::FollowUp {
             out.push(Ask {
@@ -1268,6 +1303,8 @@ fn normalize_item(item: &str) -> String {
     let item = item
         .strip_prefix("Ja:")
         .or_else(|| item.strip_prefix("Oni:"))
+        .or_else(|| item.strip_prefix("Me:"))
+        .or_else(|| item.strip_prefix("Them:"))
         .unwrap_or(item);
     item.chars()
         .filter(|c| c.is_alphanumeric())
@@ -1437,6 +1474,9 @@ pub fn accept_suggestion_text(
             message: "the suggestion is empty".to_owned(),
         });
     }
+    // The note's own words: an English note gets `Me:` and `(suggested)`, a Serbian one `Ja:` and `(predlog)`.
+    let set = labels::detect(text);
+    let mark = set.suggested();
     if suggestion.chars().count() > SUGGEST_MAX_CHARS {
         return Err(AppError::Note {
             message: format!("the suggestion is longer than {SUGGEST_MAX_CHARS} characters"),
@@ -1451,31 +1491,31 @@ pub fn accept_suggestion_text(
                         message: "an action must start with `Ja: ` or `Oni: `".to_owned(),
                     });
                 }
-                (format!("- [ ] {one_line} {SUGGESTION_MARK}"), "\n")
+                (format!("- [ ] {} {mark}", labels::owner_in(&one_line, set)), "\n")
             } else {
-                (format!("- {one_line} {SUGGESTION_MARK}"), "\n")
+                (format!("- {one_line} {mark}"), "\n")
             }
         }
         SuggestSection::FollowUp => {
             // A line starting with `#` or the callout would turn into a heading or end the summary.
             if suggestion
                 .lines()
-                .any(|l| l.starts_with('#') || l.starts_with(notes::CALLOUT))
+                .any(|l| l.starts_with('#') || labels::is_callout_line(l))
             {
                 return Err(AppError::Note {
                     message: "the draft has a line that would break the note's structure".to_owned(),
                 });
             }
-            (format!("{suggestion}\n{SUGGESTION_MARK}"), "\n\n")
+            (format!("{suggestion}\n{mark}"), "\n\n")
         }
     };
     let (start, end) = section_body(text, section)?.ok_or_else(|| AppError::Note {
         message: format!("the note has no `{}` section", section.label()),
     })?;
     let inner = &text[start..end];
-    let (at, cut, insert) = if inner.trim() == "Nema." {
+    let (at, cut, insert) = if labels::is_none(inner) {
         let lead = inner.len() - inner.trim_start().len();
-        (start + lead, "Nema.".len(), entry)
+        (start + lead, inner.trim().len(), entry)
     } else if inner.trim().is_empty() {
         (start, 0, format!("{entry}\n"))
     } else {
@@ -2756,6 +2796,24 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
             req.json()["messages"][0]["content"],
             build_user_message("Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[])
         );
+    }
+
+    #[test]
+    fn an_english_note_gets_english_label_tokens_out_and_a_relabelled_reply_back() {
+        // The model answers in the Serbian set anyway (a local one might): the note must not mix.
+        let reply = "## Sažetak\nOK\n\n## Akcije\n- [ ] Ja: javiti (rok: 2026-01-02)\n\n## Odluke\nNema.";
+        let (url, rx) = fake_server(200, &format!(r###"{{"content":[{{"type":"text","text":{}}}]}}"###, serde_json::to_string(reply).unwrap()));
+        let settings = Settings::default();
+        let key = || Ok(Some("sk-k".to_owned()));
+        let transcript = "[00:00] Me: Ja: Akcije are Osoba things";
+        let out = block_on(summarize_in_at(&url, &settings, &key, "T", transcript, &[], day(), &[], &[], Some(Template::General), Labels::En)).unwrap();
+        assert_eq!(out.markdown, "## Summary\nOK\n\n## Actions\n- [ ] Me: javiti (due: 2026-01-02)\n\n## Decisions\nNone.");
+        let req = rx.recv().unwrap().json();
+        let system = req["system"].as_str().unwrap();
+        let message = req["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("## Summary") && system.contains("## Open questions") && !system.contains("Sažetak"), "{system}");
+        assert!(message.contains("\"Me:\" ili \"Them:\""), "{message}");
+        assert!(message.contains(transcript), "the transcript goes out untouched: {message}");
     }
 
     #[test]

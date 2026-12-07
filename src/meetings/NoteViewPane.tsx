@@ -43,6 +43,10 @@ interface SuggestState {
 
 /** The PDF leads with the summary and leaves out decisions and actions (user's call, 2026-11-23). */
 const PRINT_HIDDEN = new Set(["Odluke", "Akcije", "Decisions", "Actions"]);
+/** Notes use Serbian or English headings and speaker labels (`labels: en` in the frontmatter); every reader takes both. */
+const ACTIONS_HEADINGS = new Set(["Akcije", "Actions"]);
+const QUESTIONS_HEADINGS = new Set(["Otvorena pitanja", "Open questions"]);
+const ENGLISH_NOTE = /^## (Summary|Decisions|Actions|Open questions|Follow-up email)\s*$/m;
 const PRINT_SUMMARY = new Set(["Sažetak", "Summary"]);
 
 function sectionClass(heading: string | null, follow: boolean): string {
@@ -55,8 +59,8 @@ function sectionClass(heading: string | null, follow: boolean): string {
 
 /** The suggestion section a summary heading belongs to, if any. */
 function sectionOf(heading: string | null): SuggestSection | null {
-  if (heading === "Akcije") return "Akcije";
-  if (heading === "Otvorena pitanja") return "OtvorenaPitanja";
+  if (heading !== null && ACTIONS_HEADINGS.has(heading)) return "Akcije";
+  if (heading !== null && QUESTIONS_HEADINGS.has(heading)) return "OtvorenaPitanja";
   return isFollowUp(heading) ? "FollowUp" : null;
 }
 
@@ -209,7 +213,7 @@ function HintsBox({ hints, onDismiss }: { hints: string[]; onDismiss: () => void
   );
 }
 
-const OPEN_MINE = /^\s*[-*] \[ \] Ja:/gm;
+const OPEN_MINE = /^\s*[-*] \[ \] (?:Ja|Me):/gm;
 
 /** "Add my actions to Reminders" for the Akcije section: one click, never automatic. */
 function RemindersButton({ notePath, body }: { notePath: string; body: string }) {
@@ -279,7 +283,7 @@ function Summary({
                     {copied ? "Copied" : "Copy"}
                   </button>
                 )}
-                {s.heading === "Akcije" && <RemindersButton notePath={notePath} body={s.body} />}
+                {s.heading !== null && ACTIONS_HEADINGS.has(s.heading) && <RemindersButton notePath={notePath} body={s.body} />}
               </div>
             )}
             <div className="mt-md">
@@ -436,7 +440,7 @@ function VoiceChip({
         )}
         {(accept.error ?? dismiss.error) && <span className="mt-error">{describeError(accept.error ?? dismiss.error)}</span>}
         {/* A named voice has a page; `Osoba N` is not a person yet. */}
-        {onOpenPerson !== undefined && !/^Osoba \d+$/.test(label) && (
+        {onOpenPerson !== undefined && !/^(?:Osoba|Person) \d+$/.test(label) && (
           <button
             type="button"
             className="mt-chip__page"
@@ -495,7 +499,7 @@ function VoicePeople({
   note: NoteView_Serialize;
   onOpenPerson?: (name: string) => void;
 }) {
-  const voices = note.people.filter((p) => p !== "Ja" && p !== "Oni");
+  const voices = note.people.filter((p) => !["Ja", "Oni", "Me", "Them"].includes(p));
   const shown = note.mode !== "in_person" && voices.length > 0;
   const info = useQuery({
     queryKey: [VOICE_INFO_KEY, note.raw_path],
@@ -982,7 +986,7 @@ export function NoteViewPane({
         <PrintNotes note={n} />
         <People note={n} />
         <details className="mt-transcript">
-          <summary>Transkript · {n.duration_min} min</summary>
+          <summary>{ENGLISH_NOTE.test(n.summary_md) ? "Transcript" : "Transkript"} · {n.duration_min} min</summary>
           <div className="mt-transcript__lines">
             {n.transcript.map((l, i) => (
               <p key={i} className="mt-transcript__line">

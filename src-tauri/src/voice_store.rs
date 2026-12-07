@@ -131,7 +131,8 @@ pub fn save_for_note(dir: &Path, note_path: &Path, fps: Option<&BTreeMap<u8, Vec
 /// `None` when the note has no fingerprint for it (nothing changes then).
 pub fn relabel(dir: &Path, id: &str, from: &str, to: &str) -> Result<Option<(u8, Vec<f32>)>, AppError> {
     let Some(mut saved) = read_note_voices(dir, id) else { return Ok(None) };
-    let Some((n, voice)) = saved.by_label(from).map(|(n, v)| (n, v.embedding.clone())) else {
+    let from = crate::labels::stored_voice_label(from);
+    let Some((n, voice)) = saved.by_label(&from).map(|(n, v)| (n, v.embedding.clone())) else {
         return Ok(None);
     };
     if let Some(v) = saved.voices.get_mut(&n.to_string()) {
@@ -356,7 +357,7 @@ pub fn suggest_names(call: &[(u8, Vec<f32>)], known: &[(String, Vec<f32>)]) -> V
 
 /// True for a label the note still shows as `Osoba N`.
 pub fn is_unnamed(label: &str) -> bool {
-    label.strip_prefix("Osoba ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    crate::labels::is_voice_label(label)
 }
 
 /// The suggestions for one note: only voices still called `Osoba N`, not matched against this
