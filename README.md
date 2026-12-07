@@ -201,7 +201,7 @@ Each meeting becomes `YYYY-MM-DD HHMM Title.md` in your notes folder. Ideas and 
 
 ### Reading a note
 
-Huginn writes each note in the language of the meeting (Serbian or English). The speaker labels and section headings are Serbian, though, and they never change: they are a fixed format that Commitments, Ask, briefs and the MCP server all read.
+Huginn writes each note in the language of the meeting (Serbian or English). The speaker labels and section headings are **Serbian in every note, whatever the language of the call**. Muninn began as a tool for Serbian calls, and the headings became a fixed format that Commitments, Ask, briefs and the MCP server all read. English headings are a known gap (see [Status](#status)): they need a note-format version bump and a migration, so they are not a quick rename.
 
 | In the note | Means |
 |---|---|
@@ -215,7 +215,7 @@ Huginn writes each note in the language of the meeting (Serbian or English). The
 | **Follow-up mejl** | Follow-up email draft |
 | **Transkript** | Transcript, in a collapsed callout |
 
-A short example of an English call (frontmatter trimmed):
+A short example of an English call (frontmatter trimmed). The content is English; the headings and the `Ja` / `Oni` / `Osoba N` labels are the fixed format from the table above:
 
 ```markdown
 ---
@@ -224,7 +224,7 @@ kind: meeting
 title: "Supabase migration sync"
 date: 2026-11-21T10:00:00+01:00
 duration_min: 24
-language: sr
+language: en
 ---
 
 # Supabase migration sync
@@ -404,7 +404,7 @@ Version 0.1. A personal tool that one person has used on real calls since Novemb
 - **Unit-tested, few real calls so far:** live transcript (local and cloud), Huginn chat and Auto, the map, Reminders, onboarding.
 - **Not tried on real hardware:** the Windows port. It compiles and its tests pass on Windows CI.
 - **Not available:** a signed or notarized build, an Intel Mac build, an auto-updater. Build it yourself.
-- **Language:** tuned for Serbian and English. Other languages depend on Whisper and are not tested.
+- **Language:** tuned for Serbian and English. Note headings and speaker labels are Serbian even for English calls (see [Reading a note](#reading-a-note)). Other languages depend on Whisper and are not tested.
 
 Bug reports with the `Mic:` line from the Saved report and your OS version are the most useful thing you can send. For security issues see [SECURITY.md](SECURITY.md).
 

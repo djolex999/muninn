@@ -198,7 +198,7 @@ export function HuginnChat() {
           ref={input}
           className="hg-input"
           rows={2}
-          placeholder={recording ? "Šta misliš o ovome?" : "No meeting is recording"}
+          placeholder={recording ? "What do you think about this?" : "No meeting is recording"}
           aria-label="Message to Huginn"
           value={draft}
           disabled={!recording}

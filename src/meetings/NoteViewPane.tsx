@@ -193,9 +193,9 @@ function SuggestionPanel({
 /** Observations Huginn makes but never writes into the note: read-only, no Add. */
 function HintsBox({ hints, onDismiss }: { hints: string[]; onDismiss: () => void }) {
   return (
-    <aside className="mt-hints" aria-label="Huginn primećuje">
+    <aside className="mt-hints" aria-label="Huginn noticed">
       <div className="mt-hints__head">
-        <h3 className="mt-hints__title">Huginn primećuje</h3>
+        <h3 className="mt-hints__title">Huginn noticed</h3>
         <button type="button" className="mt-btn mt-btn--small" onClick={onDismiss}>
           Dismiss
         </button>
@@ -682,7 +682,7 @@ function PrintNotes({ note }: { note: NoteView_Serialize }) {
   if (note.my_notes.length === 0) return null;
   return (
     <section className="mt-sec mt-print-only">
-      <h2 className="mt-sec__title">Moje beleške</h2>
+      <h2 className="mt-sec__title">My notes</h2>
       <ul className="mt-print-notes">
         {note.my_notes.map((l, i) => (
           <li key={i}>
