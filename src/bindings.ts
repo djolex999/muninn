@@ -221,6 +221,11 @@ export const commands = {
 	virRetryNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("vir_retry_now", undefined, options),
 	openWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_window", { label }, options),
 	/**
+	 *  Closes a window from its own page. JS may not close windows itself (`core:default` has no
+	 *  `allow-close`), so the onboarding window's Skip and Finish go through here.
+	 */
+	closeWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("close_window", { label }, options),
+	/**
 	 *  Opens (or focuses) the notepad window. With a `path` it shows that note; without one it shows
 	 *  the live recording (or, when nothing records, an empty state). A window that does not exist
 	 *  yet reads the pending path with `take_pending_notepad` when it starts; an open one hears

@@ -151,6 +151,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vir_hook::vir_detect,
             vir_hook::vir_retry_now,
             windows::open_window,
+            windows::close_window,
             windows::open_notepad,
             windows::take_pending_notepad,
             prompt::current_prompt,

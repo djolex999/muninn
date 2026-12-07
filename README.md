@@ -91,7 +91,7 @@ macOS ties the Microphone, System Audio and Keychain grants to the app's code si
 
 1. Open Muninn from /Applications. It lives in the menu bar (no Dock icon).
 2. Download the models from the popover: Whisper (about 1.6 GB), the VAD model and the two voice-split models. Each file is checked against a SHA-256 before it is used.
-3. Open Settings and set the notes folder (default `~/Obsidian/Meetings`), language (Serbian, English or auto) and the summary engine: Claude (paste your API key, stored in the macOS Keychain) or Ollama (model and URL).
+3. Open Settings and set the notes folder (default `~/Documents/Muninn`), language (Serbian, English or auto) and the summary engine: Claude (paste your API key, stored in the macOS Keychain) or Ollama (model and URL).
 4. Under "Your voice and words", set **Your name**. Huginn uses it to know who *Ja* (your mic) is; left empty, notes just say "the user".
 
 <details>
@@ -154,7 +154,7 @@ The two variables make whisper.cpp use the static C runtime, which sherpa-onnx's
 | Lives in | menu bar | system tray (popover opens above the taskbar) |
 | Deleted notes go to | Trash | Recycle Bin |
 | Shortcuts | ⌘ | Ctrl |
-| Notes and raw audio | `~/Obsidian/Meetings`, `~/Meetings/raw` | `%USERPROFILE%\Obsidian\Meetings`, `%USERPROFILE%\Meetings\raw` |
+| Notes and raw audio | `~/Documents/Muninn`, `~/Meetings/raw` | `%USERPROFILE%\Documents\Muninn`, `%USERPROFILE%\Meetings\raw` |
 
 Not on Windows yet: the vir hook, browser addresses in moments, GPU transcription, a signed installer.
 
@@ -232,7 +232,7 @@ Hi all, quick recap of today's call: …
 
 <br>
 
-- **Notes:** your notes folder, default `~/Obsidian/Meetings`.
+- **Notes:** your notes folder, default `~/Documents/Muninn` (point it at an Obsidian vault if you use one).
 - **Raw audio:** `~/Meetings/raw/YYYY-MM-DD_HHMM_me.wav` and `_them.wav` (in-person also keeps `_consent.wav`). "Delete audio after note" is off by default.
 - **Models, settings, search index:** `~/Library/Application Support/com.growthqlab.muninn/` (`settings.json`, `index.sqlite`).
 - **Claude API key:** macOS Keychain.

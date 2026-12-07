@@ -194,6 +194,17 @@ pub fn open_window(app: AppHandle, label: AppWindow) -> Result<(), AppError> {
     open(&app, label)
 }
 
+/// Closes a window from its own page. JS may not close windows itself (`core:default` has no
+/// `allow-close`), so the onboarding window's Skip and Finish go through here.
+#[tauri::command]
+#[specta::specta]
+pub fn close_window(app: AppHandle, label: AppWindow) -> Result<(), AppError> {
+    match app.get_webview_window(label.label()) {
+        Some(window) => window.close().map_err(window_err),
+        None => Ok(()),
+    }
+}
+
 /// Asks the notepad window which note to show. `path: None` means the live recording.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct NotepadRequested {
