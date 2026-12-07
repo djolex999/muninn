@@ -21,14 +21,13 @@ use specta::Type;
 
 use crate::actions::{parse_actions, Owner};
 use crate::error::AppError;
-use crate::labels::{self, Section};
+use crate::labels::{self, Labels, Section};
 use crate::notepad::{LineKind, NoteLine, Tag};
 use crate::transcribe::fmt_ts;
 
 /// Contract version written as `muninn: 1`.
 pub const CONTRACT_VERSION: u32 = 1;
 const DEFAULT_TITLE: &str = "Sastanak";
-pub const CALLOUT: &str = "> [!note]- Transkript";
 const FILE_TITLE_MAX_CHARS: usize = 80;
 const SLUG_MAX_CHARS: usize = 40;
 
@@ -61,6 +60,9 @@ pub struct NoteMeta {
     /// even for `general`). Absent when Huginn or the title picked it: a Reprocess may pick again.
     /// Optional key right after `template`.
     pub template_by: Option<String>,
+    /// Which words the note's headings and speakers use. Optional key `labels: en` right after
+    /// `template_by`; absent means Serbian, so a Serbian note is byte for byte what it was.
+    pub labels: Labels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,16 +134,16 @@ fn render_my_note(line: &ParsedNoteLine) -> String {
 }
 
 /// The `## Moje beleške` section, or `None` when there is nothing to write.
-fn render_my_notes_section(lines: &[NoteLine]) -> Option<String> {
-    render_parsed_notes_section(&ParsedNoteLine::from_lines(lines))
+fn render_my_notes_section(lines: &[NoteLine], labels: Labels) -> Option<String> {
+    render_parsed_notes_section(&ParsedNoteLine::from_lines(lines), labels)
 }
 
-fn render_parsed_notes_section(parsed: &[ParsedNoteLine]) -> Option<String> {
+fn render_parsed_notes_section(parsed: &[ParsedNoteLine], labels: Labels) -> Option<String> {
     if parsed.is_empty() {
         return None;
     }
     let body = parsed.iter().map(render_my_note).collect::<Vec<_>>().join("\n");
-    Some(format!("{NOTES_HEADING}\n\n{body}"))
+    Some(format!("{}\n\n{body}", labels.heading_line(Section::MyNotes)))
 }
 
 /// `mm:ss` or `h:mm:ss` to seconds.
@@ -293,6 +295,15 @@ pub fn note_file_name(title: &str, started: DateTime<FixedOffset>) -> String {
 }
 
 impl NoteMeta {
+    /// The same note in another label set: the `Ja` / `Oni` people list follows it.
+    pub fn with_labels(mut self, labels: Labels) -> Self {
+        if self.people == [self.labels.me(), self.labels.them()] {
+            self.people = vec![labels.me().to_owned(), labels.them().to_owned()];
+        }
+        self.labels = labels;
+        self
+    }
+
     /// Frontmatter of an online meeting note (`kind: meeting`, `mode: online`).
     pub fn meeting(
         title: &str,
@@ -325,6 +336,7 @@ impl NoteMeta {
             invited: Vec::new(),
             template: None,
             template_by: None,
+            labels: Labels::Sr,
         }
     }
 }
@@ -361,6 +373,7 @@ impl NoteMeta {
             invited: Vec::new(),
             template: None,
             template_by: None,
+            labels: Labels::Sr,
         }
     }
 
@@ -444,7 +457,7 @@ pub fn render_note_with_notes(
     my_lines: &[NoteLine],
     transcript: &str,
 ) -> String {
-    render_note_with_section(meta, summary_md, render_my_notes_section(my_lines), transcript)
+    render_note_with_section(meta, summary_md, render_my_notes_section(my_lines, meta.labels), transcript)
 }
 
 /// `render_note_with_notes` with the notepad section already rendered (or `None`).
@@ -483,6 +496,11 @@ fn render_note_with_section(
         Some(by) => format!("{invited}template_by: {by}\n"),
         None => invited,
     };
+    // The English label set (labels.rs), after `template_by`: absent for Serbian.
+    let invited = match meta.labels.key() {
+        Some(k) => format!("{invited}labels: {k}\n"),
+        None => invited,
+    };
     format!(
         "---\n\
          muninn: {}\n\
@@ -505,7 +523,7 @@ fn render_note_with_section(
          ---\n\n\
          # {}\n\n\
          {}\n\n\
-         {CALLOUT}\n\
+         {}\n\
          {}\n",
         meta.muninn,
         meta.source,
@@ -526,6 +544,7 @@ fn render_note_with_section(
         invited,
         meta.title,
         summary_block,
+        meta.labels.callout(),
         transcript_block,
     )
 }
@@ -757,6 +776,7 @@ fn meta_from(map: &HashMap<String, Value>, loose: bool) -> Result<NoteMeta, AppE
         },
         template: opt("template"),
         template_by: opt("template_by"),
+        labels: Labels::from_key(opt("labels").as_deref()),
     })
 }
 
@@ -827,7 +847,6 @@ pub fn read_note(path: &Path) -> Result<Note, AppError> {
 
 // ---------- replacing the summary ----------
 
-pub const NOTES_HEADING: &str = "## Moje beleške";
 
 /// `text` with only the summary region and the `summary_engine` frontmatter line replaced. The
 /// region runs from the line after `# Title` and its blank line up to, not including, the first
@@ -1261,7 +1280,7 @@ pub fn replace_note(
     let merged = render_note_with_section(
         &meta,
         &summary,
-        render_parsed_notes_section(&old.my_notes),
+        render_parsed_notes_section(&old.my_notes, meta.labels),
         &new.transcript,
     );
 
@@ -2079,7 +2098,7 @@ Tekst.\n\
             ParsedNoteLine { ts_s: 70, tag: Some(Tag::Decision), kind: LineKind::Text, text: "odluka".to_owned() },
         ];
         let old_summary = "## Sažetak\n\nStaro.\n\n## Akcije\n- [x] Ja: poslati\n- [ ] Oni: platiti\n";
-        let old_text = render_note_with_section(&old_meta, old_summary, render_parsed_notes_section(&my), "[00:00] Oni: staro");
+        let old_text = render_note_with_section(&old_meta, old_summary, render_parsed_notes_section(&my, old_meta.labels), "[00:00] Oni: staro");
         let new_summary = "## Sažetak\n\nNovo.\n\n## Akcije\n- [ ] Ja: poslati\n- [ ] Oni: platiti\n- [ ] Ja: novo\n";
         let mut new_meta = meta_with(Some("claude"));
         new_meta.id = "new-id".to_owned();

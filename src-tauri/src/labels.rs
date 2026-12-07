@@ -288,7 +288,7 @@ mod tests {
         assert!(!is_voice_label("Person") && !is_voice_label("Person x") && !is_voice_label("Persona 2"));
     }
 
-    const EN_NOTE: &str = "---\nmuninn: 1\nsource: muninn\nkind: meeting\nid: 2026-12-01-1000-sync\ndate: 2026-12-01T10:00:00+01:00\ntitle: \"Sync\"\nduration_min: 5\npeople: []\nlanguage: en\nsummary_engine: claude\nconsent: none\naudio_deleted: false\n---\n\n# Sync\n\n## Summary\n\nShort.\n\n## Decisions\n\nNone.\n\n## Actions\n\n- [ ] Me: back up the database (due: 2026-12-05)\n- [ ] Them: send the list\n- [ ] Person 2: pay the invoice\n- [ ] Ana (Person 2): call back\n\n## Open questions\n\n- Who runs the rollback?\n\n## Follow-up email\n\nHi all, recap. <!--L:2-->\n\n## My notes\n\n- [00:10] check the backup\n\n> [!note]- Transcript\n> [00:00] Person 1: Hello\n> [00:04] Me: Hi\n";
+    const EN_NOTE: &str = "---\nmuninn: 1\nsource: muninn\nkind: meeting\nid: 2026-12-01-1000-sync\ndate: 2026-12-01T10:00:00+01:00\ntitle: \"Sync\"\nduration_min: 5\npeople: []\nlanguage: en\nsummary_engine: claude\nconsent: none\naudio_deleted: false\nlabels: en\n---\n\n# Sync\n\n## Summary\n\nShort.\n\n## Decisions\n\nNone.\n\n## Actions\n\n- [ ] Me: back up the database (due: 2026-12-05)\n- [ ] Them: send the list\n- [ ] Person 2: pay the invoice\n- [ ] Ana (Person 2): call back\n\n## Open questions\n\n- Who runs the rollback?\n\n## Follow-up email\n\nHi all, recap. <!--L:2-->\n\n## My notes\n\n- [00:10] check the backup\n\n> [!note]- Transcript\n> [00:00] Person 1: Hello\n> [00:04] Me: Hi\n";
 
     #[test]
     fn an_english_note_reads_through_every_reader() {
@@ -342,6 +342,37 @@ mod tests {
         assert_eq!(owner_in("Oni: a", Labels::En), "Them: a");
         assert_eq!(owner_in("Me: a", Labels::Sr), "Ja: a");
         assert_eq!(owner_in("Ana: a", Labels::En), "Ana: a");
+    }
+
+    #[test]
+    fn the_renderer_writes_the_notes_own_set_and_round_trips() {
+        use crate::notes::{parse_note, render_note};
+        let note = parse_note(EN_NOTE).unwrap();
+        assert_eq!(note.meta.labels, Labels::En);
+        let out = render_note(&note.meta, &note.summary_md, &note.transcript);
+        assert!(out.contains("labels: en\n---\n"), "{out}");
+        assert!(out.contains("\n> [!note]- Transcript\n> [00:00] Person 1: Hello"), "{out}");
+        let again = parse_note(&out).unwrap();
+        assert_eq!((again.meta.labels, again.summary_md, again.transcript), (Labels::En, note.summary_md.clone(), note.transcript.clone()));
+
+        // The same note in Serbian: no `labels:` key, the Serbian callout, the people list follows.
+        let mut sr_meta = note.meta.clone().with_labels(Labels::Sr);
+        sr_meta.people = vec!["Ja".into(), "Oni".into()];
+        let sr = render_note(&sr_meta, "## Sažetak\n\nKratko.", "[00:00] Ja: Zdravo");
+        assert!(!sr.contains("labels:") && sr.contains("\n> [!note]- Transkript\n"), "{sr}");
+        assert_eq!(parse_note(&sr).unwrap().meta.labels, Labels::Sr);
+        let en_people = NoteMetaProbe::people_after(Labels::En);
+        assert_eq!(en_people, ["Me", "Them"]);
+    }
+
+    struct NoteMetaProbe;
+    impl NoteMetaProbe {
+        fn people_after(to: Labels) -> Vec<String> {
+            let mut m = crate::notes::parse_note(EN_NOTE).unwrap().meta;
+            m.people = vec!["Ja".into(), "Oni".into()];
+            m.labels = Labels::Sr;
+            m.with_labels(to).people
+        }
     }
 
     #[test]

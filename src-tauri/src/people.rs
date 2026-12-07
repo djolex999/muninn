@@ -2,7 +2,7 @@
 //! and a strict "does this text mention that person" rule. The brief keeps its own, looser rule.
 
 /// Labels that are not a person: the two tracks and unnamed voices.
-const NOT_PEOPLE: &[&str] = &["ja", "oni", "me", "others"];
+const NOT_PEOPLE: &[&str] = &["ja", "oni", "me", "them", "others"];
 
 /// True for "Osoba 3" / "Person 2" (an unnamed voice).
 fn is_voice_label(s: &str) -> bool {
