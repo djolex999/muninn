@@ -17,6 +17,8 @@ pub enum AppWindow {
     Notepad,
     /// The Huginn chat during a call.
     Huginn,
+    /// First-run setup.
+    Onboarding,
 }
 
 impl AppWindow {
@@ -27,6 +29,7 @@ impl AppWindow {
             Self::Settings => "settings",
             Self::Notepad => "notepad",
             Self::Huginn => "huginn",
+            Self::Onboarding => "onboarding",
         }
     }
 
@@ -36,6 +39,7 @@ impl AppWindow {
             Self::Settings => (640.0, 720.0),
             Self::Notepad => (760.0, 720.0),
             Self::Huginn => (420.0, 620.0),
+            Self::Onboarding => (560.0, 640.0),
         }
     }
 
@@ -188,6 +192,17 @@ fn window_err(e: tauri::Error) -> AppError {
 #[specta::specta]
 pub fn open_window(app: AppHandle, label: AppWindow) -> Result<(), AppError> {
     open(&app, label)
+}
+
+/// Closes a window from its own page. JS may not close windows itself (`core:default` has no
+/// `allow-close`), so the onboarding window's Skip and Finish go through here.
+#[tauri::command]
+#[specta::specta]
+pub fn close_window(app: AppHandle, label: AppWindow) -> Result<(), AppError> {
+    match app.get_webview_window(label.label()) {
+        Some(window) => window.close().map_err(window_err),
+        None => Ok(()),
+    }
 }
 
 /// Asks the notepad window which note to show. `path: None` means the live recording.

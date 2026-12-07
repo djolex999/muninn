@@ -26,6 +26,7 @@ const TEMPLATES: { value: Template; label: string }[] = [
   { value: "general", label: "General" },
   { value: "interview", label: "Interview" },
   { value: "one_on_one", label: "1:1" },
+  { value: "deals", label: "Deals" },
   { value: "sales", label: "Sales" },
 ];
 

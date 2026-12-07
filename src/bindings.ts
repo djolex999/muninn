@@ -100,6 +100,13 @@ export const commands = {
 	/**  Whether a key is stored. Reading the Keychain can prompt, hence off the UI thread. */
 	hasClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_claude_key", undefined, options),
 	clearClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_claude_key", undefined, options),
+	/**
+	 *  One tiny request with the stored Claude key, so a wrong key shows up at setup and not after the
+	 *  first meeting. Costs a few tokens. The key never leaves Rust; only the outcome does.
+	 */
+	testClaudeKey: (options?: InvokeOptions) => __TAURI_INVOKE<null>("test_claude_key", undefined, options),
+	/**  Opens the matching privacy page of System Settings. A fixed list, never a caller's URL. */
+	openPrivacyPane: (pane: PrivacyPane, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_privacy_pane", { pane }, options),
 	/**  Stores the Speechmatics key (cloud live transcript) in the Keychain; never returned. */
 	setSpeechmaticsKey: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_speechmatics_key", { key }, options),
 	hasSpeechmaticsKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("has_speechmatics_key", undefined, options),
@@ -213,6 +220,11 @@ export const commands = {
 	/**  Runs every queued item once, in the background. Does nothing while a hand-over is running. */
 	virRetryNow: (options?: InvokeOptions) => __TAURI_INVOKE<void>("vir_retry_now", undefined, options),
 	openWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_window", { label }, options),
+	/**
+	 *  Closes a window from its own page. JS may not close windows itself (`core:default` has no
+	 *  `allow-close`), so the onboarding window's Skip and Finish go through here.
+	 */
+	closeWindow: (label: AppWindow, options?: InvokeOptions) => __TAURI_INVOKE<null>("close_window", { label }, options),
 	/**
 	 *  Opens (or focuses) the notepad window. With a `path` it shows that note; without one it shows
 	 *  the live recording (or, when nothing records, an empty state). A window that does not exist
@@ -329,7 +341,9 @@ export type AppPlatform = "macos" | "windows" | "other";
 
 export type AppWindow = "meetings" | "settings" | "notepad" | 
 /**  The Huginn chat during a call. */
-"huginn";
+"huginn" | 
+/**  First-run setup. */
+"onboarding";
 
 export type Brief = Brief_Serialize | Brief_Deserialize;
 
@@ -1112,6 +1126,9 @@ export type PipelineUpdate = {
 	stage: Stage,
 };
 
+/**  The System Settings pages a permission problem sends the user to. */
+export type PrivacyPane = "Microphone" | "SystemAudio" | "Calendar";
+
 export type PromptAnswer = "Record" | "NotNow";
 
 /**  The prompt window follows this: re-read `current_prompt` when it fires. */
@@ -1351,6 +1368,17 @@ export type Settings_Deserialize = {
 	live_shortcut?: string,
 	/**  Local Whisper or Speechmatics for the live transcript; applies from the next recording. */
 	live_source?: LiveSource,
+	/**
+	 *  False only on a fresh install (no settings file yet): the first-run window shows until the
+	 *  user finishes or skips it. A file written before this field existed means an existing
+	 *  user, so it loads as true.
+	 */
+	onboarding_done?: boolean,
+	/**
+	 *  The kinds of call the user takes most (up to `MAX_CALL_TYPES` of `CALL_TYPES`; empty = not
+	 *  chosen). Stored only for now: it will pick the summary template and what Huginn looks for.
+	 */
+	call_types?: string[],
 };
 
 /**  `#[serde(default)]` on the struct: a settings file written by an older build still loads. */
@@ -1424,6 +1452,17 @@ export type Settings_Serialize = {
 	live_shortcut: string,
 	/**  Local Whisper or Speechmatics for the live transcript; applies from the next recording. */
 	live_source: LiveSource,
+	/**
+	 *  False only on a fresh install (no settings file yet): the first-run window shows until the
+	 *  user finishes or skips it. A file written before this field existed means an existing
+	 *  user, so it loads as true.
+	 */
+	onboarding_done: boolean,
+	/**
+	 *  The kinds of call the user takes most (up to `MAX_CALL_TYPES` of `CALL_TYPES`; empty = not
+	 *  chosen). Stored only for now: it will pick the summary template and what Huginn looks for.
+	 */
+	call_types: string[],
 };
 
 export type Speaker = "Me" | "Others" | 
@@ -1492,7 +1531,7 @@ export type Tag = "Action" | "Decision" | "Question";
  *  What kind of meeting this is (M25). A template never adds or renames a section: it only tells
  *  Huginn what to look for and what the topic list in Sažetak should cover.
  */
-export type Template = "general" | "interview" | "one_on_one" | "sales";
+export type Template = "general" | "interview" | "one_on_one" | "deals" | "sales";
 
 export type TranscriptLine = {
 	/**  `mm:ss` (or `h:mm:ss`), empty if the line had no timestamp. */

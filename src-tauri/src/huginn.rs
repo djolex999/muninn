@@ -150,11 +150,13 @@ pub enum Template {
     General,
     Interview,
     OneOnOne,
+    Deals,
     Sales,
 }
 
 const INTERVIEW_PARAGRAPH: &str = "Ovo je razgovor za posao (intervju). U sažetku i listi tema obuhvati: ko je šta pitao, kako je svaki odgovor prošao, šta je druga strana rekla o formatu, procesu, rokovima i kriterijumima, koje su sumnje ili crvene zastavice pomenute i šta treba pripremiti dalje. Samo ono što je rečeno.";
 const ONE_ON_ONE_PARAGRAPH: &str = "Ovo je sastanak jedan na jedan. U sažetku i listi tema obuhvati: status po temama, blokere, povratne informacije (date ili primljene) i dogovore. Lične i karijerne teme navedi samo ako su izgovorene.";
+const DEALS_PARAGRAPH: &str = "Ovo je razgovor u kome korisnik procenjuje ulaganje (pitch osnivača, due diligence, razgovor sa portfolio kompanijom). U sažetku i listi tema obuhvati: ko su osnivači i tim, šta kompanija radi i za koga, pomenutu trakciju i brojeve (prihod, rast, korisnici, retencija), trenutnu rundu (iznos, valuacija, uslovi, ko još ulaže), tržište i konkurente, rizike i zabrinutosti sa obe strane, otvorena pitanja za dalji due diligence i dogovoreni sledeći korak. Samo ono što je rečeno.";
 const SALES_PARAGRAPH: &str = "Ovo je prodajni razgovor (demo, ponuda, pitch, klijent ili investitor). U sažetku i listi tema obuhvati: potrebe i probleme druge strane njihovim rečima, pomenute budžete, cene i brojeve, prigovore, imenovane konkurente, proces i rok odluke i dogovoreni sledeći korak.";
 
 impl Template {
@@ -164,6 +166,7 @@ impl Template {
             Self::General => "general",
             Self::Interview => "interview",
             Self::OneOnOne => "one_on_one",
+            Self::Deals => "deals",
             Self::Sales => "sales",
         }
     }
@@ -173,6 +176,7 @@ impl Template {
         match key.map(str::trim) {
             Some("interview") => Self::Interview,
             Some("one_on_one") => Self::OneOnOne,
+            Some("deals") => Self::Deals,
             Some("sales") => Self::Sales,
             _ => Self::General,
         }
@@ -189,6 +193,7 @@ impl Template {
             "general" => Some(Self::General),
             "interview" => Some(Self::Interview),
             "one_on_one" => Some(Self::OneOnOne),
+            "deals" => Some(Self::Deals),
             "sales" => Some(Self::Sales),
             _ => None,
         }
@@ -199,6 +204,7 @@ impl Template {
             Self::General => None,
             Self::Interview => Some(INTERVIEW_PARAGRAPH),
             Self::OneOnOne => Some(ONE_ON_ONE_PARAGRAPH),
+            Self::Deals => Some(DEALS_PARAGRAPH),
             Self::Sales => Some(SALES_PARAGRAPH),
         }
     }
@@ -212,7 +218,7 @@ const PICK_LANGUAGE_LINE: &str = "Vrsta sastanka ne menja jezik: sažetak i sve 
 /// template nobody chose): one `Vrsta:` line first, then only that template's paragraph applies.
 fn pick_template_block() -> String {
     format!(
-        "Vrstu sastanka odredi sam, iz naslova i transkripta. Prva linija tvog odgovora je tačno \"Vrsta: X\", gde je X jedno od: interview, one_on_one, sales, general. Posle nje prazan red, pa Markdown sa sekcijama. Izaberi general kad nijedna druga vrsta jasno ne odgovara. Za izabranu vrstu primeni samo njeno pravilo (general nema dodatno pravilo):\n- interview: {INTERVIEW_PARAGRAPH}\n- one_on_one: {ONE_ON_ONE_PARAGRAPH}\n- sales: {SALES_PARAGRAPH}\n{PICK_LANGUAGE_LINE}"
+        "Vrstu sastanka odredi sam, iz naslova i transkripta. Prva linija tvog odgovora je tačno \"Vrsta: X\", gde je X jedno od: interview, one_on_one, deals, sales, general. Posle nje prazan red, pa Markdown sa sekcijama. Izaberi general kad nijedna druga vrsta jasno ne odgovara. Za izabranu vrstu primeni samo njeno pravilo (general nema dodatno pravilo):\n- interview: {INTERVIEW_PARAGRAPH}\n- one_on_one: {ONE_ON_ONE_PARAGRAPH}\n- deals: {DEALS_PARAGRAPH}\n- sales: {SALES_PARAGRAPH}\n{PICK_LANGUAGE_LINE}"
     )
 }
 
@@ -232,8 +238,8 @@ pub fn split_template_line(reply: &str) -> (Option<Template>, String) {
 }
 
 /// Key phrases per template, as lowercase words. A phrase matches only as whole consecutive
-/// words, so "pitanje" is not "pitch". Interview wins over 1:1, 1:1 over sales.
-const TEMPLATE_PHRASES: [(Template, &[&[&str]]); 3] = [
+/// words, so "pitanje" is not "pitch". Interview wins over 1:1, 1:1 over deals, deals over sales.
+const TEMPLATE_PHRASES: [(Template, &[&[&str]]); 4] = [
     (
         Template::Interview,
         &[&["intervju"], &["interview"], &["razgovor", "za", "posao"], &["screening"]],
@@ -241,6 +247,22 @@ const TEMPLATE_PHRASES: [(Template, &[&[&str]]); 3] = [
     (
         Template::OneOnOne,
         &[&["1", "1"], &["1", "on", "1"], &["one", "on", "one"], &["jedan", "na", "jedan"], &["sync", "sa"]],
+    ),
+    (
+        Template::Deals,
+        &[
+            &["diligence"],
+            &["term", "sheet"],
+            &["founder"],
+            // Whole words only, so the common Serbian cases are listed; "portfolio" is left out on
+            // purpose (a design hiring step, a product demo): Huginn's own pick covers those calls.
+            &["osnivač"],
+            &["osnivači"],
+            &["osnivača"],
+            &["osnivaču"],
+            &["osnivačem"],
+            &["osnivačima"],
+        ],
     ),
     (
         Template::Sales,
@@ -2842,12 +2864,16 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     fn pick_template_finds_each_keyword_set_by_whole_words() {
         let interview = ["Intervju sa Markom", "Final INTERVIEW", "Razgovor za posao, runda 2", "Screening call"];
         let one = ["1:1 sa Markom", "Marko 1-on-1", "One on One", "Jedan na jedan", "Sync sa timom"];
+        let deals = ["Founder call Acme", "Due diligence Acme", "Term sheet review", "Poziv sa osnivačem Acme", "Sastanak sa osnivačima", "Osnivač i tim"];
         let sales = ["Demo za Rivian", "Sales call", "Prodaja Q4", "Pitch za investitore", "Ponuda", "Klijent Acme", "Investitor", "Investor update"];
         for t in interview {
             assert_eq!(pick_template(t), Template::Interview, "{t}");
         }
         for t in one {
             assert_eq!(pick_template(t), Template::OneOnOne, "{t}");
+        }
+        for t in deals {
+            assert_eq!(pick_template(t), Template::Deals, "{t}");
         }
         for t in sales {
             assert_eq!(pick_template(t), Template::Sales, "{t}");
@@ -2863,6 +2889,11 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         // The first template in the list wins when a title names two.
         assert_eq!(pick_template("Sales interview"), Template::Interview);
         assert_eq!(pick_template("1:1 demo"), Template::OneOnOne);
+        assert_eq!(pick_template("Founder interview"), Template::Interview);
+        // Deals comes before sales, but only on its own words: "portfolio" alone is not a hit.
+        assert_eq!(pick_template("Founder pitch"), Template::Deals);
+        assert_eq!(pick_template("Portfolio demo"), Template::Sales);
+        assert_eq!(pick_template("Portfolio review"), Template::General);
     }
 
     #[test]
@@ -2875,7 +2906,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
     #[test]
     fn template_keys_round_trip_and_general_is_never_written() {
-        for t in [Template::Interview, Template::OneOnOne, Template::Sales] {
+        for t in [Template::Interview, Template::OneOnOne, Template::Deals, Template::Sales] {
             assert_eq!(Template::from_key(Some(t.key())), t);
             assert_eq!(t.frontmatter_value().as_deref(), Some(t.key()));
         }
@@ -2907,6 +2938,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         for (template, paragraph) in [
             (Template::Interview, INTERVIEW_PARAGRAPH),
             (Template::OneOnOne, ONE_ON_ONE_PARAGRAPH),
+            (Template::Deals, DEALS_PARAGRAPH),
             (Template::Sales, SALES_PARAGRAPH),
         ] {
             let msg = build_user_message_for("T", transcript, &[], day(), &[], &[], Some(template));
@@ -2999,10 +3031,10 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let auto = build_user_message_for("T", transcript, &[], day(), &[], &[], None);
         let before_rule = general.strip_suffix(&rule).unwrap();
         assert_eq!(auto, format!("{before_rule}\n\n{}{rule}", pick_template_block()));
-        for paragraph in [INTERVIEW_PARAGRAPH, ONE_ON_ONE_PARAGRAPH, SALES_PARAGRAPH] {
+        for paragraph in [INTERVIEW_PARAGRAPH, ONE_ON_ONE_PARAGRAPH, DEALS_PARAGRAPH, SALES_PARAGRAPH] {
             assert!(auto.contains(paragraph));
         }
-        assert!(auto.contains("\"Vrsta: X\"") && auto.contains("interview, one_on_one, sales, general"));
+        assert!(auto.contains("\"Vrsta: X\"") && auto.contains("interview, one_on_one, deals, sales, general"));
         assert!(!pick_template_block().contains('\u{2014}'), "no em dash in prompts");
         assert!(pick_template_block().ends_with(PICK_LANGUAGE_LINE), "the language rule closes the block");
     }
@@ -3013,6 +3045,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         for (reply, want) in [
             (format!("Vrsta: interview\n\n{body}"), Some(Template::Interview)),
             (format!("**Vrsta:** one_on_one\n{body}"), Some(Template::OneOnOne)),
+            (format!("Vrsta: deals\n\n{body}"), Some(Template::Deals)),
             (format!("\n  vrsta: `sales`.\n\n{body}"), Some(Template::Sales)),
             (format!("VRSTA: General\n\n{body}"), Some(Template::General)),
             (format!("Vrsta: standup\n\n{body}"), None),

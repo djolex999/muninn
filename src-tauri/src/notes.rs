@@ -53,7 +53,7 @@ pub struct NoteMeta {
     pub url: Option<String>,
     /// Names from the calendar invite (M24), for Huginn. Optional key: absent when empty.
     pub invited: Vec<String>,
-    /// Meeting template (M25): `interview`, `one_on_one` or `sales`. Optional key after `invited`:
+    /// Meeting template (M25): `interview`, `one_on_one`, `deals` or `sales`. Optional key after `invited`:
     /// absent means the general template.
     pub template: Option<String>,
     /// `user` when the user picked `template` by hand in the note view (then `template` is written

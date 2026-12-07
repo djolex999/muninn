@@ -104,6 +104,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::set_claude_key,
             commands::has_claude_key,
             commands::clear_claude_key,
+            commands::test_claude_key,
+            commands::open_privacy_pane,
             commands::set_speechmatics_key,
             commands::has_speechmatics_key,
             commands::clear_speechmatics_key,
@@ -149,6 +151,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vir_hook::vir_detect,
             vir_hook::vir_retry_now,
             windows::open_window,
+            windows::close_window,
             windows::open_notepad,
             windows::take_pending_notepad,
             prompt::current_prompt,
@@ -223,6 +226,7 @@ pub fn run() {
             let settings = settings::Settings::load(app.handle());
             let shortcut = settings.shortcut.clone();
             let idea_shortcut = settings.idea_shortcut.clone();
+            let first_run = !settings.onboarding_done;
             let pipeline = pipeline::Pipeline::start(app.handle().clone())?;
             app.manage(state::AppState::new(pipeline, settings));
             // Menu bar app: no Dock icon, no app menu.
@@ -245,6 +249,11 @@ pub fn run() {
             detect::start(app.handle());
             brief::start(app.handle());
             vir_hook::start(app.handle());
+            if first_run {
+                if let Err(e) = windows::open(app.handle(), windows::AppWindow::Onboarding) {
+                    eprintln!("first-run window: {e}");
+                }
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
