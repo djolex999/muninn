@@ -1531,7 +1531,7 @@ export type Tag = "Action" | "Decision" | "Question";
  *  What kind of meeting this is (M25). A template never adds or renames a section: it only tells
  *  Huginn what to look for and what the topic list in Sažetak should cover.
  */
-export type Template = "general" | "interview" | "one_on_one" | "sales";
+export type Template = "general" | "interview" | "one_on_one" | "deals" | "sales";
 
 export type TranscriptLine = {
 	/**  `mm:ss` (or `h:mm:ss`), empty if the line had no timestamp. */
