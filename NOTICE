@@ -1,0 +1,17 @@
+Muninn
+Copyright 2026 Đorđe Marković (GrowthQ Lab)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Models (downloaded at first run from their publishers, not shipped in this repository)
+- Whisper large-v3-turbo (ggml conversion by ggml-org/whisper.cpp): MIT, OpenAI.
+- Silero VAD v5.1.2 (ggml conversion by ggml-org): MIT.
+- pyannote segmentation 3.0 (ONNX export by k2-fsa / csukuangfj): MIT.
+- WeSpeaker ResNet34 speaker embedding (VoxCeleb, ONNX by k2-fsa/sherpa-onnx): the code is
+  Apache-2.0; the model is trained on VoxCeleb data, so check its terms before bundling it in a
+  commercial build. Muninn only downloads it on the user's machine, on request.
+
+Main libraries: whisper.cpp / whisper-rs, sherpa-onnx, Tauri, cpal, objc2, wasapi-rs, rrule, React.
+Every Rust and npm dependency is under a permissive license (MIT, Apache-2.0, BSD, ISC, Zlib,
+Unicode), except a few MPL-2.0 crates pulled in by Tauri (file-level copyleft, unmodified).
+Regenerate a full list with `cargo about` (Rust) and `pnpm licenses list` (npm).

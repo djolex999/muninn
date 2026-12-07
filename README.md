@@ -15,7 +15,7 @@ macOS 14.6+ · Apple Silicon · Windows 10 (2004+) / 11 in beta · Tauri v2 · R
 
 ## Why
 
-My calls switch between Serbian and English, sometimes mid-sentence. Every notetaker I tried either sent a bot into the call, lost the Serbian half, or kept my notes on its own server. I had a Python script with BlackHole that worked on a good day (`meet.py`, still in the repo as reference). Muninn is that script rebuilt as a menu bar app I leave running all day.
+My calls switch between Serbian and English, sometimes mid-sentence. Every notetaker I tried either sent a bot into the call, lost the Serbian half, or kept my notes on its own server. I had a Python script with BlackHole that worked on a good day. Muninn is that script rebuilt as a menu bar app I leave running all day.
 
 Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the part that reads the transcript and writes the summary.
 
@@ -82,6 +82,8 @@ cp -R src-tauri/target/release/bundle/macos/Muninn.app /Applications/
 ```
 
 The first build compiles whisper.cpp with Metal and takes a while.
+
+**No signing identity?** A free Apple ID works: Xcode > Settings > Accounts > Manage Certificates > "Apple Development" creates one in your login keychain, and `security find-identity -v -p codesigning` then lists it. Or skip signing entirely with `pnpm tauri build --bundles app` (ad-hoc): everything works, but macOS forgets the Microphone and System Audio grants after every rebuild.
 
 ### Why sign with a keychain identity
 
@@ -307,7 +309,7 @@ After a note is written, Muninn can hand the file to the `vir` CLI in the backgr
 
 <br>
 
-> No. It's built for one person on an Apple Silicon Mac.
+> Apple Silicon Macs only (macOS 14.6+). There is no Intel build. Windows 10/11 x64 is a beta that has not been tried on a real PC yet, see [Windows (beta)](#windows-beta).
 
 </details>
 
@@ -341,7 +343,6 @@ src-tauri/src/
 src/               React UI: popover, meetings (notes, Ask, Brief), notepad,
                    commitments, digest, settings
 design/            visual spec (reference only, not shipped)
-meet.py            the original Python CLI (reference only)
 ```
 
 Commands are typed end to end with `tauri-specta`; `src/bindings.ts` is generated.
@@ -354,14 +355,18 @@ pnpm tauri dev           # dev build (permissions are flaky here, test from the 
 cd src-tauri && cargo test
 ```
 
-The spec is [`BRIEF.md`](BRIEF.md) (milestones M0 to M6) and [`BRIEF2.md`](BRIEF2.md) (the features after it). Build lessons are in [`tasks/lessons.md`](tasks/lessons.md), open work in [`tasks/todo.md`](tasks/todo.md).
+The original spec is [`BRIEF.md`](BRIEF.md) and [`BRIEF2.md`](BRIEF2.md) (the note format contract). Build lessons are in [`tasks/lessons.md`](tasks/lessons.md). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
 
 ## Status
 
-Personal tool, used on real calls since November 2026. Built through M25. Not yet released: no signed DMG and no license file yet. The Windows port compiles and passes its tests on Windows CI but has not been tried on a real Windows PC yet; see [Windows (beta)](#windows-beta).
+Personal tool, used on real calls since November 2026. Feature-complete through M30 (live transcript, Huginn chat, meeting map, voice naming, Reminders, first-run onboarding). Some of the newest features (M26 to M30) have been tested by unit tests but not yet on many real calls. The Windows port compiles and passes its tests on Windows CI but has not been tried on a real Windows PC yet. There is no signed or notarized build yet: build it yourself.
+
+## License
+
+[Apache-2.0](LICENSE). Third-party notes and model licenses are in [NOTICE](NOTICE).
 
 ## Credits
 
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and [whisper-rs](https://crates.io/crates/whisper-rs), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), [Tauri](https://tauri.app), [cpal](https://github.com/RustAudio/cpal), [objc2](https://github.com/madsmtm/objc2), [wasapi-rs](https://github.com/HEnquist/wasapi-rs), [rrule](https://crates.io/crates/rrule). The tap approach owes a lot to [AudioCap](https://github.com/insidegui/AudioCap) and Apple's Core Audio tap documentation.
 
-Made by Đorđe Marković · GrowthQ Lab
+Made by Đorđe Marković · GrowthQ Lab · djordje@growthqlab.com
