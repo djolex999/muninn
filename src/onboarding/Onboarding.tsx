@@ -138,6 +138,8 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
 
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [keyCheckError, setKeyCheckError] = useState<string | undefined>(undefined);
+  /** The Keychain check has run a while: macOS is probably showing its own access prompt. */
+  const [keyCheckSlow, setKeyCheckSlow] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyHasText, setKeyHasText] = useState(false);
   const [keyError, setKeyError] = useState<string | undefined>(undefined);
@@ -164,10 +166,15 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
   useEffect(() => {
     if (step < 2 || engine !== "Claude" || keyChecked.current) return;
     keyChecked.current = true;
+    const slow = window.setTimeout(() => setKeyCheckSlow(true), 3000);
     commands
       .hasClaudeKey()
       .then((stored) => setHasKey((current) => (current === true ? true : stored)))
-      .catch((e: unknown) => setKeyCheckError(describeError(e)));
+      .catch((e: unknown) => setKeyCheckError(describeError(e)))
+      .finally(() => {
+        window.clearTimeout(slow);
+        setKeyCheckSlow(false);
+      });
   }, [step, engine]);
 
   // Models download in the background once the privacy step is reached, even if the user moves on.
@@ -295,11 +302,11 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
       ? "Local (Ollama)"
       : keyTest === "failed"
         ? "Claude, key not verified"
-        : keyTest === "ok" || hasKey === true
+        : keyTest === "ok"
           ? "Claude, key saved and working"
-          : hasKey === false
-            ? "Claude, key not added yet"
-            : "Claude";
+          : hasKey === true
+            ? "Claude, key saved"
+            : "Claude, no key yet (add one in Settings)";
 
   return (
     <div className="onboarding">
@@ -499,8 +506,10 @@ function OnboardingFlow({ initial, save }: { initial: Settings_Serialize; save: 
                       : hasKey === false
                         ? "Not set. Stored in the Keychain once you save it."
                         : keyCheckError === undefined
-                          ? "Checking for a saved key…"
-                          : "Could not check for a saved key."}
+                          ? keyCheckSlow
+                            ? "Waiting for the Keychain. If macOS asks for access, answer it; Deny is fine, you can paste a key here instead."
+                            : "Checking for a saved key…"
+                          : "Could not read the Keychain. You can paste a key here, or add one later in Settings."}
                   </span>
                   {keyCheckError !== undefined && (
                     <span className="ob-error" role="alert">

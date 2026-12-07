@@ -28,6 +28,7 @@ export function describeError(e: unknown): string {
     case "Summarize":
     case "Note":
     case "Io":
+    case "Keychain":
     case "Internal":
       return err.message ?? err.kind;
     case "TranscribeCancelled":
