@@ -42,9 +42,15 @@ jobs:
       - name: clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      # sherpa-onnx-sys unpacks its prebuilt libs into target/sherpa-onnx-prebuilt, which rust-cache
+      # deletes when it saves, while the cached build-script output still points there: the link
+      # then fails with "could not find native static library sherpa-onnx-c-api". Cleaning the
+      # crate makes its build script run (and download) again.
       - name: tests
         working-directory: src-tauri
-        run: cargo test
+        run: |
+          cargo clean -p sherpa-onnx-sys
+          cargo test
 
   installer:
     runs-on: windows-latest
