@@ -38,7 +38,7 @@ Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the pa
 - **Your edits survive.** Rerun summary and Reprocess keep your ticks and the lines you added by hand.
 
 **After the call**
-- **Ask Muninn.** Ask across all meetings ("what did I promise Nevena?") and get a short answer with links to the notes it used.
+- **Ask Muninn.** Ask across all meetings ("what did I promise Ana?") and get a short answer with links to the notes it used.
 - **Commitments.** Every action item from every note in one list, grouped by meeting, overdue first. Ticking one writes back to the note file.
 - **Pre-meeting brief.** About 10 minutes before a call: related notes, open commitments with the same people, open questions.
 - **Weekly digest, rename, export to PDF, move to Trash.**

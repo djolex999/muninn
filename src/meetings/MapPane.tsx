@@ -125,7 +125,7 @@ export function MapPane({ center, onCenter, onOpenNote, onOpenCommitments, onSea
         <input
           className="mt-map__search"
           type="search"
-          placeholder="Nevena, Game Jam…"
+          placeholder="Ana, Project Atlas…"
           aria-label="Find a person or project"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
