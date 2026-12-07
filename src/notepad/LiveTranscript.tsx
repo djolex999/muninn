@@ -21,6 +21,14 @@ function toRows(lines: LiveLine[]): Row[] {
   return lines.map((line) => ({ kind: "line", key: lineKey(line), line }));
 }
 
+/** Rust keeps `Ja`/`Oni` as the speaker ids; with the language set to English the panel shows Me/Them. */
+function speakerLabel(speaker: string, english: boolean): string {
+  if (!english) return speaker;
+  if (speaker === "Ja") return "Me";
+  if (speaker === "Oni") return "Them";
+  return speaker;
+}
+
 /** How close to the bottom (px) still counts as "following" the transcript. */
 const FOLLOW_SLACK = 24;
 
@@ -35,6 +43,7 @@ export function LiveTranscript({ compact = false }: { compact?: boolean } = {}) 
   const [error, setError] = useState<string | null>(null);
   const [partials, setPartials] = useState<Record<string, Heard>>({});
   const [status, setStatus] = useState<LiveStatus | null>(null);
+  const [english, setEnglish] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
 
@@ -50,7 +59,10 @@ export function LiveTranscript({ compact = false }: { compact?: boolean } = {}) 
   }, []);
 
   useEffect(() => {
-    void commands.getSettings().then((s) => setOn(s.live_transcript), fail);
+    void commands.getSettings().then((s) => {
+      setOn(s.live_transcript);
+      setEnglish(s.language === "En");
+    }, fail);
     load();
     refreshStatus();
   }, [fail, load, refreshStatus]);
@@ -146,7 +158,7 @@ export function LiveTranscript({ compact = false }: { compact?: boolean } = {}) 
           ) : (
             <p key={r.key} className="np-live__line">
               <span className="np-live__time">{formatClock(r.line.start_ms / 1000)}</span>
-              <span className="np-live__who">{r.line.speaker}</span>
+              <span className="np-live__who">{speakerLabel(r.line.speaker, english)}</span>
               <span>{r.line.text}</span>
             </p>
           ),
@@ -154,7 +166,7 @@ export function LiveTranscript({ compact = false }: { compact?: boolean } = {}) 
         {Object.entries(partials).map(([speaker, p]) => (
           <p key={`partial-${speaker}`} className="np-live__line np-live__line--partial">
             <span className="np-live__time">{formatClock(p.startMs / 1000)}</span>
-            <span className="np-live__who">{speaker}</span>
+            <span className="np-live__who">{speakerLabel(speaker, english)}</span>
             <span>{p.text}</span>
           </p>
         ))}
