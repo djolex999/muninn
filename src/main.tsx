@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { HuginnChat } from "./huginn/HuginnChat";
 import { Meetings } from "./meetings/Meetings";
 import { Notepad } from "./notepad/Notepad";
+import { Onboarding } from "./onboarding/Onboarding";
 import { Popover } from "./popover/Popover";
 import { Prompt } from "./prompt/Prompt";
 import { Settings } from "./settings/Settings";
@@ -27,6 +28,8 @@ function screenFor(windowLabel: string): ReactElement | null {
       return <Meetings />;
     case "settings":
       return <Settings />;
+    case "onboarding":
+      return <Onboarding />;
     case "notepad":
       return <Notepad />;
     case "prompt":
