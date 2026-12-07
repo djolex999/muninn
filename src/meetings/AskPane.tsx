@@ -100,7 +100,7 @@ export function AskPane({ onOpenNote }: { onOpenNote: (path: string) => void }) 
           ref={inputRef}
           className="mt-ask__input"
           rows={2}
-          placeholder="What did I promise Nevena? Which prices did we mention in October?"
+          placeholder="What did I promise Ana? Which prices did we mention in October?"
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {

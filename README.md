@@ -3,8 +3,8 @@
 <h1 align="center">Muninn</h1>
 
 <p align="center">
-Meeting notes from the Mac menu bar. No bot in the call.<br />
-Records your mic and the Mac's sound, transcribes on the Mac, and writes a plain Markdown note.
+Meeting notes without a bot in the call.<br />
+Muninn records your mic and your Mac's sound, transcribes on your machine, and writes a plain Markdown note you own.
 </p>
 
 <p align="center">
@@ -15,7 +15,13 @@ macOS 14.6+ · Apple Silicon · Windows 10 (2004+) / 11 in beta · Tauri v2 · R
 
 ## Why
 
-My calls switch between Serbian and English, sometimes mid-sentence. Every notetaker I tried either sent a bot into the call, lost the Serbian half, or kept my notes on its own server. I had a Python script with BlackHole that worked on a good day. Muninn is that script rebuilt as a menu bar app I leave running all day.
+My calls switch between Serbian and English, sometimes mid-sentence. Every notetaker I tried did one of three things: sent a bot into the call, lost the Serbian half, or kept my notes on its own server. I had a Python script with BlackHole that worked on a good day. Muninn is that script rebuilt as an app I leave running all day.
+
+Three rules shaped it:
+
+1. **Your machine first.** Audio is recorded and transcribed locally. Anything that leaves is opt-in, and the README says exactly what (see [What leaves your machine](#what-leaves-your-machine)).
+2. **The note is a contract.** A meeting becomes one Markdown file with a fixed structure, so other tools (Obsidian, grep, Claude Code over MCP) can rely on it. The app's index is a cache you can rebuild from the files.
+3. **Say what was not checked.** The model suggests; it does not invent. Huginn's suggestions are marked, names are only guessed when the transcript supports them, and this README lists what is untested.
 
 Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the part that reads the transcript and writes the summary.
 
@@ -32,17 +38,25 @@ Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the pa
 **Notes**
 - **Local transcription.** Whisper large-v3-turbo through whisper.cpp with Metal, with VAD, silence gates and filters for Whisper's usual junk (loops, "thanks for watching").
 - **Who said what.** On-device voice split (sherpa-onnx) tells the other people on the call apart as person 1, 2, 3. Names from the calendar invite help Huginn name them, but only when the transcript supports it.
-- **Summary by Huginn.** Claude or a local Ollama model writes the summary, decisions, action items, open questions and a follow-up email. Three templates (interview, 1:1, sales): Huginn picks one from the transcript in the same call (the title is the fallback), and a template you pick by hand in the note always wins, also on Reprocess.
+- **Summary by Huginn.** Claude or a local Ollama model writes the summary, decisions, action items, open questions and a follow-up email. Five templates (general, interview, 1:1, sales, deals): Huginn picks one from the transcript in the same call (the title is the fallback), and a template you pick by hand in the note always wins, also on Reprocess.
 - **Vocabulary.** Names and terms you add go into the Whisper prompt and into the summary prompt as correct spellings.
 - **Notepad.** Type your own notes during the call; "Enhance notes" folds them into the summary.
 - **Your edits survive.** Rerun summary and Reprocess keep your ticks and the lines you added by hand.
 
+**During the call (optional)**
+- **Live transcript.** A drawer shows the conversation as it happens (RAM only, nothing written until the note). Default is local Whisper, 7 to 12 seconds behind. Opt in to Speechmatics (EU) for about 1 second; that sends call audio to them while recording, with one automatic fallback to local if the network drops. The note after Stop is always the full local pass.
+- **Ask Huginn.** ⌘⇧J or the chat box: "what did they mean?", "what should I ask next?". Huginn reads the last 10 minutes of the live transcript and your notes. With **Auto** on it speaks up on its own, and in an interview call it suggests an answer when they ask you something. A reference text you write (CV, price list, talking points) is used for those answers.
+
 **After the call**
-- **Ask Muninn.** Ask across all meetings ("what did I promise Nevena?") and get a short answer with links to the notes it used.
+- **Ask Muninn.** Ask across all meetings ("what did I promise Ana?") and get a short answer with links to the notes it used.
 - **Commitments.** Every action item from every note in one list, grouped by meeting, overdue first. Ticking one writes back to the note file.
 - **Pre-meeting brief.** About 10 minutes before a call: related notes, open commitments with the same people, open questions.
-- **Weekly digest, rename, export to PDF, move to Trash.**
+- **Map.** Huginn reads each note once in the background and names the people, companies, projects and topics in it. The map shows one person or project with their newest meetings and what is still open with them. It is read from the index; nothing is written to your notes.
+- **Reminders.** "Add to Reminders" sends your own `Ja:` actions to Apple Reminders, one click at a time, one way. It never reads or changes your other reminders.
+- **Weekly digest, rename voices and notes, Reprocess, export to PDF, move to Trash.**
 - **MCP server.** A read-only `muninn-mcp` binary lets Claude Code or Claude Desktop search your notes.
+
+A short first-run setup walks through the permissions, the model download and the kinds of calls you take.
 
 ## How it works
 
@@ -59,7 +73,19 @@ System audio (tap) ─┘                                                   (Cla
 | Summary, Ask, suggestions | **Claude:** the transcript text (and a moment's screenshot) goes to the Anthropic API with your key from the Keychain. **Ollama:** on your Mac, nothing leaves. |
 | Notes, index, audio | Files on your Mac |
 
-Audio is never uploaded. With Ollama, nothing leaves the machine. With Claude, text does. Muninn has no account, no server and no telemetry.
+Muninn has no account, no server of its own and no telemetry. Audio is never uploaded for the note. With Ollama, nothing leaves the machine. With Claude, text does. The one exception is the opt-in cloud live transcript, which streams call audio to Speechmatics while you record.
+
+### What leaves your machine
+
+| Feature | Sent | To | Default |
+|---|---|---|---|
+| Summary, Rerun, Reprocess | transcript text, your notes, names you added as vocabulary | Anthropic (your key) | on, if you pick Claude |
+| Ask Muninn, Huginn chat and Auto, map extraction | note excerpts or the live transcript text | Anthropic (your key) | on demand, if you pick Claude |
+| Save moment | the window screenshot | Anthropic (your key) | on demand |
+| Cloud live transcript | call audio, both tracks, while recording | Speechmatics (EU) | **off**, local Whisper is the default |
+| Everything else | nothing | none | |
+
+Pick Ollama and the first three rows stay on your machine. Keys are stored in the macOS Keychain (Windows Credential Manager).
 
 ## Requirements
 
@@ -282,7 +308,7 @@ After a note is written, Muninn can hand the file to the `vir` CLI in the backgr
 
 <br>
 
-> With Ollama, nothing. With Claude: the transcript text for the summary, note excerpts for Ask, and a moment's screenshot. Never the audio.
+> With Ollama, nothing. With Claude: the transcript text for the summary, note excerpts for Ask, and a moment's screenshot. Audio leaves only if you turn on the cloud live transcript (Settings, off by default). See [What leaves your machine](#what-leaves-your-machine).
 
 </details>
 
@@ -330,22 +356,35 @@ src-tauri/src/
   transcribe.rs    whisper-rs per track, VAD, junk filters, merge
   voices.rs        sherpa-onnx voice split (Osoba N = person N)
   huginn.rs        summaries, rerun, suggestions, Ask, templates (Claude + Ollama)
+  live/            live transcript: local Whisper windows, opt-in Speechmatics stream, Huginn chat
   pipeline.rs      Stop → transcribe → summarize → note, reprocess
   notes.rs         note contract: frontmatter, sections, atomic writes, write-back
   index.rs         SQLite FTS5 index; queries.rs: search, commitments, digest
   detect.rs        call detection; calendar.rs: EventKit; brief.rs: pre-meeting brief
+  entities.rs, map.rs   Huginn's per-note extraction (own tables, keyed by content hash) and the map
+  reminders.rs     Apple Reminders, one way
   moment.rs        Save moment; consent.rs: in-person consent
   *_windows.rs     Windows side: capture/tap_windows.rs (WASAPI process loopback),
                    detect_windows.rs (mic users), calendar_windows.rs + calendar_ics.rs (ICS feed),
                    moment_windows.rs; paths.rs holds the per-OS folders
   mcp.rs           MCP server (binary in bin/muninn-mcp.rs)
   models.rs        model download with SHA-256
-src/               React UI: popover, meetings (notes, Ask, Brief), notepad,
-                   commitments, digest, settings
+src/               React UI: popover, meetings (notes, Ask, Brief, Map), notepad, Huginn chat,
+                   commitments, digest, onboarding, settings
 design/            visual spec (reference only, not shipped)
 ```
 
 Commands are typed end to end with `tauri-specta`; `src/bindings.ts` is generated.
+
+## Design notes
+
+Decisions that are not obvious from the code. The longer write-ups, with the measurements, are in [`tasks/lessons.md`](tasks/lessons.md).
+
+- **Own Core Audio tap, not a loopback device.** A global process tap follows your output, so switching to AirPods mid-call keeps recording. cpal's loopback is device-bound and treats headsets as microphones (L1).
+- **Whisper is gated, not trusted.** On silence or quiet murmur Whisper invents text and loops. Each track is gated against its own speech level and the output is filtered whole-sentence (L12 to L15, L22).
+- **No local streaming.** Measured: every Whisper call costs about 1.2 s whatever the audio length, so true streaming is not possible on this hardware. The live view cuts windows at pauses instead; the cloud option exists because of that number (L18).
+- **Thresholds are tuned on real calls.** On one 41-minute call the voice-split clustering threshold gave 9 voices at 0.5 and 5 (the right number) at 0.55, so that is the value, measured and not guessed (L16).
+- **AI-derived data lives outside the schema.** Paid extraction results are keyed by content hash, so an index rebuild never makes you pay for them twice (L26).
 
 ## Development
 
@@ -359,7 +398,15 @@ The original spec is [`BRIEF.md`](BRIEF.md) and [`BRIEF2.md`](BRIEF2.md) (the no
 
 ## Status
 
-Personal tool, used on real calls since November 2026. Feature-complete through M30 (live transcript, Huginn chat, meeting map, voice naming, Reminders, first-run onboarding). Some of the newest features (M26 to M30) have been tested by unit tests but not yet on many real calls. The Windows port compiles and passes its tests on Windows CI but has not been tried on a real Windows PC yet. There is no signed or notarized build yet: build it yourself.
+Version 0.1. A personal tool that one person has used on real calls since November 2026. Be clear about what that means:
+
+- **Tried on real calls:** recording, local transcription, the summary, commitments, Ask, voice split.
+- **Unit-tested, few real calls so far:** live transcript (local and cloud), Huginn chat and Auto, the map, Reminders, onboarding.
+- **Not tried on real hardware:** the Windows port. It compiles and its tests pass on Windows CI.
+- **Not available:** a signed or notarized build, an Intel Mac build, an auto-updater. Build it yourself.
+- **Language:** tuned for Serbian and English. Other languages depend on Whisper and are not tested.
+
+Bug reports with the `Mic:` line from the Saved report and your OS version are the most useful thing you can send. For security issues see [SECURITY.md](SECURITY.md).
 
 ## License
 
