@@ -26,7 +26,7 @@ export function IdeaScreen({ levels, micDevice, stopping, onStop, onDiscard, clo
         <span className="popover__time">{clock}</span>
       </div>
       <div className="popover__meters">
-        <Meter label="Me" device={micDevice} peak={levels.me_peak} idleMs={levels.me_idle_ms} />
+        <Meter label="Me" device={micDevice} peak={levels.me_peak} idleMs={levels.me_idle_ms} elapsedMs={levels.elapsed_ms} />
       </div>
       <div className="idea__shape">
         <span className="field__label">Muninn will shape it into</span>
@@ -66,7 +66,7 @@ export function ClipScreen({ levels, micDevice, stopping, onStop, onDiscard }: C
         <span className="popover__time">0:{String(left).padStart(2, "0")}</span>
       </div>
       <div className="popover__meters">
-        <Meter label="Me" device={micDevice} peak={levels.me_peak} idleMs={levels.me_idle_ms} />
+        <Meter label="Me" device={micDevice} peak={levels.me_peak} idleMs={levels.me_idle_ms} elapsedMs={levels.elapsed_ms} />
       </div>
       <div className="popover__actions">
         <button className="btn btn--stop" onClick={onStop} disabled={stopping}>
