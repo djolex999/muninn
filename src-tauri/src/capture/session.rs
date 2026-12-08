@@ -282,27 +282,50 @@ impl TrackRig {
         clock: &Arc<SessionClock>,
         wanted: Option<&str>,
     ) -> Result<(Self, Option<String>), AppError> {
-        let (device, warning) = input::pick_mic(wanted)?;
-        let rate = input::mic_rate(&device)?;
+        let (device, mut warning) = input::pick_mic(wanted)?;
+        let first_err = match Self::open_mic_on(&device, path.clone(), clock) {
+            Ok(rig) => return Ok((rig, warning)),
+            Err(e) => e,
+        };
+        // The chosen mic would not start (a Bluetooth headset mid-switch gives OSStatus 'stop'):
+        // try the other inputs before giving up, and say which one was used.
+        let first_name = input::device_name(&device);
+        for alt in input::other_inputs(&first_name) {
+            if let Ok(rig) = Self::open_mic_on(&alt, path.clone(), clock) {
+                warning = Some(format!(
+                    "Microphone \"{first_name}\" would not start, recording from \"{}\"",
+                    input::device_name(&alt)
+                ));
+                return Ok((rig, warning));
+            }
+        }
+        Err(first_err)
+    }
+
+    fn open_mic_on(
+        device: &cpal::Device,
+        path: PathBuf,
+        clock: &Arc<SessionClock>,
+    ) -> Result<Self, AppError> {
+        let rate = input::mic_rate(device)?;
         let writer = writer::spawn(&path, rate, clock.clone())?;
         let shared = Arc::new(TrackShared::default());
-        let stream = match input::open_mic(&device, writer.sender(), clock.clone(), shared.clone()) {
+        let stream = match input::open_mic(device, writer.sender(), clock.clone(), shared.clone()) {
             Ok(stream) => stream,
             Err(e) => {
                 discard_stub(writer, &path);
                 return Err(e);
             }
         };
-        let rig = Self {
+        Ok(Self {
             capture: Capture::Mic(stream),
             shared,
             writer,
             path,
             rate,
-            device_name: input::device_name(&device),
-            channels: input::channel_count(&device),
-        };
-        Ok((rig, warning))
+            device_name: input::device_name(device),
+            channels: input::channel_count(device),
+        })
     }
 
     fn open_system(path: PathBuf, clock: &Arc<SessionClock>) -> Result<Self, AppError> {
