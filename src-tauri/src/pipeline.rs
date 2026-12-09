@@ -805,14 +805,16 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         if separate_voices && speaker == Speaker::Others && !segments.is_empty() {
             let t = std::time::Instant::now();
             let spans = voices::diarize(wav, &models_dir);
-            let diarize_s = t.elapsed().as_secs_f32();
+            // One speaker split in two by diarization is folded back before the lines are labelled.
+            let (spans, mut fps) = voices::merge_phantom_voices(wav, &models_dir, spans);
             voices::apply(&mut segments, spans.as_deref());
             let kept = voices::voices_in(&segments);
-            if let Some(spans) = spans.as_deref().filter(|_| !kept.is_empty()) {
-                let t = std::time::Instant::now();
-                let fps = voices::fingerprints(wav, &models_dir, spans, &kept);
+            if let Some(fps) = fps.as_mut() {
+                fps.retain(|voice, _| kept.contains(voice));
+            }
+            if spans.is_some() && !kept.is_empty() {
                 eprintln!(
-                    "voices: {} of {} voices fingerprinted in {:.1}s (diarization {diarize_s:.1}s)",
+                    "voices: {} of {} voices fingerprinted (diarization and fingerprints {:.1}s)",
                     fps.as_ref().map_or(0, std::collections::BTreeMap::len),
                     kept.len(),
                     t.elapsed().as_secs_f32()
