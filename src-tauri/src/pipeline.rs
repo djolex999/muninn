@@ -766,9 +766,24 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
 
     // The saved settings as they are when the job starts (defaults only if state is missing).
-    let settings = app
+    let mut settings = app
         .try_state::<AppState>()
         .map_or_else(Settings::default, |s| s.settings_snapshot());
+    // `Auto` is resolved once, here, so the note's words, ekavian rewriting, frontmatter and
+    // summary all follow the detected language. The others' track decides when there is one. A
+    // failed or empty detection keeps `Auto` (Serbian words, as before).
+    if settings.language == transcribe::Language::Auto {
+        let wav = if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
+            &job.them_path
+        } else {
+            &job.me_path
+        };
+        match transcribe::detect_language(&model, &vad, wav) {
+            Ok(Some(found)) => settings.language = found,
+            Ok(None) => {}
+            Err(e) => eprintln!("language detection: {e}"),
+        }
+    }
     let lang = settings.language;
     // Voice separation (M15) is for the Oni track of a meeting only: not a moment (the dump
     // path), not in-person. Any failure inside leaves the lines as "Oni".
@@ -790,14 +805,16 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         if separate_voices && speaker == Speaker::Others && !segments.is_empty() {
             let t = std::time::Instant::now();
             let spans = voices::diarize(wav, &models_dir);
-            let diarize_s = t.elapsed().as_secs_f32();
+            // One speaker split in two by diarization is folded back before the lines are labelled.
+            let (spans, mut fps) = voices::merge_phantom_voices(wav, &models_dir, spans);
             voices::apply(&mut segments, spans.as_deref());
             let kept = voices::voices_in(&segments);
-            if let Some(spans) = spans.as_deref().filter(|_| !kept.is_empty()) {
-                let t = std::time::Instant::now();
-                let fps = voices::fingerprints(wav, &models_dir, spans, &kept);
+            if let Some(fps) = fps.as_mut() {
+                fps.retain(|voice, _| kept.contains(voice));
+            }
+            if spans.is_some() && !kept.is_empty() {
                 eprintln!(
-                    "voices: {} of {} voices fingerprinted in {:.1}s (diarization {diarize_s:.1}s)",
+                    "voices: {} of {} voices fingerprinted (diarization and fingerprints {:.1}s)",
                     fps.as_ref().map_or(0, std::collections::BTreeMap::len),
                     kept.len(),
                     t.elapsed().as_secs_f32()
@@ -2108,5 +2125,35 @@ mod tests {
         for (ms, min) in [(0, 1), (1, 1), (60_000, 1), (60_001, 2), (90_000, 2), (180_000, 3)] {
             assert_eq!(minutes_up(ms), min, "{ms}");
         }
+    }
+
+    /// The post-Stop chain (language detection, both tracks, voices, merge) on a real recording,
+    /// transcript only, written to `MUNINN_OUT`; no summary, no note, nothing else touched:
+    /// `MUNINN_ME_WAV=.. MUNINN_THEM_WAV=.. MUNINN_OUT=.. cargo test --release real_chain -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded call"]
+    fn real_chain_writes_transcript() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models_dir = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let (model, vad) = locate_models(&models_dir).expect("models");
+        let me = std::path::PathBuf::from(std::env::var("MUNINN_ME_WAV").expect("MUNINN_ME_WAV"));
+        let them = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("MUNINN_THEM_WAV"));
+        let out = std::env::var("MUNINN_OUT").expect("MUNINN_OUT");
+        let lang = transcribe::detect_language(&model, &vad, &them).expect("detect").unwrap_or(transcribe::Language::Auto);
+        println!("language: {lang:?}");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let run = |wav: &Path, speaker: Speaker| {
+            let mut segs = transcribe::transcribe_track(&model, &vad, wav, speaker, lang, &[], |_| {}, &cancel).expect("transcribe");
+            if speaker == Speaker::Others {
+                voices::apply(&mut segs, voices::diarize(wav, &models_dir).as_deref());
+            }
+            segs
+        };
+        let tracks = vec![run(&me, Speaker::Me), run(&them, Speaker::Others)];
+        let segments = transcribe::merge(transcribe::drop_bleed(tracks));
+        let labels = labels::Labels::for_language(lang.label());
+        let people = voices::people(&segments, labels);
+        println!("{} lines; people {people:?}", segments.len());
+        std::fs::write(out, transcribe::render_transcript_in(&segments, labels)).expect("write");
     }
 }
