@@ -9,9 +9,8 @@ import "./huginn.css";
 
 const SHOW_KEY = "huginn.showTranscript";
 const AUTO_KEY = "huginn.auto";
-/** How often Huginn looks on his own; Rust skips the call when too little new was said. */
-/** Rust decides what runs per tick: a general look at most every 90 s, an interview as soon as they ask. */
-const NUDGE_EVERY_MS = 15_000;
+/** Rust decides what runs per tick: a question from them is answered at once, a general look runs at most every 90 s. */
+const NUDGE_EVERY_MS = 5_000;
 
 /** A remembered on/off (default on); storage may be unavailable, then it just starts on. */
 function readFlag(key: string): boolean {

@@ -453,34 +453,44 @@ fn normalize_words(text: &str) -> String {
         .join(" ")
 }
 
-/// Interview mode (M30): only the other side's lines are read and sent, and Huginn answers as
-/// soon as they ask something (a suggested answer plus points), instead of the general look.
-async fn nudge_interview(app: &AppHandle, mut ctx: LiveContext, generation: u64) -> Result<bool, AppError> {
+/// Huginn answers as soon as the other side asks something (a suggested answer plus points).
+/// Interview: only their lines are sent and the answer replaces the general look. Any other call:
+/// the whole transcript is sent, and a tick with no question falls through to the general look
+/// (`Ok(None)`).
+async fn answer_question(app: &AppHandle, mut ctx: LiveContext, generation: u64, interview: bool) -> Result<Option<bool>, AppError> {
     let state = app.state::<AppState>();
     let (words, until) = their_new_talk(&ctx.lines, state.live_ask.nudged_until_ms());
     if words.is_empty() {
-        return Ok(false);
+        return Ok(interview.then_some(false));
     }
     if !has_question(&words) || !state.live_ask.hint_due(ctx.elapsed_ms, &words) {
-        state.live_ask.mark_seen(generation, until);
-        return Ok(false);
+        if interview {
+            state.live_ask.mark_seen(generation, until);
+        }
+        return Ok(interview.then_some(false));
     }
-    ctx.lines.retain(|l| l.speaker != ME);
     let settings = state.settings_snapshot();
     let history = state.live_ask.chat_history();
-    let r = huginn::live_interview_hint(&settings, &keychain::get_key, &ctx, &history, &words).await?;
+    let r = if interview {
+        ctx.lines.retain(|l| l.speaker != ME);
+        huginn::live_interview_hint(&settings, &keychain::get_key, &ctx, &history, &words).await?
+    } else {
+        huginn::live_question_answer(&settings, &keychain::get_key, &ctx, &history, &words).await?
+    };
     let said = (!r.text.is_empty())
         .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
     let spoke = said.is_some();
+    // The answer is not a lead for the suggestions step, and moves the mark past these words so
+    // the general look does not read them again.
     state.live_ask.record_nudge(generation, said, false, r.input_tokens, r.output_tokens, until);
     if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
         eprintln!("live chat event: {e}");
     }
-    Ok(spoke)
+    Ok(Some(spoke))
 }
 
-/// Huginn looks at the call on his own (the Huginn window asks every 15 s while Auto is on; a
-/// general look runs at most every 90 s, an interview answers as soon as they ask something).
+/// Huginn looks at the call on his own (the Huginn window asks every 5 s while Auto is on; a
+/// general look runs at most every 90 s, a question from them is answered as soon as it is asked).
 /// Calls Claude only when enough new talk came in and nothing else is being answered. Returns
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
@@ -500,8 +510,9 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
     if !ctx.transcript_available {
         return Ok(false);
     }
-    if huginn::pick_template(&ctx.title) == huginn::Template::Interview {
-        return nudge_interview(&app, ctx, generation).await;
+    let interview = huginn::pick_template(&ctx.title) == huginn::Template::Interview;
+    if let Some(spoke) = answer_question(&app, ctx.clone(), generation, interview).await? {
+        return Ok(spoke);
     }
     if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);

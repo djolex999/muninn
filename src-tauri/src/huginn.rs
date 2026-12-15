@@ -2256,6 +2256,36 @@ pub async fn live_interview_hint(
     history: &[ChatTurn],
     their_words: &str,
 ) -> Result<ChatReply, AppError> {
+    live_hint(INTERVIEW_HINT_RULES, settings, key_lookup, ctx, history, their_words).await
+}
+
+/// Any other call: the other side just asked something; Huginn answers it straight away. The
+/// whole transcript travels (not only their lines), so he can see if I already answered.
+pub const QUESTION_ANSWER_RULES: &str = r#"Druga strana (Oni) je upravo nešto pitala. Odgovori mi odmah, kao da mi šapućeš, tačno u ovom obliku:
+Odgovor: jedna do dve rečenice koje mogu da izgovorim, u prvom licu, na jeziku razgovora.
+- 0 do 2 kratke tačke ako ima još nešto bitno da pokrijem, svaka u svom redu, najviše 12 reči.
+Pravila: "Moj materijal" je glavni izvor za odgovor i važi iako piše da je samo pozadina: prvo traži odgovor u njemu i koristi njegove činjenice i formulacije, pa u "Moje beleške do sada", brief-u i transkriptu; ne izmišljaj brojeve, imena, rokove ni obećanja kojih tamo nema, nego reci šta mi fali da bih odgovorio. Bez uvoda i bez ponavljanja pitanja.
+Odgovori tačno: NIŠTA ako to nije pravo pitanje meni (retoričko, upućeno nekom drugom, "čuješ li me", provera veze), ako sam već odgovorio u transkriptu, ili ako je transkript nerazumljiv."#;
+
+/// Huginn's answer to the question the other side just asked in a call that is not an interview.
+pub async fn live_question_answer(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+) -> Result<ChatReply, AppError> {
+    live_hint(QUESTION_ANSWER_RULES, settings, key_lookup, ctx, history, their_words).await
+}
+
+async fn live_hint(
+    rules: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+) -> Result<ChatReply, AppError> {
     if settings.summarizer != Summarizer::Claude {
         return Err(summary_err("Huginn needs Claude (Settings > Summarizer)"));
     }
@@ -2263,7 +2293,7 @@ pub async fn live_interview_hint(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
-    let system = format!("{}\n\n{INTERVIEW_HINT_RULES}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name));
+    let system = format!("{}\n\n{rules}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name));
     let message = build_chat_message_with(ctx, &settings.vocabulary, &settings.huginn_reference, &interview_ask(their_words));
     let reply = claude_live_reply_to(CLAUDE_BASE_URL, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
     let text = strip_think(&reply.text).trim().to_owned();
@@ -3986,6 +4016,8 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     fn interview_rules_ask_for_an_answer_and_points_and_allow_silence() {
         assert!(INTERVIEW_HINT_RULES.contains("Odgovor:"));
         assert!(INTERVIEW_HINT_RULES.contains(NUDGE_NOTHING));
+        assert!(QUESTION_ANSWER_RULES.contains("Odgovor:"));
+        assert!(QUESTION_ANSWER_RULES.contains(NUDGE_NOTHING));
         assert!(interview_ask(" Zašto Rust? ").contains("\"Zašto Rust?\""));
     }
 
