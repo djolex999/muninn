@@ -127,7 +127,7 @@
 - [ ] Merge #13, then retarget #14 to main and merge it
 - [x] Remember the Answers/Asks toggles across calls (claude/huginn-polish)
 - [x] Wrap-up ~5 min before the calendar event ends, once per call, kept as leads (claude/huginn-polish, Opus-reviewed, fixes in)
-- [ ] PR for claude/huginn-polish after #13 and #14 merge
+- [ ] Merge #15 (claude/huginn-polish, stacked on #14) after #13 and #14
 - [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
 - [ ] Next upgrades, ranked: open-items wrap-up before the event ends (M), fast model lane (S, measure Haiku Serbian in live/replay.rs first), per-person memory (S), after-call one click to Reminders (S-M), talk-share whisper (S, needs a toggle)
 - [ ] Eval which Claude model Huginn and summaries should use (Sonnet default; Opus/Haiku via the new Settings picker), later, on real calls; no model change before that
