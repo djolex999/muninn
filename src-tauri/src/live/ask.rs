@@ -422,11 +422,15 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         }),
         _ => None,
     };
-    let knowledge = brief.as_ref().map(|b| brief_knowledge(app, b)).unwrap_or_default();
+    let invited = crate::controller::peek_invited(session_id);
+    let knowledge = join_knowledge(
+        &brief.as_ref().map(|b| brief_knowledge(app, b)).unwrap_or_default(),
+        &people_knowledge(app, &invited),
+    );
     let ctx = LiveContext {
         elapsed_ms,
         title,
-        invited: crate::controller::peek_invited(session_id),
+        invited,
         brief,
         notepad,
         lines,
@@ -454,6 +458,57 @@ fn brief_knowledge(app: &AppHandle, brief: &crate::brief::Brief) -> String {
             let summary: String = summary.trim().chars().take(BRIEF_SUMMARY_CHARS).collect();
             (!summary.is_empty()).then(|| format!("{} ({}): {summary}", n.title, n.date_iso.get(..10).unwrap_or(&n.date_iso)))
         })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One line about a person for the live context: when we last met and what is open between us.
+/// `None` when nothing is known (no meetings, no actions, no questions).
+fn person_line(view: &crate::queries::PersonView) -> Option<String> {
+    const MAX_ITEMS: usize = 3;
+    const MAX_ITEM_CHARS: usize = 100;
+    let list = |items: Vec<String>| {
+        items.into_iter().take(MAX_ITEMS).map(|t| t.chars().take(MAX_ITEM_CHARS).collect::<String>()).collect::<Vec<_>>().join("; ")
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(m) = view.meetings.first() {
+        parts.push(format!("last met {} ({}).", m.date_iso.get(..10).unwrap_or(&m.date_iso), m.title));
+    }
+    if !view.my_actions.is_empty() {
+        parts.push(format!("I owe them: {}.", list(view.my_actions.iter().map(|c| c.text.clone()).collect())));
+    }
+    if !view.their_actions.is_empty() {
+        let theirs = view
+            .their_actions
+            .iter()
+            .map(|c| match &c.due_iso {
+                Some(d) => format!("{} (rok {d})", c.text),
+                None => c.text.clone(),
+            })
+            .collect();
+        parts.push(format!("They owe me: {}.", list(theirs)));
+    }
+    if let Some(q) = view.questions.first() {
+        parts.push(format!("Open question: {}", q.text));
+    }
+    (!parts.is_empty()).then(|| format!("{}: {}", view.name, parts.join(" ")))
+}
+
+/// What is known about the people invited to this call, one line each (at most four): the
+/// scope is the call's own people, like the notes search.
+fn people_knowledge(app: &AppHandle, invited: &[String]) -> String {
+    if invited.is_empty() {
+        return String::new();
+    }
+    let Ok(conn) = crate::queries::open_index(app) else {
+        return String::new();
+    };
+    let today = crate::queries::belgrade_today();
+    invited
+        .iter()
+        .take(4)
+        .filter_map(|name| crate::queries::person_in(&conn, name, today).ok())
+        .filter_map(|view| person_line(&view))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1329,6 +1384,43 @@ mod tests {
         assert!(!ask.hint_due(90_000, "koliko košta paket"), "the same words are not answered twice");
         ask.note_hint(99, 0, "stale");
         assert!(ask.hint_due(90_000, "Zašto Rust?"), "a stale generation changes nothing");
+    }
+
+    fn commitment(text: &str, due: Option<&str>) -> crate::queries::Commitment {
+        crate::queries::Commitment {
+            note_path: "n.md".to_owned(),
+            note_title: "Dogovor".to_owned(),
+            note_date_iso: "2026-12-03T10:00:00+01:00".to_owned(),
+            line_no: 1,
+            text: text.to_owned(),
+            owner: "me".to_owned(),
+            owner_name: None,
+            due_iso: due.map(str::to_owned),
+            overdue_days: None,
+            done: false,
+        }
+    }
+
+    #[test]
+    fn a_person_becomes_one_short_line_and_nothing_when_there_is_nothing() {
+        let view = crate::queries::PersonView {
+            name: "Marko".to_owned(),
+            meetings: vec![crate::queries::PersonMeeting {
+                path: "n.md".to_owned(),
+                title: "Dogovor o ceni".to_owned(),
+                date_iso: "2026-12-03T10:00:00+01:00".to_owned(),
+            }],
+            their_actions: vec![commitment("pošalje ugovor", Some("2026-12-20"))],
+            my_actions: vec![commitment("pošaljem ponudu", None), commitment("javim rok", None)],
+            questions: vec![crate::queries::PersonQuestion { text: "Ko plaća?".to_owned(), note_path: "n.md".to_owned(), note_title: "Dogovor".to_owned() }],
+        };
+        let line = person_line(&view).unwrap();
+        assert!(line.starts_with("Marko: last met 2026-12-03 (Dogovor o ceni)."), "{line}");
+        assert!(line.contains("I owe them: pošaljem ponudu; javim rok."), "{line}");
+        assert!(line.contains("They owe me: pošalje ugovor (rok 2026-12-20)."), "{line}");
+        assert!(line.contains("Open question: Ko plaća?"), "{line}");
+        let empty = crate::queries::PersonView { name: "Ana".to_owned(), meetings: vec![], their_actions: vec![], my_actions: vec![], questions: vec![] };
+        assert_eq!(person_line(&empty), None);
     }
 
     #[test]
