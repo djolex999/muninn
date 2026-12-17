@@ -625,6 +625,15 @@ fn ask_push(ctx: &mut AskContext, used: &mut usize, text: &str) {
     ctx.text.push_str(text);
 }
 
+/// Most characters of past notes one live Huginn message carries (about 1,500 tokens).
+pub const LIVE_KNOWLEDGE_MAX_CHARS: usize = 6_000;
+
+/// What Huginn may read from the past notes about what was just said: `ask_context_in`'s text,
+/// capped. Local and instant (FTS5), no model. Empty when nothing matches.
+pub fn live_knowledge_in(conn: &Connection, words: &str, today: NaiveDate) -> Result<String, AppError> {
+    Ok(take_chars(&ask_context_in(conn, words, today)?.text, LIVE_KNOWLEDGE_MAX_CHARS))
+}
+
 /// Retrieval for "Ask Muninn", no model involved: the top `ASK_MAX_NOTES` notes by FTS5 rank for
 /// the question's terms (each with its summary and the transcript lines that contain a term), then
 /// the open actions that match. Numbering follows the order of the notes; an action whose note is
@@ -1262,6 +1271,16 @@ mod tests {
         let conn = index::open_in_memory().unwrap();
         index::reindex(&conn, &dir).unwrap();
         conn
+    }
+
+    #[test]
+    fn live_knowledge_is_the_ask_text_capped_and_empty_without_a_match() {
+        let conn = ask_fixture();
+        let found = live_knowledge_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24)).unwrap();
+        assert!(found.contains("Dogovorena cena paketa je 400 evra."), "{found}");
+        assert!(found.chars().count() <= LIVE_KNOWLEDGE_MAX_CHARS);
+        assert_eq!(live_knowledge_in(&conn, "zzzz qqqq", d(2026, 11, 24)).unwrap(), "");
+        assert_eq!(live_knowledge_in(&conn, "", d(2026, 11, 24)).unwrap(), "");
     }
 
     #[test]

@@ -212,7 +212,7 @@ pub fn map_centers_in(conn: &Connection, query: &str, limit: u32) -> Result<Vec<
 }
 
 /// The note's summary, through the notes rowid (the FTS `path` column is not indexed, review M1).
-fn summary_of(conn: &Connection, path: &str) -> Result<String, AppError> {
+pub(crate) fn summary_of(conn: &Connection, path: &str) -> Result<String, AppError> {
     use rusqlite::OptionalExtension;
     conn.query_row("SELECT summary FROM fts WHERE rowid = (SELECT rowid FROM notes WHERE path = ?1)", params![path], |r| r.get(0))
         .optional()

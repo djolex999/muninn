@@ -15,6 +15,8 @@ use crate::huginn::{self, ChatRole, ChatTurn, LiveAnswer, LiveContext, LiveItem}
 use crate::keychain;
 use crate::state::AppState;
 
+/// How much of each brief note's summary Huginn reads.
+const BRIEF_SUMMARY_CHARS: usize = 600;
 /// How much of the live transcript Huginn reads on a press.
 const LAST_MINUTES: u32 = 5;
 /// A chat question can point further back ("what did he offer earlier?").
@@ -332,6 +334,7 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         }),
         _ => None,
     };
+    let knowledge = brief.as_ref().map(|b| brief_knowledge(app, b)).unwrap_or_default();
     let ctx = LiveContext {
         elapsed_ms,
         title,
@@ -341,8 +344,57 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         lines,
         transcript_available: live_on && !state.pipeline.is_busy(),
         wants_catch_up,
+        facts: settings.huginn_facts.clone(),
+        knowledge,
     };
     Ok(ctx)
+}
+
+/// What the brief's related notes say, a few lines each, so Huginn knows what was agreed last time
+/// and not only the titles.
+fn brief_knowledge(app: &AppHandle, brief: &crate::brief::Brief) -> String {
+    if brief.notes.is_empty() {
+        return String::new();
+    }
+    let Ok(conn) = crate::queries::open_index(app) else {
+        return String::new();
+    };
+    brief
+        .notes
+        .iter()
+        .filter_map(|n| {
+            let summary = crate::map::summary_of(&conn, &n.path).ok()?;
+            let summary: String = summary.trim().chars().take(BRIEF_SUMMARY_CHARS).collect();
+            (!summary.is_empty()).then(|| format!("{} ({}): {summary}", n.title, n.date_iso.get(..10).unwrap_or(&n.date_iso)))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Two knowledge texts as one block, with a blank line between and no stray gap when one is empty.
+fn join_knowledge(base: &str, found: &str) -> String {
+    match (base.trim().is_empty(), found.trim().is_empty()) {
+        (_, true) => base.trim().to_owned(),
+        (true, false) => found.trim().to_owned(),
+        (false, false) => format!("{}\n\n{}", base.trim(), found.trim()),
+    }
+}
+
+/// Searches all past notes for `words` and adds what it finds to `ctx.knowledge`. A failed search
+/// leaves the context as it was: Huginn answers with less, never not at all.
+async fn with_found_notes(app: &AppHandle, mut ctx: LiveContext, words: &str) -> LiveContext {
+    let (app2, words2) = (app.clone(), words.to_owned());
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        crate::queries::live_knowledge_in(&crate::queries::open_index(&app2)?, &words2, crate::queries::belgrade_today())
+    })
+    .await
+    .map_err(|e| AppError::Internal { message: e.to_string() })
+    .and_then(|r| r);
+    match found {
+        Ok(text) => ctx.knowledge = join_knowledge(&ctx.knowledge, &text),
+        Err(e) => eprintln!("live Huginn: notes not searched: {e}"),
+    }
+    ctx
 }
 
 /// The brief of the calendar event the running meeting belongs to (`None`: no event, the brief
@@ -419,6 +471,7 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
         .and_then(|r| r);
     let result = match gathered {
         Ok(ctx) => {
+            let ctx = with_found_notes(&app, ctx, &question).await;
             let mut settings = state.settings_snapshot();
             if !state.live_ask.reference_applies(&ctx.title) {
                 settings.huginn_reference.clear();
@@ -617,6 +670,7 @@ async fn nudge_fast(
     if !state.live_ask.reference_applies(&ctx.title) {
         settings.huginn_reference.clear();
     }
+    let ctx = with_found_notes(app, ctx, &words).await;
     let mut history = state.live_ask.chat_history();
     let mut spoke = false;
     let mut failure = None;
@@ -945,6 +999,14 @@ mod tests {
         assert!(ask.chat_history().iter().all(|t| t.proactive && t.role == ChatRole::Huginn));
         assert_eq!(ask.nudge_leads(), [huginn::NudgeNote { text: "Traže: pošalji ponudu".to_owned(), at_ms: 5_000 }]);
         assert!(fast_said("", "", 0).is_empty());
+    }
+
+    #[test]
+    fn found_notes_join_the_brief_summaries_and_nothing_adds_no_gap() {
+        assert_eq!(join_knowledge("", ""), "");
+        assert_eq!(join_knowledge("A", ""), "A");
+        assert_eq!(join_knowledge("", "B"), "B");
+        assert_eq!(join_knowledge("A", "B"), "A\n\nB");
     }
 
     #[test]
