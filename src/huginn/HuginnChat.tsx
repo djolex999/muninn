@@ -22,6 +22,20 @@ function readFlag(key: string): boolean {
   }
 }
 
+/** A remembered switch that starts off (Answers, Asks): only an explicit "1" counts as on. */
+function readOff(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+const LANE_KEYS: Record<keyof LiveToggles, string> = {
+  answer_questions: "huginn.answers",
+  catch_asks: "huginn.asks",
+};
+
 function writeFlag(key: string, on: boolean) {
   try {
     window.localStorage.setItem(key, on ? "1" : "0");
@@ -133,7 +147,14 @@ export function HuginnChat() {
     let cancelled = false;
     void commands
       .setHuginnAuto(auto)
-      .then(() => (auto ? commands.huginnToggles() : commands.setHuginnToggles({ answer_questions: false, catch_asks: false })))
+      .then(() =>
+        commands.setHuginnToggles(
+          // Auto on: the lanes come back as you left them; Auto off: both off (what you chose stays remembered).
+          auto
+            ? { answer_questions: readOff(LANE_KEYS.answer_questions), catch_asks: readOff(LANE_KEYS.catch_asks) }
+            : { answer_questions: false, catch_asks: false },
+        ),
+      )
       .then(
         (t) => {
           if (!cancelled) setToggles(t);
@@ -146,8 +167,12 @@ export function HuginnChat() {
   }, [recording, auto]);
 
   const flip = (key: keyof LiveToggles) => {
-    commands.setHuginnToggles({ ...toggles, [key]: !toggles[key] }).then(
-      (t) => setToggles(t),
+    const next = !toggles[key];
+    commands.setHuginnToggles({ ...toggles, [key]: next }).then(
+      (t) => {
+        setToggles(t);
+        writeFlag(LANE_KEYS[key], next);
+      },
       (e: unknown) => setError(describeError(e)),
     );
   };

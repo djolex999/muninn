@@ -737,6 +737,10 @@ async fn nudge_fast(
     until: u32,
 ) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
+    let started = std::time::Instant::now();
+    // For tuning on a real call: how old the newest line of theirs was when the call went out
+    // (recording time, so it includes the transcription lag), and how long the answer took.
+    let lag_ms = ctx.elapsed_ms.saturating_sub(until);
     let mut settings = state.settings_snapshot();
     if !state.live_ask.reference_applies(&ctx.title) {
         settings.huginn_reference.clear();
@@ -779,6 +783,10 @@ async fn nudge_fast(
             Err(e) => failure = failure.or(Some(e)),
         }
     }
+    eprintln!(
+        "live Huginn timing: newest line of theirs started {lag_ms} ms before the call; search and answer took {} ms (answer {answer}, ask {ask}, spoke {spoke})",
+        started.elapsed().as_millis()
+    );
     // A streamed answer that came to nothing (silence, a repeat, an error) must not stay on screen.
     state.live_ask.set_streaming(generation, None);
     if failure.is_none() {
