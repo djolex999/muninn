@@ -241,6 +241,15 @@ impl LiveAsk {
         self.kept().fast_until_ms
     }
 
+    /// An answer was asked for by hand: the gap and the same-words check start from now.
+    fn note_hint(&self, generation: u64, now_ms: u32, words: &str) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.last_hint_ms = Some(now_ms);
+            k.last_hint_words = normalize_words(words);
+        }
+    }
+
     /// A call failed: its words and its gap are free again, so the next tick asks once more.
     fn forget_hint(&self, generation: u64) {
         let mut k = self.kept();
@@ -707,6 +716,33 @@ async fn nudge_fast(
     failure.map_or(Ok(spoke), Err)
 }
 
+/// How far back "Answer that" reads what they said.
+const ANSWER_NOW_WINDOW_MS: u32 = 90_000;
+
+/// The "Answer that" key: Huginn answers what the other side said last, whether or not the
+/// question gate or the gap would have let it through. `Ok(false)`: nothing to answer or no
+/// transcript. A press while something is being answered fails with `AppError::Busy`.
+pub async fn answer_now(app: AppHandle) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
+        return Err(AppError::Busy);
+    };
+    let generation = state.live_ask.generation();
+    let gather_app = app.clone();
+    let ctx = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, LAST_MINUTES))
+        .await
+        .map_err(|e| AppError::Internal { message: e.to_string() })??;
+    if !ctx.transcript_available {
+        return Ok(false);
+    }
+    let (words, until) = their_new_talk(&ctx.lines, ctx.elapsed_ms.saturating_sub(ANSWER_NOW_WINDOW_MS));
+    if words.is_empty() {
+        return Ok(false);
+    }
+    state.live_ask.note_hint(generation, ctx.elapsed_ms, &words);
+    nudge_fast(&app, ctx, generation, (true, false), words, until).await
+}
+
 /// Huginn looks at the call on his own (the Huginn window asks every 15 s while Auto is on; a
 /// general look runs at most every 90 s; an interview, or a call with Answer questions / Catch asks
 /// on, answers as soon as they ask something).
@@ -1007,6 +1043,16 @@ mod tests {
         assert_eq!(join_knowledge("A", ""), "A");
         assert_eq!(join_knowledge("", "B"), "B");
         assert_eq!(join_knowledge("A", "B"), "A\n\nB");
+    }
+
+    #[test]
+    fn a_hand_asked_answer_starts_the_gap_and_the_same_words_check() {
+        let ask = LiveAsk::default();
+        ask.note_hint(0, 40_000, "Koliko košta paket?");
+        assert!(!ask.hint_due(50_000, "Zašto Rust?"), "inside the gap after a hand-asked answer");
+        assert!(!ask.hint_due(90_000, "koliko košta paket"), "the same words are not answered twice");
+        ask.note_hint(99, 0, "stale");
+        assert!(ask.hint_due(90_000, "Zašto Rust?"), "a stale generation changes nothing");
     }
 
     #[test]

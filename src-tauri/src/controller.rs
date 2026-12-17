@@ -225,6 +225,9 @@ async fn start_kind(
             Ok(()) => note_live_key(settings.live_shortcut.clone()),
             Err(e) => eprintln!("live Huginn shortcut not registered: {e}"),
         }
+        if let Err(e) = shortcut::register_answer_now(app) {
+            eprintln!("answer shortcut not registered: {e}");
+        }
     }
     tray::set_recording(app, true);
     crate::windows::apply_on_top(app);
@@ -364,6 +367,9 @@ async fn stop_session(
     if let Some(live_key) = take_live_key() {
         if let Err(e) = shortcut::unregister(app, &live_key) {
             eprintln!("live Huginn shortcut not unregistered: {e}");
+        }
+        if let Err(e) = shortcut::unregister_answer_now(app) {
+            eprintln!("answer shortcut not unregistered: {e}");
         }
     }
     if kind == SessionKind::InPerson && mode == StopMode::Discard {
