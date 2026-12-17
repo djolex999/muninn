@@ -729,8 +729,8 @@ const LANGUAGES: readonly { value: Language; text: string }[] = [
 
 const CLAUDE_MODELS: { value: string; text: string }[] = [
   { value: "claude-sonnet-5-5", text: "Sonnet 5.5 (balanced)" },
-  { value: "claude-opus-5-5", text: "Opus 5.5 (strongest)" },
-  { value: "claude-haiku-5-5", text: "Haiku 5.5 (fastest)" },
+  { value: "claude-opus-5-5", text: "Opus 5.5 (stronger)" },
+  { value: "claude-fable-5-2", text: "Fable 5.2 (strongest)" },
 ];
 
 const MOMENT_LENGTHS: readonly { value: string; text: string }[] = [
@@ -1000,7 +1000,7 @@ export function Settings() {
         {s.summarizer === "Claude" && (
           <Row
             label="Claude model"
-            hint="Used for summaries and for Huginn during calls. Sonnet is the balanced default; Opus thinks harder and costs more; Haiku is fastest and cheapest (check its Serbian on a real call)."
+            hint="Used for summaries and for Huginn during calls. Sonnet is the balanced default; Opus and Fable think harder and cost more (Fable the most), and answers take a little longer."
             error={errors["claude_model"]}
           >
             <select
