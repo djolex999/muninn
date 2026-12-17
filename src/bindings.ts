@@ -70,6 +70,10 @@ export const commands = {
 	huginnChatState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveChat_Serialize>("huginn_chat_state", undefined, options),
 	/**  Huginn looks at the call on his own (Auto in the Huginn window); true when he said something. */
 	huginnNudge: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("huginn_nudge", undefined, options),
+	/**  The Answer questions / Catch asks switches of this recording. */
+	huginnToggles: (options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("huginn_toggles", undefined, options),
+	/**  Sets both switches for this recording; returns what is now set. */
+	setHuginnToggles: (toggles: LiveToggles, options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("set_huginn_toggles", { toggles }, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -770,6 +774,14 @@ export type LiveStatus = {
 	cost_usd: number | null,
 	/**  Notices so far (oldest first), for a drawer opened after they were sent. */
 	notices: string[],
+};
+
+/**  The Huginn window's two switches for the fast lanes, per recording (spec 2026-12-17). */
+export type LiveToggles = {
+	/**  Answer the other side's questions in any call (interviews always do). */
+	answer_questions: boolean,
+	/**  Note requests and promises aimed at the user as leads for after the call. */
+	catch_asks: boolean,
 };
 
 export type MapCenter = {

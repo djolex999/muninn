@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { commands, events, type ChatTurn, type LiveChat } from "../bindings";
+import { commands, events, type ChatTurn, type LiveChat, type LiveToggles } from "../bindings";
 import { formatClock, useEvent, useRecordingNow } from "../notepad/hooks";
 import { LiveTranscript } from "../notepad/LiveTranscript";
 import { ReferencePanel } from "./ReferencePanel";
@@ -39,6 +39,7 @@ export function HuginnChat() {
   const [showTranscript, setShowTranscript] = useState(() => readFlag(SHOW_KEY));
   const [showReference, setShowReference] = useState(false);
   const [auto, setAuto] = useState(() => readFlag(AUTO_KEY));
+  const [toggles, setToggles] = useState<LiveToggles>({ answer_questions: false, catch_asks: false });
   const rec = useRecordingNow();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pending, setPending] = useState<string | null>(null);
@@ -61,6 +62,12 @@ export function HuginnChat() {
     void commands.huginnChatState().then(
       (st) => {
         if (!cancelled) apply(st);
+      },
+      (e: unknown) => setError(describeError(e)),
+    );
+    void commands.huginnToggles().then(
+      (t) => {
+        if (!cancelled) setToggles(t);
       },
       (e: unknown) => setError(describeError(e)),
     );
@@ -116,6 +123,13 @@ export function HuginnChat() {
     writeFlag(AUTO_KEY, next);
   };
 
+  const flip = (key: keyof LiveToggles) => {
+    commands.setHuginnToggles({ ...toggles, [key]: !toggles[key] }).then(
+      (t) => setToggles(t),
+      (e: unknown) => setError(describeError(e)),
+    );
+  };
+
   // Huginn looks on his own while this window is open during a meeting. What he says arrives
   // as the `liveChat` event; a failed look shows its error once and the next tick tries again.
   useEffect(() => {
@@ -139,6 +153,26 @@ export function HuginnChat() {
             onClick={toggleAuto}
           >
             {auto ? "Auto on" : "Auto off"}
+          </button>
+        )}
+        {recording && auto && (
+          <button
+            className="hg-toggle"
+            aria-pressed={toggles.answer_questions}
+            title="Huginn answers when they ask you something, from your brief, notes and reference"
+            onClick={() => flip("answer_questions")}
+          >
+            {toggles.answer_questions ? "Answers on" : "Answers off"}
+          </button>
+        )}
+        {recording && auto && (
+          <button
+            className="hg-toggle"
+            aria-pressed={toggles.catch_asks}
+            title="Huginn notes requests and promises aimed at you, and offers them as commitments after the call"
+            onClick={() => flip("catch_asks")}
+          >
+            {toggles.catch_asks ? "Asks on" : "Asks off"}
           </button>
         )}
         {recording && (

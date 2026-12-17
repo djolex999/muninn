@@ -64,13 +64,28 @@ pub struct LiveChat {
     pub cost_usd: f64,
 }
 
+/// The Huginn window's two switches for the fast lanes, per recording (spec 2026-12-17).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LiveToggles {
+    /// Answer the other side's questions in any call (interviews always do).
+    pub answer_questions: bool,
+    /// Note requests and promises aimed at the user as leads for after the call.
+    pub catch_asks: bool,
+}
+
 #[derive(Debug, Default)]
 struct Kept {
     items: Vec<LiveItem>,
     chat: Vec<ChatTurn>,
-    /// What Huginn said on his own in a general look (never an interview answer): kept after the
-    /// call as leads for the suggestions step. Apart from `chat`, so chat trimming never drops one.
+    /// What Huginn said on his own in a general look, or caught as an ask in the fast lane (never an
+    /// answer or an interview hint): kept after the call as leads for the suggestions step. Apart
+    /// from `chat`, so chat trimming never drops one.
     nudge_leads: Vec<huginn::NudgeNote>,
+    /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
+    toggles: LiveToggles,
+    /// Start of the newest line the fast lanes have looked at. Apart from `nudged_until_ms`, which
+    /// is how the general look counts its 30 new words: sharing it would starve that look.
+    fast_until_ms: u32,
     /// Start of the newest live line Huginn has already looked at on his own.
     nudged_until_ms: u32,
     /// Session time of Huginn's last look on his own (general mode: one per `NUDGE_EVERY_MS`).
@@ -184,7 +199,7 @@ impl LiveAsk {
         true
     }
 
-    /// Interview mode: whether an answer for `words` may be asked for at `now_ms` (one per
+    /// Interview and fast lanes: whether an answer for `words` may be asked for at `now_ms` (one per
     /// `INTERVIEW_GAP_MS`, never twice for the same words); records it when it may.
     fn hint_due(&self, now_ms: u32, words: &str) -> bool {
         let norm = normalize_words(words);
@@ -212,7 +227,36 @@ impl LiveAsk {
         self.kept().nudged_until_ms
     }
 
-    /// The general-mode nudges of this recording, for saving with its note.
+    pub fn toggles(&self) -> LiveToggles {
+        self.kept().toggles
+    }
+
+    pub fn set_toggles(&self, toggles: LiveToggles) {
+        self.kept().toggles = toggles;
+    }
+
+    fn fast_until_ms(&self) -> u32 {
+        self.kept().fast_until_ms
+    }
+
+    /// A call failed: its words and its gap are free again, so the next tick asks once more.
+    fn forget_hint(&self, generation: u64) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.last_hint_ms = None;
+            k.last_hint_words.clear();
+        }
+    }
+
+    /// Moves the fast lanes' "seen until" mark; a late call from the last recording is ignored.
+    fn mark_fast_seen(&self, generation: u64, until_ms: u32) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.fast_until_ms = k.fast_until_ms.max(until_ms);
+        }
+    }
+
+    /// The general-mode nudges and caught asks of this recording, for saving with its note.
     pub fn nudge_leads(&self) -> Vec<huginn::NudgeNote> {
         self.kept().nudge_leads.clone()
     }
@@ -443,6 +487,30 @@ pub fn has_question(text: &str) -> bool {
     })
 }
 
+/// Phrases that ask for something, in Serbian (Latin, with and without diacritics) or English.
+const ASK_PHRASES: &[&str] = &[
+    "možeš li", "mozes li", "možete li", "mozete li", "molim te", "molim vas", "pošalji", "posalji",
+    "pošaljite", "posaljite", "javi", "javite", "napiši", "napisi", "napišite", "napisite",
+    "proveri", "proverite", "treba da", "trebalo bi da", "poslaću", "poslacu", "javiću", "javicu",
+    "can you", "could you", "would you", "please", "i need you to", "send me", "let me know",
+    "i'll send", "i will send", "i'll let you know",
+];
+
+/// Whether `text` asks for something: any phrase in `ASK_PHRASES` appears anywhere in it as
+/// whole words (non-alphanumeric or the text edge on both sides).
+pub fn has_ask(text: &str) -> bool {
+    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    ASK_PHRASES.iter().any(|phrase| {
+        let p: Vec<char> = phrase.chars().collect();
+        !p.is_empty()
+            && chars.windows(p.len()).enumerate().any(|(i, w)| {
+                w == p.as_slice()
+                    && (i == 0 || !chars[i - 1].is_alphanumeric())
+                    && (i + p.len() == chars.len() || !chars[i + p.len()].is_alphanumeric())
+            })
+    })
+}
+
 fn normalize_words(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -479,8 +547,115 @@ async fn nudge_interview(app: &AppHandle, mut ctx: LiveContext, generation: u64)
     Ok(spoke)
 }
 
+/// Which way one Auto tick goes (spec 2026-12-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    /// An interview title: the candidate hints, whatever the toggles say.
+    Interview,
+    /// Answer and/or ask, as soon as their new words hold a question or an ask.
+    Fast { answer: bool, ask: bool },
+    /// The 90 s look.
+    General,
+}
+
+/// Decides the lane from the title, the toggles and the other side's new words. Pure, so the
+/// wiring in `nudge` is tested here.
+fn pick_lane(title: &str, toggles: LiveToggles, their_words: &str) -> Lane {
+    if huginn::pick_template(title) == huginn::Template::Interview {
+        return Lane::Interview;
+    }
+    let answer = toggles.answer_questions && has_question(their_words);
+    let ask = toggles.catch_asks && has_ask(their_words);
+    if answer || ask {
+        Lane::Fast { answer, ask }
+    } else {
+        Lane::General
+    }
+}
+
+/// Whether a tick's new words count as seen when no model call is made for them: only on the
+/// general lane. A question inside the 20 s gap is not seen yet (it is asked on a later tick), and
+/// with the toggles off the mark still moves, so switching one on never replays old talk.
+fn seen_without_a_call(lane: Lane) -> bool {
+    lane == Lane::General
+}
+
+/// Exactly one invited name means a one on one, where everything they ask is meant for the user.
+/// shortcut: calendar attendees may include the user himself, which would make a real 1:1 two names;
+/// the cost of a wrong guess is a plain ask marked "maybe for you" or the reverse. Check on a real call.
+fn one_on_one(invited: &[String]) -> bool {
+    invited.len() == 1
+}
+
+/// What the fast lanes said, in order, each with its `lead` flag for `record_nudge`: an answer is
+/// never a lead, a caught ask always is. Empty strings are skipped.
+fn fast_said(answer: &str, ask: &str, at_ms: u32) -> Vec<(ChatTurn, bool)> {
+    let turn = |text: &str| ChatTurn { role: ChatRole::Huginn, text: text.to_owned(), at_ms, proactive: true };
+    [(answer, false), (ask, true)].into_iter().filter(|(t, _)| !t.trim().is_empty()).map(|(t, lead)| (turn(t), lead)).collect()
+}
+
+/// Records one fast-lane call (never moves the general mark) and says whether Huginn spoke.
+fn record_fast(live: &LiveAsk, generation: u64, said: Option<(ChatTurn, bool)>, input_tokens: u32, output_tokens: u32) -> bool {
+    let spoke = said.is_some();
+    let (turn, lead) = said.map_or((None, false), |(t, lead)| (Some(t), lead));
+    live.record_nudge(generation, turn, lead, input_tokens, output_tokens, 0);
+    spoke
+}
+
+/// The Answer questions / Catch asks lanes: their new words held a question and/or an ask. An
+/// error in the second call still records the first.
+async fn nudge_fast(
+    app: &AppHandle,
+    ctx: LiveContext,
+    generation: u64,
+    (answer, ask): (bool, bool),
+    words: String,
+    until: u32,
+) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    let mut settings = state.settings_snapshot();
+    if !state.live_ask.reference_applies(&ctx.title) {
+        settings.huginn_reference.clear();
+    }
+    let mut history = state.live_ask.chat_history();
+    let mut spoke = false;
+    let mut failure = None;
+    if answer {
+        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, &words).await {
+            Ok(r) => {
+                let said = fast_said(&r.text, "", ctx.elapsed_ms).into_iter().next();
+                if let Some((t, _)) = &said {
+                    history.push(t.clone());
+                }
+                spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
+            }
+            Err(e) => failure = Some(e),
+        }
+    }
+    if ask {
+        let solo = one_on_one(&ctx.invited);
+        match huginn::live_catch_ask(&settings, &keychain::get_key, &ctx, &history, &words, solo).await {
+            Ok(r) => {
+                let said = fast_said("", &r.text, ctx.elapsed_ms).into_iter().next();
+                spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
+            }
+            Err(e) => failure = failure.or(Some(e)),
+        }
+    }
+    if failure.is_none() {
+        state.live_ask.mark_fast_seen(generation, until);
+    } else {
+        state.live_ask.forget_hint(generation);
+    }
+    if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
+        eprintln!("live chat event: {e}");
+    }
+    failure.map_or(Ok(spoke), Err)
+}
+
 /// Huginn looks at the call on his own (the Huginn window asks every 15 s while Auto is on; a
-/// general look runs at most every 90 s, an interview answers as soon as they ask something).
+/// general look runs at most every 90 s; an interview, or a call with Answer questions / Catch asks
+/// on, answers as soon as they ask something).
 /// Calls Claude only when enough new talk came in and nothing else is being answered. Returns
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
@@ -500,8 +675,19 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
     if !ctx.transcript_available {
         return Ok(false);
     }
-    if huginn::pick_template(&ctx.title) == huginn::Template::Interview {
-        return nudge_interview(&app, ctx, generation).await;
+    let toggles = state.live_ask.toggles();
+    // Looked at on every tick, toggles or not, so the mark never lags behind the call.
+    let (fast_words, fast_until) = their_new_talk(&ctx.lines, state.live_ask.fast_until_ms());
+    match pick_lane(&ctx.title, toggles, &fast_words) {
+        Lane::Interview => return nudge_interview(&app, ctx, generation).await,
+        Lane::Fast { answer, ask } if state.live_ask.hint_due(ctx.elapsed_ms, &fast_words) => {
+            return nudge_fast(&app, ctx, generation, (answer, ask), fast_words, fast_until).await;
+        }
+        lane => {
+            if seen_without_a_call(lane) {
+                state.live_ask.mark_fast_seen(generation, fast_until);
+            }
+        }
     }
     if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);
@@ -657,6 +843,115 @@ mod tests {
         assert!(!has_question("Kakao je dobar."), "kako only as a whole word");
         assert!(!has_question("Whatever, we use Postgres."));
         assert!(!has_question(""));
+    }
+
+    #[test]
+    fn ask_phrases_match_whole_words_in_both_languages() {
+        assert!(has_ask("Djordje, molim te napiši u grupi za sutra"));
+        assert!(has_ask("Mozes li da mi posaljes ponudu"));
+        assert!(has_ask("Javi mi do petka."));
+        assert!(has_ask("Treba da proveriš ugovor"));
+        assert!(has_ask("Poslaću ti ugovor večeras"));
+        assert!(has_ask("Hey, can you send it over"));
+        assert!(has_ask("I need you to check the numbers"));
+        assert!(has_ask("Please loop in Marko"));
+        assert!(has_ask("I'll send the deck tomorrow"));
+        assert!(!has_ask("We were pleased with the demo."));
+        assert!(!has_ask("Javili su se juče."));
+        assert!(!has_ask("Treba dati više vremena"));
+        assert!(!has_ask("Mi smo tim od pet ljudi."));
+        assert!(!has_ask(""));
+    }
+
+    #[test]
+    fn toggles_and_fast_mark_reset_per_recording() {
+        let ask = LiveAsk::default();
+        assert_eq!(ask.toggles(), LiveToggles::default());
+        assert!(!ask.toggles().answer_questions && !ask.toggles().catch_asks);
+        let on = LiveToggles { answer_questions: true, catch_asks: true };
+        ask.set_toggles(on);
+        assert_eq!(ask.toggles(), on);
+        ask.mark_fast_seen(0, 7_000);
+        assert_eq!(ask.fast_until_ms(), 7_000);
+        ask.mark_fast_seen(99, 9_000);
+        assert_eq!(ask.fast_until_ms(), 7_000, "a stale generation does not move the mark");
+        ask.reset();
+        assert_eq!(ask.toggles(), LiveToggles::default());
+        assert_eq!(ask.fast_until_ms(), 0);
+    }
+
+    #[test]
+    fn fast_mark_is_apart_from_the_general_mark() {
+        let ask = LiveAsk::default();
+        ask.mark_fast_seen(0, 5_000);
+        assert_eq!(ask.nudged_until_ms(), 0, "the general look still sees that talk");
+        ask.record_nudge(0, None, false, 1, 1, 0);
+        assert_eq!((ask.nudged_until_ms(), ask.fast_until_ms()), (0, 5_000));
+        assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "a quiet fast call is still counted");
+        ask.mark_seen(0, 8_000);
+        assert_eq!((ask.nudged_until_ms(), ask.fast_until_ms()), (8_000, 5_000));
+    }
+
+    #[test]
+    fn only_the_general_lane_marks_words_seen_without_a_call() {
+        let fast = Lane::Fast { answer: true, ask: false };
+        assert!(seen_without_a_call(Lane::General), "toggles off: the mark keeps up, so switching on replays nothing");
+        assert!(!seen_without_a_call(fast), "a question inside the gap waits for the next tick");
+        assert!(!seen_without_a_call(Lane::Interview));
+    }
+
+    #[test]
+    fn a_failed_call_lets_the_same_words_be_asked_again() {
+        let ask = LiveAsk::default();
+        assert!(ask.hint_due(0, "Kako ste?"));
+        assert!(!ask.hint_due(30_000, "Kako ste?"), "same words");
+        ask.forget_hint(99);
+        assert!(!ask.hint_due(30_000, "Kako ste?"), "a stale generation forgets nothing");
+        ask.forget_hint(0);
+        assert!(ask.hint_due(1_000, "Kako ste?"), "after a failure the words and the gap are free again");
+    }
+
+    #[test]
+    fn toggles_off_take_the_general_lane() {
+        assert_eq!(pick_lane("Sync with Velja", LiveToggles::default(), "Koliko košta?"), Lane::General);
+    }
+
+    #[test]
+    fn answer_toggle_takes_the_fast_lane_outside_an_interview() {
+        let answers = LiveToggles { answer_questions: true, catch_asks: false };
+        assert_eq!(pick_lane("Sync with Velja", answers, "Koliko košta paket?"), Lane::Fast { answer: true, ask: false });
+        assert_eq!(pick_lane("Sync with Velja", answers, "Mi smo tim od pet ljudi."), Lane::General);
+        let asks = LiveToggles { answer_questions: false, catch_asks: true };
+        assert_eq!(pick_lane("Sync with Velja", asks, "Pošalji mi ponudu"), Lane::Fast { answer: false, ask: true });
+        assert_eq!(pick_lane("Sync with Velja", asks, "Koliko košta paket?"), Lane::General, "not an ask, and answers are off");
+    }
+
+    #[test]
+    fn interview_title_ignores_the_toggles() {
+        let both = LiveToggles { answer_questions: true, catch_asks: true };
+        assert_eq!(pick_lane("Interview with Acme", both, "Pošalji mi ponudu. Koliko košta?"), Lane::Interview);
+        assert_eq!(pick_lane("Interview with Acme", LiveToggles::default(), ""), Lane::Interview);
+    }
+
+    #[test]
+    fn asks_are_leads_and_answers_are_not() {
+        let ask = LiveAsk::default();
+        let said = fast_said("Paket je 49 EUR.", "Traže: pošalji ponudu", 5_000);
+        assert_eq!(said.iter().map(|(_, lead)| *lead).collect::<Vec<_>>(), [false, true]);
+        for (turn, lead) in said {
+            ask.record_nudge(0, Some(turn), lead, 1, 1, 0);
+        }
+        assert_eq!(ask.chat_history().len(), 2);
+        assert!(ask.chat_history().iter().all(|t| t.proactive && t.role == ChatRole::Huginn));
+        assert_eq!(ask.nudge_leads(), [huginn::NudgeNote { text: "Traže: pošalji ponudu".to_owned(), at_ms: 5_000 }]);
+        assert!(fast_said("", "", 0).is_empty());
+    }
+
+    #[test]
+    fn one_invited_name_is_a_one_on_one() {
+        assert!(one_on_one(&["Nevena Petrović".to_owned()]));
+        assert!(!one_on_one(&[]));
+        assert!(!one_on_one(&["A".to_owned(), "B".to_owned()]));
     }
 
     #[test]
