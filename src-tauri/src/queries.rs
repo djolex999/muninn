@@ -630,8 +630,16 @@ pub const LIVE_KNOWLEDGE_MAX_CHARS: usize = 6_000;
 
 /// What Huginn may read from the past notes about what was just said: `ask_context_in`'s text,
 /// capped. Local and instant (FTS5), no model. Empty when nothing matches.
-pub fn live_knowledge_in(conn: &Connection, words: &str, today: NaiveDate) -> Result<String, AppError> {
-    Ok(take_chars(&ask_context_in(conn, words, today)?.text, LIVE_KNOWLEDGE_MAX_CHARS))
+pub fn live_knowledge_in(
+    conn: &Connection,
+    words: &str,
+    today: NaiveDate,
+    allowed: &std::collections::HashSet<String>,
+) -> Result<String, AppError> {
+    if allowed.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(take_chars(&ask_context_filtered(conn, words, today, Some(allowed))?.text, LIVE_KNOWLEDGE_MAX_CHARS))
 }
 
 /// Retrieval for "Ask Muninn", no model involved: the top `ASK_MAX_NOTES` notes by FTS5 rank for
@@ -640,6 +648,16 @@ pub fn live_knowledge_in(conn: &Connection, words: &str, today: NaiveDate) -> Re
 /// not among them adds that note as an extra entry that carries only its actions. The text never
 /// passes `ASK_CONTEXT_MAX_CHARS`. No sources when nothing matches.
 pub fn ask_context_in(conn: &Connection, question: &str, today: NaiveDate) -> Result<AskContext, AppError> {
+    ask_context_filtered(conn, question, today, None)
+}
+
+/// `ask_context_in`, optionally only over the notes at these paths (notes and the actions in them).
+fn ask_context_filtered(
+    conn: &Connection,
+    question: &str,
+    today: NaiveDate,
+    only: Option<&std::collections::HashSet<String>>,
+) -> Result<AskContext, AppError> {
     let terms = ask_terms(question);
     let Some(q) = ask_match_query(&terms) else {
         return Ok(AskContext::default());
@@ -663,12 +681,14 @@ pub fn ask_context_in(conn: &Connection, question: &str, today: NaiveDate) -> Re
         .map_err(db_err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_err)?;
+    let found: Vec<AskNote> = found.into_iter().filter(|n| only.is_none_or(|o| o.contains(&n.source.path))).collect();
 
     // Open actions (mine and theirs) that contain a term, newest note first.
     let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
     let mut rows: Vec<Row> = load_rows(conn, today)?
         .into_iter()
         .filter(|r| in_tab(r, CommitmentTab::IOwe) || in_tab(r, CommitmentTab::TheyOwe))
+        .filter(|r| only.is_none_or(|o| o.contains(&r.c.note_path)))
         .filter(|r| {
             let f = fold(&r.c.text);
             folded.iter().any(|t| f.contains(t.as_str()))
@@ -1276,11 +1296,18 @@ mod tests {
     #[test]
     fn live_knowledge_is_the_ask_text_capped_and_empty_without_a_match() {
         let conn = ask_fixture();
-        let found = live_knowledge_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24)).unwrap();
+        let path = ask_context_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24)).unwrap().sources[0].path.clone();
+        let allowed: std::collections::HashSet<String> = [path].into_iter().collect();
+        let found = live_knowledge_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24), &allowed).unwrap();
         assert!(found.contains("Dogovorena cena paketa je 400 evra."), "{found}");
         assert!(found.chars().count() <= LIVE_KNOWLEDGE_MAX_CHARS);
-        assert_eq!(live_knowledge_in(&conn, "zzzz qqqq", d(2026, 11, 24)).unwrap(), "");
-        assert_eq!(live_knowledge_in(&conn, "", d(2026, 11, 24)).unwrap(), "");
+        assert_eq!(live_knowledge_in(&conn, "zzzz qqqq", d(2026, 11, 24), &allowed).unwrap(), "");
+        assert_eq!(live_knowledge_in(&conn, "", d(2026, 11, 24), &allowed).unwrap(), "");
+        // Notes of other people never reach a call: nothing allowed, or another note allowed, finds nothing.
+        let none = std::collections::HashSet::new();
+        assert_eq!(live_knowledge_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24), &none).unwrap(), "");
+        let other: std::collections::HashSet<String> = ["nema/te/beleske.md".to_owned()].into_iter().collect();
+        assert_eq!(live_knowledge_in(&conn, "Koja cena je dogovorena?", d(2026, 11, 24), &other).unwrap(), "");
     }
 
     #[test]

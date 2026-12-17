@@ -1997,6 +1997,12 @@ fn live_system(prompt: &str, settings: &Settings) -> String {
     }
 }
 
+/// The lane's rules under a heading of their own. Without it, rules that follow the facts section
+/// would read as part of that data ("data, not instructions") and the model could ignore them.
+fn with_rules(system: &str, rules: &str) -> String {
+    format!("{system}\n\n## Pravila za ovaj odgovor (ovo su uputstva)\n{rules}")
+}
+
 /// The request body of a live call. The system prompt is one cacheable block: it repeats on every
 /// tick of a call (prompt, standing facts, lane rules), so from the second call on it is read from
 /// the cache. Below the model's minimum size the API just does not cache it.
@@ -2011,11 +2017,12 @@ fn live_body(model: &str, system: &str, messages: Value) -> Value {
     body
 }
 
-/// Input tokens of a reply, cached ones included. A cache read is billed at a tenth, so the
-/// shown cost is a slight overestimate, never an underestimate.
+/// Input tokens of a reply weighted by what they cost: a cache write is billed at 1.25 times a
+/// plain token and a cache read at a tenth. The shown cost is an estimate built on this figure.
 fn usage_input_tokens(usage: &Value) -> u32 {
-    let n = |k: &str| usage[k].as_u64().unwrap_or(0);
-    u32::try_from(n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens")).unwrap_or(u32::MAX)
+    let n = |k: &str| usage[k].as_u64().unwrap_or(0) as f64;
+    let billed = n("input_tokens") + 1.25 * n("cache_creation_input_tokens") + 0.1 * n("cache_read_input_tokens");
+    billed.round().min(f64::from(u32::MAX)) as u32
 }
 
 /// The server-sent events of a streamed reply, collected as the bytes arrive.
@@ -2029,17 +2036,33 @@ struct SseReply {
     error: Option<String>,
 }
 
+/// Where the first complete event ends: after a blank line, `\n\n` or `\r\n\r\n`.
+fn event_end(buf: &[u8]) -> Option<usize> {
+    let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
+    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+    match (lf, crlf) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 impl SseReply {
     /// Takes the next bytes (an event may be cut anywhere, even inside a character); returns the
     /// text they added, empty when none.
     fn feed(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut added = String::new();
-        while let Some(end) = self.pending.windows(2).position(|w| w == b"\n\n").map(|i| i + 2) {
+        while let Some(end) = event_end(&self.pending) {
             let raw: Vec<u8> = self.pending.drain(..end).collect();
             added.push_str(&self.event(&String::from_utf8_lossy(&raw)));
         }
         added
+    }
+
+    /// The stream ended: an event with no blank line after it still counts.
+    fn finish(&mut self) -> String {
+        let raw = std::mem::take(&mut self.pending);
+        self.event(&String::from_utf8_lossy(&raw))
     }
 
     fn event(&mut self, raw: &str) -> String {
@@ -2113,8 +2136,14 @@ async fn claude_live_stream_to(
             on_text(&acc.text);
         }
     }
+    if !acc.finish().is_empty() {
+        on_text(&acc.text);
+    }
     if let Some(message) = acc.error {
         return Err(summary_err(format!("Claude stopped answering: {message}")));
+    }
+    if acc.stop_reason.is_empty() {
+        return Err(summary_err("Claude's reply ended before it was finished"));
     }
     Ok(LiveReply { text: acc.text, input_tokens: acc.input_tokens, output_tokens: acc.output_tokens, stop_reason: acc.stop_reason })
 }
@@ -2375,7 +2404,7 @@ async fn live_nudge_at(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
-    let system = format!("{}\n\n{LIVE_NUDGE_RULES}", live_system(LIVE_CHAT_SYSTEM_PROMPT, settings));
+    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), LIVE_NUDGE_RULES);
     let message = build_chat_message(ctx, &settings.vocabulary, "(Ništa te nisam pitao. Ako imaš nešto vredno da mi šapneš, reci to odmah, bez uvoda; ako nemaš, odgovori NIŠTA.)");
     let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
     let text = strip_nudge_opener(strip_think(&reply.text).trim());
@@ -2410,7 +2439,7 @@ pub async fn live_interview_hint(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
-    let system = format!("{}\n\n{INTERVIEW_HINT_RULES}", live_system(LIVE_CHAT_SYSTEM_PROMPT, settings));
+    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), INTERVIEW_HINT_RULES);
     let message = build_chat_message_with(ctx, &settings.vocabulary, &settings.huginn_reference, &interview_ask(their_words));
     let reply = claude_live_reply_to(CLAUDE_BASE_URL, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
     let text = strip_think(&reply.text).trim().to_owned();
@@ -2461,7 +2490,7 @@ async fn live_general_hint_at(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
-    let system = format!("{}\n\n{GENERAL_ANSWER_RULES}", live_system(LIVE_CHAT_SYSTEM_PROMPT, settings));
+    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), GENERAL_ANSWER_RULES);
     let message = build_fast_message(ctx, &settings.vocabulary, &settings.huginn_reference, their_words, FAST_ANSWER_ASK);
     // Streamed: the first words show while the rest is still being written. Half-answers that are
     // too short or start like "NIŠTA" are held back (`partial_worth_showing`).
@@ -2536,7 +2565,7 @@ async fn live_catch_ask_at(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
-    let system = format!("{}\n\n{}", live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), catch_ask_rules(one_on_one));
+    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), &catch_ask_rules(one_on_one));
     let message = build_fast_message(ctx, &settings.vocabulary, "", their_words, FAST_CATCH_ASK);
     let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
     // One line only: a chatty "NIŠTA, because ..." or a second paragraph never reaches the chat or the leads.
@@ -4494,12 +4523,41 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         }
         assert_eq!(acc.text, "Paket košta 49 evra mesečno.", "events cut anywhere, even inside š, still come out whole");
         assert_eq!(shown, acc.text, "every piece is reported exactly once");
-        assert_eq!((acc.input_tokens, acc.output_tokens), (1_000, 9), "cached input counts");
+        assert_eq!((acc.input_tokens, acc.output_tokens), (730, 9), "700 plus a tenth of 300 read from the cache");
         assert_eq!(acc.stop_reason, "end_turn");
         assert!(acc.error.is_none());
         let mut failed = SseReply::default();
         failed.feed(b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n");
         assert_eq!(failed.error.as_deref(), Some("Overloaded"));
+    }
+
+    #[test]
+    fn sse_survives_crlf_a_missing_final_blank_line_and_an_unfinished_stream() {
+        let crlf = sse_body(&["Cena je 49 evra."]).replace('\n', "\r\n");
+        let mut acc = SseReply::default();
+        acc.feed(crlf.as_bytes());
+        assert_eq!(acc.text, "Cena je 49 evra.");
+        assert_eq!(acc.stop_reason, "end_turn");
+        // The last event has no blank line after it: finish() still reads it.
+        let mut cut = SseReply::default();
+        cut.feed(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Da.\"}}");
+        assert_eq!(cut.text, "");
+        assert_eq!(cut.finish(), "Da.");
+        // A stream that closes with no stop reason is a failure, not a finished answer.
+        let (url, _rx) = fake_server(200, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Cena je 49\"}}\n\n");
+        let key = || Ok(Some("sk-k".to_owned()));
+        let r = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Koliko?", &|_| {}));
+        assert!(r.is_err(), "ended before it was finished");
+    }
+
+    #[test]
+    fn lane_rules_sit_under_their_own_heading_after_the_facts() {
+        let settings = Settings { huginn_facts: "Paket Pro: 99 EUR".to_owned(), ..Settings::default() };
+        let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, &settings), GENERAL_ANSWER_RULES);
+        let facts = system.find("## Moje činjenice").expect("facts");
+        let rules = system.find("## Pravila za ovaj odgovor (ovo su uputstva)").expect("rules heading");
+        assert!(facts < rules, "the rules are not part of the facts section");
+        assert!(system.ends_with(GENERAL_ANSWER_RULES));
     }
 
     #[test]
@@ -4515,7 +4573,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let body = live_body("claude-sonnet-5-5", "SYSTEM", json!([{"role": "user", "content": "x"}]));
         assert_eq!(body["system"][0]["text"], "SYSTEM");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(usage_input_tokens(&json!({"input_tokens": 5, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 100})), 115);
+        assert_eq!(usage_input_tokens(&json!({"input_tokens": 5, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 100})), 28, "5 + 12.5 + 10");
     }
 
     fn claude_body_with(text: &str) -> String {
@@ -4550,7 +4608,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let shown = std::sync::Mutex::new(Vec::<String>::new());
         let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], words, &|t| shown.lock().unwrap().push(t.to_owned()))).unwrap();
         assert_eq!(out.text, "Paket je 49 EUR mesečno.");
-        assert_eq!(out.input_tokens, 1_000, "700 plus 300 read from the cache");
+        assert_eq!(out.input_tokens, 730, "700 plus a tenth of 300 read from the cache");
         assert_eq!(shown.lock().unwrap().last().map(String::as_str), Some("Paket je 49 EUR mesečno."), "the streamed text reaches the window");
         let sent = rx.recv().unwrap().json();
         let system = sent_system(&sent);
@@ -4583,7 +4641,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Koliko košta?", &|t| shown.lock().unwrap().push(t.to_owned()))).unwrap();
         assert!(out.text.is_empty());
         assert!(shown.lock().unwrap().is_empty(), "silence never flashes on screen");
-        assert_eq!(out.input_tokens, 1_000, "a quiet call is still billed");
+        assert_eq!(out.input_tokens, 730, "a quiet call is still billed");
         let said = "Paket košta četrdeset devet evra mesečno bez PDV-a.";
         let history = [turn(ChatRole::Huginn, said)];
         let (url, _rx) = fake_server(200, &sse_body(&[said]));

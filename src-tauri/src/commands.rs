@@ -859,6 +859,14 @@ pub fn set_huginn_toggles(state: State<'_, AppState>, toggles: crate::live::ask:
     state.live_ask.toggles()
 }
 
+/// The Huginn window tells Rust whether Auto is on, so a new line from the other side only starts
+/// a look while it is.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_auto(state: State<'_, AppState>, on: bool) {
+    state.live_ask.set_auto(on);
+}
+
 /// The chat so far (a window opened mid-call restores it).
 #[tauri::command]
 #[specta::specta]

@@ -276,6 +276,7 @@ impl Settings {
             ("save moment", self.moment_shortcut.as_str()),
             ("marked moment", shortcut::MOMENT_SHORTCUT),
             ("Ask Huginn", self.live_shortcut.as_str()),
+            ("Answer that", shortcut::ANSWER_SHORTCUT),
         ];
         for (i, (name_a, a)) in all.iter().enumerate() {
             for (name_b, b) in &all[i + 1..] {
@@ -822,6 +823,13 @@ mod tests {
         assert!(matches!(with("CmdOrCtrl+M"), Err(AppError::Settings { .. })), "clashes with marked moment");
         let idea = Settings::default().idea_shortcut;
         assert!(matches!(with(&idea), Err(AppError::Settings { .. })), "clashes with idea");
+    }
+
+    #[test]
+    fn no_shortcut_may_take_the_answer_that_key() {
+        let taken = Settings { idea_shortcut: crate::shortcut::ANSWER_SHORTCUT.to_owned(), ..Settings::default() };
+        assert!(taken.normalize().is_err(), "the fixed Answer that key is not for another action");
+        assert!(Settings::default().normalize().is_ok());
     }
 
     #[test]

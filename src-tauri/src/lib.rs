@@ -94,6 +94,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::huginn_nudge,
             commands::huginn_toggles,
             commands::set_huginn_toggles,
+            commands::set_huginn_auto,
             commands::models_status,
             commands::download_models,
             commands::cancel_download,

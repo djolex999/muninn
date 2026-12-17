@@ -88,6 +88,10 @@ struct Kept {
     nudge_leads: Vec<huginn::NudgeNote>,
     /// The half-written answer of the fast lane that is streaming now.
     streaming: Option<String>,
+    /// The chat question being answered now, kept so a streamed chunk's event does not wipe it.
+    pending_chat: Option<String>,
+    /// Auto is on in the Huginn window (the window tells Rust; a new recording starts off).
+    auto: bool,
     /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
     toggles: LiveToggles,
     /// Start of the newest line the fast lanes have looked at. Apart from `nudged_until_ms`, which
@@ -233,6 +237,25 @@ impl LiveAsk {
 
     fn nudged_until_ms(&self) -> u32 {
         self.kept().nudged_until_ms
+    }
+
+    pub fn auto(&self) -> bool {
+        self.kept().auto
+    }
+
+    pub fn set_auto(&self, on: bool) {
+        self.kept().auto = on;
+    }
+
+    fn set_pending_chat(&self, text: Option<String>) {
+        self.kept().pending_chat = text;
+    }
+
+    /// The window's state with the chat question still being answered, for events that are about
+    /// something else (a streamed chunk) and must not wipe it.
+    pub fn chat_state_now(&self, model: &str) -> LiveChat {
+        let pending = self.kept().pending_chat.clone();
+        self.chat_state(model, pending, None)
     }
 
     pub fn toggles(&self) -> LiveToggles {
@@ -403,12 +426,36 @@ fn join_knowledge(base: &str, found: &str) -> String {
     }
 }
 
-/// Searches all past notes for `words` and adds what it finds to `ctx.knowledge`. A failed search
+/// The past notes a live search may read: the brief's related notes, and every meeting the invited
+/// people were in. Never the rest: a price agreed with one client must not reach another's call.
+/// With no calendar event and no brief nothing is allowed, so nothing is searched.
+fn notes_of_this_call(
+    conn: &rusqlite::Connection,
+    brief_paths: &[String],
+    invited: &[String],
+    today: chrono::NaiveDate,
+) -> std::collections::HashSet<String> {
+    let mut allowed: std::collections::HashSet<String> = brief_paths.iter().cloned().collect();
+    for name in invited {
+        match crate::queries::person_in(conn, name, today) {
+            Ok(person) => allowed.extend(person.meetings.into_iter().map(|m| m.path)),
+            Err(e) => eprintln!("live Huginn: notes of {name} not listed: {e}"),
+        }
+    }
+    allowed
+}
+
+/// Searches the past notes of this call's people for `words` and adds what it finds to `ctx.knowledge`. A failed search
 /// leaves the context as it was: Huginn answers with less, never not at all.
 async fn with_found_notes(app: &AppHandle, mut ctx: LiveContext, words: &str) -> LiveContext {
     let (app2, words2) = (app.clone(), words.to_owned());
+    let brief_paths: Vec<String> = ctx.brief.iter().flat_map(|b| b.notes.iter().map(|n| n.path.clone())).collect();
+    let invited = ctx.invited.clone();
     let found = tauri::async_runtime::spawn_blocking(move || {
-        crate::queries::live_knowledge_in(&crate::queries::open_index(&app2)?, &words2, crate::queries::belgrade_today())
+        let conn = crate::queries::open_index(&app2)?;
+        let today = crate::queries::belgrade_today();
+        let allowed = notes_of_this_call(&conn, &brief_paths, &invited, today);
+        crate::queries::live_knowledge_in(&conn, &words2, today, &allowed)
     })
     .await
     .map_err(|e| AppError::Internal { message: e.to_string() })
@@ -480,6 +527,7 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
     };
     let model = state.settings_snapshot().claude_model;
     let emit = |pending: Option<String>, error: Option<String>| {
+        state.live_ask.set_pending_chat(pending.clone());
         if let Err(e) = state.live_ask.chat_state(&model, pending, error).emit(&app) {
             eprintln!("live chat event: {e}");
         }
@@ -701,7 +749,7 @@ async fn nudge_fast(
     let (emit_app, model) = (app.clone(), settings.claude_model.clone());
     let show_partial = move |text: &str| {
         live.set_streaming(generation, Some(text.to_owned()));
-        if let Err(e) = live.chat_state(&model, None, None).emit(&emit_app) {
+        if let Err(e) = live.chat_state_now(&model).emit(&emit_app) {
             eprintln!("live chat event: {e}");
         }
     };
@@ -713,6 +761,10 @@ async fn nudge_fast(
                     history.push(t.clone());
                 }
                 spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
+                // The answer is final now: show it before the slower ask call, if there is one.
+                if let Err(e) = state.live_ask.chat_state_now(&settings.claude_model).emit(app) {
+                    eprintln!("live chat event: {e}");
+                }
             }
             Err(e) => failure = Some(e),
         }
@@ -778,8 +830,8 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
 
 /// Whether a new line from the other side should start a look at once, ahead of the 15 s tick:
 /// when a fast lane is switched on, or in an interview (which answers whatever the toggles say).
-fn line_trigger_wanted(toggles: LiveToggles, title: &str) -> bool {
-    toggles.answer_questions || toggles.catch_asks || huginn::pick_template(title) == huginn::Template::Interview
+fn line_trigger_wanted(auto: bool, toggles: LiveToggles, title: &str) -> bool {
+    auto && (toggles.answer_questions || toggles.catch_asks || huginn::pick_template(title) == huginn::Template::Interview)
 }
 
 /// A new final line from the other side landed (called from the live worker's thread). Starts the
@@ -792,7 +844,7 @@ pub fn on_their_line(app: &AppHandle) {
         Err(_) => None,
     };
     let Some(title) = title else { return };
-    if !line_trigger_wanted(state.live_ask.toggles(), &title) {
+    if !line_trigger_wanted(state.live_ask.auto(), state.live_ask.toggles(), &title) {
         return;
     }
     if app.get_webview_window(crate::windows::AppWindow::Huginn.label()).is_none() {
@@ -1108,6 +1160,19 @@ mod tests {
     }
 
     #[test]
+    fn auto_and_the_pending_question_are_kept_per_recording_and_survive_a_streamed_chunk() {
+        let ask = LiveAsk::default();
+        assert!(!ask.auto(), "a new recording starts with Auto unknown, so quiet");
+        ask.set_auto(true);
+        assert!(ask.auto());
+        ask.set_pending_chat(Some("Šta misliš?".to_owned()));
+        assert_eq!(ask.chat_state_now("claude-sonnet-5-5").pending.as_deref(), Some("Šta misliš?"));
+        ask.reset();
+        assert!(!ask.auto());
+        assert_eq!(ask.chat_state_now("claude-sonnet-5-5").pending, None);
+    }
+
+    #[test]
     fn a_hand_asked_answer_starts_the_gap_and_the_same_words_check() {
         let ask = LiveAsk::default();
         ask.note_hint(0, 40_000, "Koliko košta paket?");
@@ -1120,10 +1185,13 @@ mod tests {
     #[test]
     fn a_new_line_starts_a_look_only_when_a_lane_is_on_or_in_an_interview() {
         let off = LiveToggles::default();
-        assert!(!line_trigger_wanted(off, "Sync with Velja"));
-        assert!(line_trigger_wanted(LiveToggles { answer_questions: true, catch_asks: false }, "Sync with Velja"));
-        assert!(line_trigger_wanted(LiveToggles { answer_questions: false, catch_asks: true }, "Sync with Velja"));
-        assert!(line_trigger_wanted(off, "Interview with Acme"));
+        let answers = LiveToggles { answer_questions: true, catch_asks: false };
+        assert!(!line_trigger_wanted(true, off, "Sync with Velja"));
+        assert!(line_trigger_wanted(true, answers, "Sync with Velja"));
+        assert!(line_trigger_wanted(true, LiveToggles { answer_questions: false, catch_asks: true }, "Sync with Velja"));
+        assert!(line_trigger_wanted(true, off, "Interview with Acme"));
+        assert!(!line_trigger_wanted(false, answers, "Sync with Velja"), "Auto off: quiet");
+        assert!(!line_trigger_wanted(false, off, "Interview with Acme"), "Auto off: quiet, interviews too");
     }
 
     #[test]

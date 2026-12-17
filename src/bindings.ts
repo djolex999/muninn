@@ -74,6 +74,11 @@ export const commands = {
 	huginnToggles: (options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("huginn_toggles", undefined, options),
 	/**  Sets both switches for this recording; returns what is now set. */
 	setHuginnToggles: (toggles: LiveToggles, options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("set_huginn_toggles", { toggles }, options),
+	/**
+	 *  The Huginn window tells Rust whether Auto is on, so a new line from the other side only starts
+	 *  a look while it is.
+	 */
+	setHuginnAuto: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_huginn_auto", { on }, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),

@@ -123,14 +123,27 @@ export function HuginnChat() {
     const next = !auto;
     setAuto(next);
     writeFlag(AUTO_KEY, next);
-    // Auto off means Huginn stays quiet: Rust starts the lanes on a new line, so switch them off too.
-    if (!next) {
-      commands.setHuginnToggles({ answer_questions: false, catch_asks: false }).then(
-        (t) => setToggles(t),
+  };
+
+  // Rust starts a look on each new line from them, so it must know whether Auto is on. A new
+  // recording starts with Auto unknown there (quiet), so tell it again; Auto off also switches
+  // both lanes off.
+  useEffect(() => {
+    if (!recording) return;
+    let cancelled = false;
+    void commands
+      .setHuginnAuto(auto)
+      .then(() => (auto ? commands.huginnToggles() : commands.setHuginnToggles({ answer_questions: false, catch_asks: false })))
+      .then(
+        (t) => {
+          if (!cancelled) setToggles(t);
+        },
         (e: unknown) => setError(describeError(e)),
       );
-    }
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [recording, auto]);
 
   const flip = (key: keyof LiveToggles) => {
     commands.setHuginnToggles({ ...toggles, [key]: !toggles[key] }).then(
