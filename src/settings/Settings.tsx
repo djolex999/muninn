@@ -727,6 +727,12 @@ const LANGUAGES: readonly { value: Language; text: string }[] = [
   { value: "Auto", text: "Auto" },
 ];
 
+const CLAUDE_MODELS: { value: string; text: string }[] = [
+  { value: "claude-sonnet-5-5", text: "Sonnet 5.5 (balanced)" },
+  { value: "claude-opus-5-5", text: "Opus 5.5 (strongest)" },
+  { value: "claude-haiku-5-5", text: "Haiku 5.5 (fastest)" },
+];
+
 const MOMENT_LENGTHS: readonly { value: string; text: string }[] = [
   { value: "60", text: "60 s" },
   { value: "90", text: "90 s" },
@@ -991,6 +997,27 @@ export function Settings() {
           {errors["summarizer"] !== undefined && <span className="st-row__error">{errors["summarizer"]}</span>}
         </fieldset>
         <ClaudeKeyRow />
+        {s.summarizer === "Claude" && (
+          <Row
+            label="Claude model"
+            hint="Used for summaries and for Huginn during calls. Sonnet is the balanced default; Opus thinks harder and costs more; Haiku is fastest and cheapest (check its Serbian on a real call)."
+            error={errors["claude_model"]}
+          >
+            <select
+              className="st-select"
+              aria-label="Claude model"
+              value={s.claude_model}
+              onChange={(e) => void commit("claude_model", { claude_model: e.target.value })}
+            >
+              {CLAUDE_MODELS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.text}
+                </option>
+              ))}
+              {!CLAUDE_MODELS.some((o) => o.value === s.claude_model) && <option value={s.claude_model}>{s.claude_model}</option>}
+            </select>
+          </Row>
+        )}
         {s.summarizer === "Ollama" && (
           <>
             <Row label="Ollama model" error={errors["ollama_model"]}>

@@ -90,6 +90,15 @@ struct Kept {
     streaming: Option<String>,
     /// The chat question being answered now, kept so a streamed chunk's event does not wipe it.
     pending_chat: Option<String>,
+    /// When the calendar event of this meeting ends (unix seconds): `None` not looked up yet,
+    /// `Some(None)` looked up, no event. Looked up again near the end (it may have been extended).
+    event_end_ts: Option<Option<i64>>,
+    /// When (unix seconds) the event end was last looked up successfully.
+    event_looked_at: i64,
+    /// The wrap-up was given (once per recording).
+    wrapped_up: bool,
+    /// Wrap-up attempts so far: a failed one is tried once more on a later tick.
+    wrap_up_tries: u8,
     /// Auto is on in the Huginn window (the window tells Rust; a new recording starts off).
     auto: bool,
     /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
@@ -237,6 +246,38 @@ impl LiveAsk {
 
     fn nudged_until_ms(&self) -> u32 {
         self.kept().nudged_until_ms
+    }
+
+    fn event_end(&self) -> (Option<Option<i64>>, i64) {
+        let k = self.kept();
+        (k.event_end_ts, k.event_looked_at)
+    }
+
+    fn set_event_end(&self, generation: u64, end_ts: Option<i64>, looked_at: i64) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.event_end_ts = Some(end_ts);
+            k.event_looked_at = looked_at;
+        }
+    }
+
+    /// True while the wrap-up is still mine to give: not given yet and tried fewer than twice.
+    /// Counts the attempt.
+    fn claim_wrap_up(&self, generation: u64) -> bool {
+        let mut k = self.kept();
+        if k.generation != generation || k.wrapped_up || k.wrap_up_tries >= WRAP_UP_TRIES {
+            return false;
+        }
+        k.wrap_up_tries += 1;
+        true
+    }
+
+    /// The wrap-up went through (even if it had nothing to say): no more attempts.
+    fn wrap_up_done(&self, generation: u64) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.wrapped_up = true;
+        }
     }
 
     pub fn auto(&self) -> bool {
@@ -737,6 +778,10 @@ async fn nudge_fast(
     until: u32,
 ) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
+    let started = std::time::Instant::now();
+    // For tuning on a real call: how old the newest line of theirs was when the call went out
+    // (recording time, so it includes the transcription lag), and how long the answer took.
+    let lag_ms = ctx.elapsed_ms.saturating_sub(until);
     let mut settings = state.settings_snapshot();
     if !state.live_ask.reference_applies(&ctx.title) {
         settings.huginn_reference.clear();
@@ -779,6 +824,10 @@ async fn nudge_fast(
             Err(e) => failure = failure.or(Some(e)),
         }
     }
+    eprintln!(
+        "live Huginn timing: newest line of theirs started {lag_ms} ms before the call; search and answer took {} ms (answer {answer}, ask {ask}, spoke {spoke})",
+        started.elapsed().as_millis()
+    );
     // A streamed answer that came to nothing (silence, a repeat, an error) must not stay on screen.
     state.live_ask.set_streaming(generation, None);
     if failure.is_none() {
@@ -826,6 +875,95 @@ pub async fn answer_now(app: AppHandle) -> Result<bool, AppError> {
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
     nudge_with(app, false).await
+}
+
+/// The wrap-up comes this long before the calendar event ends.
+const WRAP_UP_BEFORE_SECS: i64 = 5 * 60;
+/// A failed wrap-up is tried once more on a later tick.
+const WRAP_UP_TRIES: u8 = 2;
+/// Within this long of the known end the event is looked up again (it may have been extended),
+/// at most once a minute.
+const END_RECHECK_FROM_SECS: i64 = 15 * 60;
+const END_RECHECK_EVERY_SECS: i64 = 60;
+/// ...and only for a call that has substance: at least this much has been recorded.
+const WRAP_UP_MIN_ELAPSED_MS: u32 = 5 * 60_000;
+/// How much of the call the wrap-up reads (minutes; a call is never longer than this in practice).
+const WRAP_UP_MINUTES: u32 = 180;
+
+/// Whether it is time for the wrap-up: the event ends within `WRAP_UP_BEFORE_SECS`, has not ended
+/// more than ten minutes ago (a call that overran is wrapped up anyway), and the recording has
+/// substance. Pure, so the timing is tested.
+fn wrap_up_due(now_ts: i64, end_ts: i64, elapsed_ms: u32) -> bool {
+    elapsed_ms >= WRAP_UP_MIN_ELAPSED_MS && now_ts >= end_ts - WRAP_UP_BEFORE_SECS && now_ts <= end_ts + 600
+}
+
+/// The id of the running meeting recording (`None`: none runs).
+fn meeting_session_id(state: &AppState) -> Option<u32> {
+    let rec = state.recording.lock().ok()?;
+    rec.as_ref().filter(|a| a.kind() == SessionKind::Meeting).map(|a| a.id())
+}
+
+/// Whether the event end must be looked up (again): never looked up, or the known end is near and
+/// the last look is over a minute old (the event may have been extended). A call with no event
+/// is not asked again. Pure.
+fn end_needs_lookup(cached: Option<Option<i64>>, looked_at: i64, now: i64) -> bool {
+    match cached {
+        None => true,
+        Some(None) => false,
+        Some(Some(end)) => now >= end - END_RECHECK_FROM_SECS && now - looked_at >= END_RECHECK_EVERY_SECS,
+    }
+}
+
+/// When the calendar event of this meeting ends (EventKit may take a moment, so off the async
+/// thread). `None`: no event. A failed lookup is never remembered as "no event", and an event that
+/// is no longer found (moved) keeps its last known end.
+async fn event_end_ts(app: &AppHandle, generation: u64) -> Option<i64> {
+    let state = app.state::<AppState>();
+    let now = chrono::Utc::now().timestamp();
+    let (cached, looked_at) = state.live_ask.event_end();
+    if !end_needs_lookup(cached, looked_at, now) {
+        return cached.flatten();
+    }
+    let session_id = meeting_session_id(&state)?;
+    let looked = tauri::async_runtime::spawn_blocking(move || -> Result<Option<i64>, ()> {
+        let Some(event_id) = crate::controller::peek_event(session_id) else {
+            return Ok(None);
+        };
+        let events = crate::calendar::fetch_events(now - 6 * 3600, now + 6 * 3600).map_err(|_| ())?;
+        Ok(events.into_iter().find(|e| e.id == event_id).map(|e| e.end_ts))
+    })
+    .await;
+    match looked {
+        Ok(Ok(None)) if matches!(cached, Some(Some(_))) => cached.flatten(),
+        Ok(Ok(end)) => {
+            state.live_ask.set_event_end(generation, end, now);
+            end
+        }
+        _ => cached.flatten(),
+    }
+}
+
+/// Huginn's last word, a few minutes before the event ends: what is still open in the whole call.
+/// Once per recording; a failed call is not retried (the user can ask in the chat).
+async fn nudge_wrap_up(app: &AppHandle, generation: u64) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    let gather_app = app.clone();
+    let ctx = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, WRAP_UP_MINUTES))
+        .await
+        .map_err(|e| AppError::Internal { message: e.to_string() })??;
+    let settings = state.settings_snapshot();
+    let history = state.live_ask.chat_history();
+    let r = huginn::live_wrap_up(&settings, &keychain::get_key, &ctx, &history).await?;
+    state.live_ask.wrap_up_done(generation);
+    let said = (!r.text.is_empty())
+        .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
+    let spoke = said.is_some();
+    // A lead: "promise without a date" is what the after-call suggestions are for.
+    state.live_ask.record_nudge(generation, said, true, r.input_tokens, r.output_tokens, 0);
+    if let Err(e) = state.live_ask.chat_state_now(&settings.claude_model).emit(app) {
+        eprintln!("live chat event: {e}");
+    }
+    Ok(spoke)
 }
 
 /// Whether a new line from the other side should start a look at once, ahead of the 15 s tick:
@@ -880,6 +1018,7 @@ async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
     // Looked at on every tick, toggles or not, so the mark never lags behind the call.
     let (fast_words, fast_until) = their_new_talk(&ctx.lines, state.live_ask.fast_until_ms());
     match pick_lane(&ctx.title, toggles, &fast_words) {
+        // Interviews get hints, not a debrief: no wrap-up for them, on purpose.
         Lane::Interview => return nudge_interview(&app, ctx, generation).await,
         Lane::Fast { answer, ask } if state.live_ask.hint_due(ctx.elapsed_ms, &fast_words) => {
             return nudge_fast(&app, ctx, generation, (answer, ask), fast_words, fast_until).await;
@@ -892,6 +1031,16 @@ async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
     }
     if fast_only {
         return Ok(false);
+    }
+    // Five minutes before the event ends, once: what is still open in the whole call.
+    // The event is looked up only once the call has substance, so the lookup never beats the start
+    // path that remembers which event this recording belongs to.
+    if ctx.elapsed_ms >= WRAP_UP_MIN_ELAPSED_MS {
+        if let Some(end_ts) = event_end_ts(&app, generation).await {
+            if wrap_up_due(chrono::Utc::now().timestamp(), end_ts, ctx.elapsed_ms) && state.live_ask.claim_wrap_up(generation) {
+                return nudge_wrap_up(&app, generation).await;
+            }
+        }
     }
     if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);
@@ -1180,6 +1329,48 @@ mod tests {
         assert!(!ask.hint_due(90_000, "koliko košta paket"), "the same words are not answered twice");
         ask.note_hint(99, 0, "stale");
         assert!(ask.hint_due(90_000, "Zašto Rust?"), "a stale generation changes nothing");
+    }
+
+    #[test]
+    fn the_wrap_up_comes_five_minutes_before_the_end_for_a_call_with_substance() {
+        let end = 10_000;
+        let long = 20 * 60_000;
+        assert!(!wrap_up_due(end - 301, end, long), "more than five minutes left");
+        assert!(wrap_up_due(end - 300, end, long));
+        assert!(wrap_up_due(end + 600, end, long), "an overrun is still wrapped up");
+        assert!(!wrap_up_due(end + 601, end, long), "long after the event: not now");
+        assert!(!wrap_up_due(end - 100, end, 4 * 60_000), "a four-minute call has nothing to wrap up");
+    }
+
+    #[test]
+    fn the_wrap_up_is_claimed_once_per_recording_and_the_event_end_is_looked_up_once() {
+        let ask = LiveAsk::default();
+        assert_eq!(ask.event_end(), (None, 0), "not looked up yet");
+        ask.set_event_end(0, None, 100);
+        assert_eq!(ask.event_end(), (Some(None), 100), "looked up: no event");
+        ask.set_event_end(99, Some(5), 200);
+        assert_eq!(ask.event_end(), (Some(None), 100), "a stale generation changes nothing");
+        assert!(ask.claim_wrap_up(0));
+        assert!(ask.claim_wrap_up(0), "a failed attempt is tried once more");
+        assert!(!ask.claim_wrap_up(0), "but not a third time");
+        assert!(!ask.claim_wrap_up(99), "never for another recording's generation");
+        ask.reset();
+        assert_eq!(ask.event_end(), (None, 0));
+        let g = ask.generation();
+        assert!(ask.claim_wrap_up(g), "a new recording gets its own wrap-up");
+        ask.wrap_up_done(g);
+        assert!(!ask.claim_wrap_up(g), "given once, never again");
+    }
+
+    #[test]
+    fn the_event_end_is_looked_up_again_near_the_end_only() {
+        assert!(end_needs_lookup(None, 0, 1_000), "never looked up");
+        assert!(!end_needs_lookup(Some(None), 0, 1_000), "no event: not asked again");
+        let end = 10_000;
+        assert!(!end_needs_lookup(Some(Some(end)), 0, end - 901), "far from the end: keep what we know");
+        assert!(end_needs_lookup(Some(Some(end)), 0, end - 900), "within 15 minutes of the end: look again");
+        assert!(!end_needs_lookup(Some(Some(end)), end - 880, end - 850), "but at most once a minute");
+        assert!(end_needs_lookup(Some(Some(end)), end - 880, end - 800));
     }
 
     #[test]
