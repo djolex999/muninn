@@ -121,6 +121,13 @@ export function HuginnChat() {
     const next = !auto;
     setAuto(next);
     writeFlag(AUTO_KEY, next);
+    // Auto off means Huginn stays quiet: Rust starts the lanes on a new line, so switch them off too.
+    if (!next) {
+      commands.setHuginnToggles({ answer_questions: false, catch_asks: false }).then(
+        (t) => setToggles(t),
+        (e: unknown) => setError(describeError(e)),
+      );
+    }
   };
 
   const flip = (key: keyof LiveToggles) => {

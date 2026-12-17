@@ -749,6 +749,41 @@ pub async fn answer_now(app: AppHandle) -> Result<bool, AppError> {
 /// Calls Claude only when enough new talk came in and nothing else is being answered. Returns
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
+    nudge_with(app, false).await
+}
+
+/// Whether a new line from the other side should start a look at once, ahead of the 15 s tick:
+/// when a fast lane is switched on, or in an interview (which answers whatever the toggles say).
+fn line_trigger_wanted(toggles: LiveToggles, title: &str) -> bool {
+    toggles.answer_questions || toggles.catch_asks || huginn::pick_template(title) == huginn::Template::Interview
+}
+
+/// A new final line from the other side landed (called from the live worker's thread). Starts the
+/// fast lanes without waiting for the tick; never the 90 s general look. Only while the Huginn
+/// window is open, like the tick, and only when the lanes are on: same cost rules as the tick.
+pub fn on_their_line(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let title = match state.recording.lock() {
+        Ok(rec) => rec.as_ref().filter(|a| a.kind() == SessionKind::Meeting).map(|a| a.title().to_owned()),
+        Err(_) => None,
+    };
+    let Some(title) = title else { return };
+    if !line_trigger_wanted(state.live_ask.toggles(), &title) {
+        return;
+    }
+    if app.get_webview_window(crate::windows::AppWindow::Huginn.label()).is_none() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = nudge_with(app, true).await {
+            eprintln!("live Huginn (on line): {e}");
+        }
+    });
+}
+
+/// `nudge`, or with `fast_only` just the lanes that answer what they said (no general look).
+async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
     let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
         return Ok(false);
@@ -778,6 +813,9 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
                 state.live_ask.mark_fast_seen(generation, fast_until);
             }
         }
+    }
+    if fast_only {
+        return Ok(false);
     }
     if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);
@@ -1053,6 +1091,15 @@ mod tests {
         assert!(!ask.hint_due(90_000, "koliko košta paket"), "the same words are not answered twice");
         ask.note_hint(99, 0, "stale");
         assert!(ask.hint_due(90_000, "Zašto Rust?"), "a stale generation changes nothing");
+    }
+
+    #[test]
+    fn a_new_line_starts_a_look_only_when_a_lane_is_on_or_in_an_interview() {
+        let off = LiveToggles::default();
+        assert!(!line_trigger_wanted(off, "Sync with Velja"));
+        assert!(line_trigger_wanted(LiveToggles { answer_questions: true, catch_asks: false }, "Sync with Velja"));
+        assert!(line_trigger_wanted(LiveToggles { answer_questions: false, catch_asks: true }, "Sync with Velja"));
+        assert!(line_trigger_wanted(off, "Interview with Acme"));
     }
 
     #[test]
