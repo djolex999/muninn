@@ -130,3 +130,4 @@
 - [ ] PR for claude/huginn-polish after #13 and #14 merge
 - [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
 - [ ] Next upgrades, ranked: open-items wrap-up before the event ends (M), fast model lane (S, measure Haiku Serbian in live/replay.rs first), per-person memory (S), after-call one click to Reminders (S-M), talk-share whisper (S, needs a toggle)
+- [ ] Eval which Claude model Huginn and summaries should use (Sonnet default; Opus/Haiku via the new Settings picker), later, on real calls; no model change before that
