@@ -443,6 +443,30 @@ pub fn has_question(text: &str) -> bool {
     })
 }
 
+/// Phrases that ask for something, in Serbian (Latin, with and without diacritics) or English.
+const ASK_PHRASES: &[&str] = &[
+    "možeš li", "mozes li", "možete li", "mozete li", "molim te", "molim vas", "pošalji", "posalji",
+    "pošaljite", "posaljite", "javi", "javite", "napiši", "napisi", "napišite", "napisite",
+    "proveri", "proverite", "treba da", "trebalo bi da", "poslaću", "poslacu", "javiću", "javicu",
+    "can you", "could you", "would you", "please", "i need you to", "send me", "let me know",
+    "i'll send", "i will send", "i'll let you know",
+];
+
+/// Whether `text` asks for something: any phrase in `ASK_PHRASES` appears anywhere in it as
+/// whole words (non-alphanumeric or the text edge on both sides).
+pub fn has_ask(text: &str) -> bool {
+    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    ASK_PHRASES.iter().any(|phrase| {
+        let p: Vec<char> = phrase.chars().collect();
+        !p.is_empty()
+            && chars.windows(p.len()).enumerate().any(|(i, w)| {
+                w == p.as_slice()
+                    && (i == 0 || !chars[i - 1].is_alphanumeric())
+                    && (i + p.len() == chars.len() || !chars[i + p.len()].is_alphanumeric())
+            })
+    })
+}
+
 fn normalize_words(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -657,6 +681,24 @@ mod tests {
         assert!(!has_question("Kakao je dobar."), "kako only as a whole word");
         assert!(!has_question("Whatever, we use Postgres."));
         assert!(!has_question(""));
+    }
+
+    #[test]
+    fn ask_phrases_match_whole_words_in_both_languages() {
+        assert!(has_ask("Djordje, molim te napiši u grupi za sutra"));
+        assert!(has_ask("Mozes li da mi posaljes ponudu"));
+        assert!(has_ask("Javi mi do petka."));
+        assert!(has_ask("Treba da proveriš ugovor"));
+        assert!(has_ask("Poslaću ti ugovor večeras"));
+        assert!(has_ask("Hey, can you send it over"));
+        assert!(has_ask("I need you to check the numbers"));
+        assert!(has_ask("Please loop in Marko"));
+        assert!(has_ask("I'll send the deck tomorrow"));
+        assert!(!has_ask("We were pleased with the demo."));
+        assert!(!has_ask("Javili su se juče."));
+        assert!(!has_ask("Treba dati više vremena"));
+        assert!(!has_ask("Mi smo tim od pet ljudi."));
+        assert!(!has_ask(""));
     }
 
     #[test]
