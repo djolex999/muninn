@@ -125,6 +125,8 @@
 - [x] Facts setting + box, brief note summaries, past-notes search limited to the brief's notes and the invited people's meetings (nothing without a calendar event), event trigger on each new line from them, streamed answers, cached system prompt, cost weighting, Cmd+Shift+K "Answer that"; Opus review fixes applied; 869 tests, clippy, tsc pass
 - [ ] Real call from the signed bundle for #13 and #14 (checklist in handoff.md); log timings: question said, line landed, call sent, answer shown
 - [ ] Merge #13, then retarget #14 to main and merge it
-- [ ] Remember the Answers/Asks toggles across calls (they reset every recording, you will forget them)
+- [x] Remember the Answers/Asks toggles across calls (claude/huginn-polish)
+- [x] Wrap-up ~5 min before the calendar event ends, once per call, kept as leads (claude/huginn-polish, Opus-reviewed, fixes in)
+- [ ] PR for claude/huginn-polish after #13 and #14 merge
 - [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
 - [ ] Next upgrades, ranked: open-items wrap-up before the event ends (M), fast model lane (S, measure Haiku Serbian in live/replay.rs first), per-person memory (S), after-call one click to Reminders (S-M), talk-share whisper (S, needs a toggle)
