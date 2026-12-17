@@ -668,6 +668,11 @@ export type LiveChat_Deserialize = {
 	/**  The message being answered now (shown greyed until the answer lands). */
 	pending?: string | null,
 	error?: string | null,
+	/**
+	 *  What Huginn has written so far of an answer still being streamed (replaced by the turn
+	 *  when it lands, or dropped when he ends up staying quiet).
+	 */
+	streaming?: string | null,
 	/**  All of Huginn this recording (cards and chat), estimated. */
 	cost_usd: number | null,
 };
@@ -678,6 +683,11 @@ export type LiveChat_Serialize = {
 	/**  The message being answered now (shown greyed until the answer lands). */
 	pending: string | null,
 	error: string | null,
+	/**
+	 *  What Huginn has written so far of an answer still being streamed (replaced by the turn
+	 *  when it lands, or dropped when he ends up staying quiet).
+	 */
+	streaming: string | null,
 	/**  All of Huginn this recording (cards and chat), estimated. */
 	cost_usd: number | null,
 };

@@ -62,6 +62,9 @@ pub struct LiveChat {
     /// The message being answered now (shown greyed until the answer lands).
     pub pending: Option<String>,
     pub error: Option<String>,
+    /// What Huginn has written so far of an answer still being streamed (replaced by the turn
+    /// when it lands, or dropped when he ends up staying quiet).
+    pub streaming: Option<String>,
     /// All of Huginn this recording (cards and chat), estimated.
     pub cost_usd: f64,
 }
@@ -83,6 +86,8 @@ struct Kept {
     /// answer or an interview hint): kept after the call as leads for the suggestions step. Apart
     /// from `chat`, so chat trimming never drops one.
     nudge_leads: Vec<huginn::NudgeNote>,
+    /// The half-written answer of the fast lane that is streaming now.
+    streaming: Option<String>,
     /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
     toggles: LiveToggles,
     /// Start of the newest line the fast lanes have looked at. Apart from `nudged_until_ms`, which
@@ -180,6 +185,7 @@ impl LiveAsk {
         }
         k.input_tokens += u64::from(input_tokens);
         k.output_tokens += u64::from(output_tokens);
+        k.streaming = None;
         k.nudged_until_ms = k.nudged_until_ms.max(looked_until_ms);
         if let Some(t) = said {
             if lead && k.nudge_leads.len() < huginn::NUDGE_LEADS_MAX {
@@ -250,6 +256,14 @@ impl LiveAsk {
         }
     }
 
+    /// Keeps the half-written answer being streamed (`None`: nothing is streaming now).
+    fn set_streaming(&self, generation: u64, text: Option<String>) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.streaming = text;
+        }
+    }
+
     /// A call failed: its words and its gap are free again, so the next tick asks once more.
     fn forget_hint(&self, generation: u64) {
         let mut k = self.kept();
@@ -282,6 +296,7 @@ impl LiveAsk {
             turns: k.chat.clone(),
             pending,
             error,
+            streaming: k.streaming.clone(),
             cost_usd: huginn::live_cost_usd(model, k.input_tokens, k.output_tokens),
         }
     }
@@ -353,7 +368,6 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         lines,
         transcript_available: live_on && !state.pipeline.is_busy(),
         wants_catch_up,
-        facts: settings.huginn_facts.clone(),
         knowledge,
     };
     Ok(ctx)
@@ -683,8 +697,16 @@ async fn nudge_fast(
     let mut history = state.live_ask.chat_history();
     let mut spoke = false;
     let mut failure = None;
+    let live = &state.live_ask;
+    let (emit_app, model) = (app.clone(), settings.claude_model.clone());
+    let show_partial = move |text: &str| {
+        live.set_streaming(generation, Some(text.to_owned()));
+        if let Err(e) = live.chat_state(&model, None, None).emit(&emit_app) {
+            eprintln!("live chat event: {e}");
+        }
+    };
     if answer {
-        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, &words).await {
+        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, &words, &show_partial).await {
             Ok(r) => {
                 let said = fast_said(&r.text, "", ctx.elapsed_ms).into_iter().next();
                 if let Some((t, _)) = &said {
@@ -705,6 +727,8 @@ async fn nudge_fast(
             Err(e) => failure = failure.or(Some(e)),
         }
     }
+    // A streamed answer that came to nothing (silence, a repeat, an error) must not stay on screen.
+    state.live_ask.set_streaming(generation, None);
     if failure.is_none() {
         state.live_ask.mark_fast_seen(generation, until);
     } else {
