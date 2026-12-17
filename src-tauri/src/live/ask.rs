@@ -239,6 +239,15 @@ impl LiveAsk {
         self.kept().fast_until_ms
     }
 
+    /// A call failed: its words and its gap are free again, so the next tick asks once more.
+    fn forget_hint(&self, generation: u64) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.last_hint_ms = None;
+            k.last_hint_words.clear();
+        }
+    }
+
     /// Moves the fast lanes' "seen until" mark; a late call from the last recording is ignored.
     fn mark_fast_seen(&self, generation: u64, until_ms: u32) {
         let mut k = self.kept();
@@ -564,6 +573,13 @@ fn pick_lane(title: &str, toggles: LiveToggles, their_words: &str) -> Lane {
     }
 }
 
+/// Whether a tick's new words count as seen when no model call is made for them: only on the
+/// general lane. A question inside the 20 s gap is not seen yet (it is asked on a later tick), and
+/// with the toggles off the mark still moves, so switching one on never replays old talk.
+fn seen_without_a_call(lane: Lane) -> bool {
+    lane == Lane::General
+}
+
 /// Exactly one invited name means a one on one, where everything they ask is meant for the user.
 /// shortcut: calendar attendees may include the user himself, which would make a real 1:1 two names;
 /// the cost of a wrong guess is a plain ask marked "maybe for you" or the reverse. Check on a real call.
@@ -616,18 +632,20 @@ async fn nudge_fast(
             Err(e) => failure = Some(e),
         }
     }
-    if ask && failure.is_none() {
+    if ask {
         let solo = one_on_one(&ctx.invited);
         match huginn::live_catch_ask(&settings, &keychain::get_key, &ctx, &history, &words, solo).await {
             Ok(r) => {
                 let said = fast_said("", &r.text, ctx.elapsed_ms).into_iter().next();
                 spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
             }
-            Err(e) => failure = Some(e),
+            Err(e) => failure = failure.or(Some(e)),
         }
     }
     if failure.is_none() {
         state.live_ask.mark_fast_seen(generation, until);
+    } else {
+        state.live_ask.forget_hint(generation);
     }
     if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
         eprintln!("live chat event: {e}");
@@ -658,18 +676,18 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
         return Ok(false);
     }
     let toggles = state.live_ask.toggles();
-    let (fast_words, fast_until) = if toggles.answer_questions || toggles.catch_asks {
-        their_new_talk(&ctx.lines, state.live_ask.fast_until_ms())
-    } else {
-        (String::new(), 0)
-    };
+    // Looked at on every tick, toggles or not, so the mark never lags behind the call.
+    let (fast_words, fast_until) = their_new_talk(&ctx.lines, state.live_ask.fast_until_ms());
     match pick_lane(&ctx.title, toggles, &fast_words) {
         Lane::Interview => return nudge_interview(&app, ctx, generation).await,
         Lane::Fast { answer, ask } if state.live_ask.hint_due(ctx.elapsed_ms, &fast_words) => {
             return nudge_fast(&app, ctx, generation, (answer, ask), fast_words, fast_until).await;
         }
-        // No question or ask, or one asked too soon after the last: those words are seen.
-        Lane::Fast { .. } | Lane::General => state.live_ask.mark_fast_seen(generation, fast_until),
+        lane => {
+            if seen_without_a_call(lane) {
+                state.live_ask.mark_fast_seen(generation, fast_until);
+            }
+        }
     }
     if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);
@@ -872,6 +890,25 @@ mod tests {
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "a quiet fast call is still counted");
         ask.mark_seen(0, 8_000);
         assert_eq!((ask.nudged_until_ms(), ask.fast_until_ms()), (8_000, 5_000));
+    }
+
+    #[test]
+    fn only_the_general_lane_marks_words_seen_without_a_call() {
+        let fast = Lane::Fast { answer: true, ask: false };
+        assert!(seen_without_a_call(Lane::General), "toggles off: the mark keeps up, so switching on replays nothing");
+        assert!(!seen_without_a_call(fast), "a question inside the gap waits for the next tick");
+        assert!(!seen_without_a_call(Lane::Interview));
+    }
+
+    #[test]
+    fn a_failed_call_lets_the_same_words_be_asked_again() {
+        let ask = LiveAsk::default();
+        assert!(ask.hint_due(0, "Kako ste?"));
+        assert!(!ask.hint_due(30_000, "Kako ste?"), "same words");
+        ask.forget_hint(99);
+        assert!(!ask.hint_due(30_000, "Kako ste?"), "a stale generation forgets nothing");
+        ask.forget_hint(0);
+        assert!(ask.hint_due(1_000, "Kako ste?"), "after a failure the words and the gap are free again");
     }
 
     #[test]
