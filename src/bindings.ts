@@ -74,6 +74,11 @@ export const commands = {
 	huginnToggles: (options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("huginn_toggles", undefined, options),
 	/**  Sets both switches for this recording; returns what is now set. */
 	setHuginnToggles: (toggles: LiveToggles, options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("set_huginn_toggles", { toggles }, options),
+	/**
+	 *  The Huginn window tells Rust whether Auto is on, so a new line from the other side only starts
+	 *  a look while it is.
+	 */
+	setHuginnAuto: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_huginn_auto", { on }, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
@@ -140,6 +145,11 @@ export const commands = {
 	 *  Saves the reference text pasted in the Huginn window (M30), cut to the cap. Returns what was kept.
 	 */
 	setHuginnReference: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_huginn_reference", { text }, options),
+	/**
+	 *  Saves the standing facts about the user typed in the Huginn window, cut to the cap. Returns
+	 *  what was kept.
+	 */
+	setHuginnFacts: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_huginn_facts", { text }, options),
 	listInputDevices: (options?: InvokeOptions) => __TAURI_INVOKE<InputDevice[]>("list_input_devices", undefined, options),
 	/**
 	 *  Native folder picker for the notes folder. `None` when the user cancels. The dialog blocks,
@@ -663,6 +673,11 @@ export type LiveChat_Deserialize = {
 	/**  The message being answered now (shown greyed until the answer lands). */
 	pending?: string | null,
 	error?: string | null,
+	/**
+	 *  What Huginn has written so far of an answer still being streamed (replaced by the turn
+	 *  when it lands, or dropped when he ends up staying quiet).
+	 */
+	streaming?: string | null,
 	/**  All of Huginn this recording (cards and chat), estimated. */
 	cost_usd: number | null,
 };
@@ -673,6 +688,11 @@ export type LiveChat_Serialize = {
 	/**  The message being answered now (shown greyed until the answer lands). */
 	pending: string | null,
 	error: string | null,
+	/**
+	 *  What Huginn has written so far of an answer still being streamed (replaced by the turn
+	 *  when it lands, or dropped when he ends up staying quiet).
+	 */
+	streaming: string | null,
 	/**  All of Huginn this recording (cards and chat), estimated. */
 	cost_usd: number | null,
 };
@@ -1376,6 +1396,11 @@ export type Settings_Deserialize = {
 	 *  `HUGINN_REFERENCE_MAX_CHARS`.
 	 */
 	huginn_reference?: string,
+	/**
+	 *  Standing facts about me, my products and prices, how I work. Huginn reads them with every
+	 *  live message, in every call. Capped at `HUGINN_FACTS_MAX_CHARS`.
+	 */
+	huginn_facts?: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript?: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */
@@ -1462,6 +1487,11 @@ export type Settings_Serialize = {
 	 *  `HUGINN_REFERENCE_MAX_CHARS`.
 	 */
 	huginn_reference: string,
+	/**
+	 *  Standing facts about me, my products and prices, how I work. Huginn reads them with every
+	 *  live message, in every call. Capped at `HUGINN_FACTS_MAX_CHARS`.
+	 */
+	huginn_facts: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */

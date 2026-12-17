@@ -53,6 +53,10 @@ fn note_live_key(key: String) {
     }
 }
 
+/// Whether the "Answer that" shortcut is registered for the running meeting, so Stop unregisters
+/// exactly then (never because another key happened to register, and never a user's own key).
+static ANSWER_KEY_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn take_live_key() -> Option<String> {
     LIVE_KEY.lock().ok()?.take()
 }
@@ -225,6 +229,10 @@ async fn start_kind(
             Ok(()) => note_live_key(settings.live_shortcut.clone()),
             Err(e) => eprintln!("live Huginn shortcut not registered: {e}"),
         }
+        match shortcut::register_answer_now(app) {
+            Ok(()) => ANSWER_KEY_ON.store(true, std::sync::atomic::Ordering::SeqCst),
+            Err(e) => eprintln!("answer shortcut not registered: {e}"),
+        }
     }
     tray::set_recording(app, true);
     crate::windows::apply_on_top(app);
@@ -364,6 +372,11 @@ async fn stop_session(
     if let Some(live_key) = take_live_key() {
         if let Err(e) = shortcut::unregister(app, &live_key) {
             eprintln!("live Huginn shortcut not unregistered: {e}");
+        }
+    }
+    if ANSWER_KEY_ON.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if let Err(e) = shortcut::unregister_answer_now(app) {
+            eprintln!("answer shortcut not unregistered: {e}");
         }
     }
     if kind == SessionKind::InPerson && mode == StopMode::Discard {

@@ -102,6 +102,29 @@ pub fn register_moment(app: &AppHandle) -> Result<(), AppError> {
         .map_err(|e| shortcut_err(MOMENT_SHORTCUT, e))
 }
 
+/// Forces an answer to what they said last, past the question gate and the gap (a meeting
+/// recording only). Fixed, like the moment shortcut.
+pub const ANSWER_SHORTCUT: &str = "CmdOrCtrl+Shift+K";
+
+/// Registers the "Answer that" shortcut (call when a meeting recording starts).
+pub fn register_answer_now(app: &AppHandle) -> Result<(), AppError> {
+    register_with(app, ANSWER_SHORTCUT, |app| {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = crate::live::ask::answer_now(app).await {
+                if !matches!(e, AppError::Busy) {
+                    eprintln!("answer that: {e}");
+                }
+            }
+        });
+    })
+}
+
+/// Unregisters the "Answer that" shortcut (call when a recording stops or is discarded).
+pub fn unregister_answer_now(app: &AppHandle) -> Result<(), AppError> {
+    unregister(app, ANSWER_SHORTCUT)
+}
+
 /// Registers the live Huginn shortcut (a meeting recording only; unregistered at stop).
 pub fn register_live(app: &AppHandle, shortcut: &str) -> Result<(), AppError> {
     register_with(app, shortcut, |app| {
@@ -150,6 +173,15 @@ mod tests {
     #[test]
     fn the_moment_shortcut_parses() {
         assert!(parse(MOMENT_SHORTCUT).is_ok());
+    }
+
+    #[test]
+    fn the_answer_shortcut_parses_and_collides_with_no_default() {
+        use crate::settings::{Settings, DEFAULT_IDEA_SHORTCUT, DEFAULT_MOMENT_SHORTCUT, DEFAULT_SHORTCUT};
+        let answer = parse(ANSWER_SHORTCUT).unwrap();
+        for other in [DEFAULT_SHORTCUT, DEFAULT_IDEA_SHORTCUT, DEFAULT_MOMENT_SHORTCUT, MOMENT_SHORTCUT, &Settings::default().live_shortcut] {
+            assert_ne!(answer, parse(other).unwrap(), "{other}");
+        }
     }
 
     #[test]

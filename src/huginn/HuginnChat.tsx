@@ -43,6 +43,7 @@ export function HuginnChat() {
   const rec = useRecordingNow();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pending, setPending] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cost, setCost] = useState(0);
   const [draft, setDraft] = useState("");
@@ -52,6 +53,7 @@ export function HuginnChat() {
   const apply = (st: LiveChat) => {
     setTurns(st.turns);
     setPending(st.pending ?? null);
+    setStreaming(st.streaming ?? null);
     setError(st.error ?? null);
     setCost(st.cost_usd ?? 0);
   };
@@ -80,7 +82,7 @@ export function HuginnChat() {
 
   useEffect(() => {
     box.current?.scrollTo({ top: box.current.scrollHeight });
-  }, [turns, pending, error]);
+  }, [turns, pending, streaming, error]);
 
   useEffect(() => {
     input.current?.focus();
@@ -122,6 +124,26 @@ export function HuginnChat() {
     setAuto(next);
     writeFlag(AUTO_KEY, next);
   };
+
+  // Rust starts a look on each new line from them, so it must know whether Auto is on. A new
+  // recording starts with Auto unknown there (quiet), so tell it again; Auto off also switches
+  // both lanes off.
+  useEffect(() => {
+    if (!recording) return;
+    let cancelled = false;
+    void commands
+      .setHuginnAuto(auto)
+      .then(() => (auto ? commands.huginnToggles() : commands.setHuginnToggles({ answer_questions: false, catch_asks: false })))
+      .then(
+        (t) => {
+          if (!cancelled) setToggles(t);
+        },
+        (e: unknown) => setError(describeError(e)),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [recording, auto]);
 
   const flip = (key: keyof LiveToggles) => {
     commands.setHuginnToggles({ ...toggles, [key]: !toggles[key] }).then(
@@ -223,6 +245,14 @@ export function HuginnChat() {
               </p>
             </div>
           </>
+        )}
+        {streaming !== null && (
+          <div className="hg-turn hg-turn--huginn hg-turn--own">
+            <p className="hg-bubble" aria-live="polite">
+              {streaming}
+            </p>
+            <span className="hg-time">On his own · writing…</span>
+          </div>
         )}
         {error !== null && <p className="hg-error">{error}</p>}
       </div>

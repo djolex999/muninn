@@ -859,6 +859,14 @@ pub fn set_huginn_toggles(state: State<'_, AppState>, toggles: crate::live::ask:
     state.live_ask.toggles()
 }
 
+/// The Huginn window tells Rust whether Auto is on, so a new line from the other side only starts
+/// a look while it is.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_auto(state: State<'_, AppState>, on: bool) {
+    state.live_ask.set_auto(on);
+}
+
 /// The chat so far (a window opened mid-call restores it).
 #[tauri::command]
 #[specta::specta]
@@ -913,6 +921,21 @@ pub fn set_huginn_reference(app: AppHandle, state: State<'_, AppState>, text: St
     if !kept.trim().is_empty() {
         state.live_ask.touch_reference();
     }
+    Ok(kept)
+}
+
+/// Saves the standing facts about the user typed in the Huginn window, cut to the cap. Returns
+/// what was kept.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_facts(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<String, AppError> {
+    let kept: String = text.chars().take(crate::settings::HUGINN_FACTS_MAX_CHARS).collect();
+    let new = {
+        let mut s = state.settings.lock().map_err(lock_err)?;
+        s.huginn_facts = kept.clone();
+        s.clone()
+    };
+    new.save(&app)?;
     Ok(kept)
 }
 

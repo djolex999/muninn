@@ -15,6 +15,8 @@ use crate::huginn::{self, ChatRole, ChatTurn, LiveAnswer, LiveContext, LiveItem}
 use crate::keychain;
 use crate::state::AppState;
 
+/// How much of each brief note's summary Huginn reads.
+const BRIEF_SUMMARY_CHARS: usize = 600;
 /// How much of the live transcript Huginn reads on a press.
 const LAST_MINUTES: u32 = 5;
 /// A chat question can point further back ("what did he offer earlier?").
@@ -60,6 +62,9 @@ pub struct LiveChat {
     /// The message being answered now (shown greyed until the answer lands).
     pub pending: Option<String>,
     pub error: Option<String>,
+    /// What Huginn has written so far of an answer still being streamed (replaced by the turn
+    /// when it lands, or dropped when he ends up staying quiet).
+    pub streaming: Option<String>,
     /// All of Huginn this recording (cards and chat), estimated.
     pub cost_usd: f64,
 }
@@ -81,6 +86,12 @@ struct Kept {
     /// answer or an interview hint): kept after the call as leads for the suggestions step. Apart
     /// from `chat`, so chat trimming never drops one.
     nudge_leads: Vec<huginn::NudgeNote>,
+    /// The half-written answer of the fast lane that is streaming now.
+    streaming: Option<String>,
+    /// The chat question being answered now, kept so a streamed chunk's event does not wipe it.
+    pending_chat: Option<String>,
+    /// Auto is on in the Huginn window (the window tells Rust; a new recording starts off).
+    auto: bool,
     /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
     toggles: LiveToggles,
     /// Start of the newest line the fast lanes have looked at. Apart from `nudged_until_ms`, which
@@ -178,6 +189,7 @@ impl LiveAsk {
         }
         k.input_tokens += u64::from(input_tokens);
         k.output_tokens += u64::from(output_tokens);
+        k.streaming = None;
         k.nudged_until_ms = k.nudged_until_ms.max(looked_until_ms);
         if let Some(t) = said {
             if lead && k.nudge_leads.len() < huginn::NUDGE_LEADS_MAX {
@@ -227,6 +239,25 @@ impl LiveAsk {
         self.kept().nudged_until_ms
     }
 
+    pub fn auto(&self) -> bool {
+        self.kept().auto
+    }
+
+    pub fn set_auto(&self, on: bool) {
+        self.kept().auto = on;
+    }
+
+    fn set_pending_chat(&self, text: Option<String>) {
+        self.kept().pending_chat = text;
+    }
+
+    /// The window's state with the chat question still being answered, for events that are about
+    /// something else (a streamed chunk) and must not wipe it.
+    pub fn chat_state_now(&self, model: &str) -> LiveChat {
+        let pending = self.kept().pending_chat.clone();
+        self.chat_state(model, pending, None)
+    }
+
     pub fn toggles(&self) -> LiveToggles {
         self.kept().toggles
     }
@@ -237,6 +268,23 @@ impl LiveAsk {
 
     fn fast_until_ms(&self) -> u32 {
         self.kept().fast_until_ms
+    }
+
+    /// An answer was asked for by hand: the gap and the same-words check start from now.
+    fn note_hint(&self, generation: u64, now_ms: u32, words: &str) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.last_hint_ms = Some(now_ms);
+            k.last_hint_words = normalize_words(words);
+        }
+    }
+
+    /// Keeps the half-written answer being streamed (`None`: nothing is streaming now).
+    fn set_streaming(&self, generation: u64, text: Option<String>) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.streaming = text;
+        }
     }
 
     /// A call failed: its words and its gap are free again, so the next tick asks once more.
@@ -271,6 +319,7 @@ impl LiveAsk {
             turns: k.chat.clone(),
             pending,
             error,
+            streaming: k.streaming.clone(),
             cost_usd: huginn::live_cost_usd(model, k.input_tokens, k.output_tokens),
         }
     }
@@ -332,6 +381,7 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         }),
         _ => None,
     };
+    let knowledge = brief.as_ref().map(|b| brief_knowledge(app, b)).unwrap_or_default();
     let ctx = LiveContext {
         elapsed_ms,
         title,
@@ -341,8 +391,80 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         lines,
         transcript_available: live_on && !state.pipeline.is_busy(),
         wants_catch_up,
+        knowledge,
     };
     Ok(ctx)
+}
+
+/// What the brief's related notes say, a few lines each, so Huginn knows what was agreed last time
+/// and not only the titles.
+fn brief_knowledge(app: &AppHandle, brief: &crate::brief::Brief) -> String {
+    if brief.notes.is_empty() {
+        return String::new();
+    }
+    let Ok(conn) = crate::queries::open_index(app) else {
+        return String::new();
+    };
+    brief
+        .notes
+        .iter()
+        .filter_map(|n| {
+            let summary = crate::map::summary_of(&conn, &n.path).ok()?;
+            let summary: String = summary.trim().chars().take(BRIEF_SUMMARY_CHARS).collect();
+            (!summary.is_empty()).then(|| format!("{} ({}): {summary}", n.title, n.date_iso.get(..10).unwrap_or(&n.date_iso)))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Two knowledge texts as one block, with a blank line between and no stray gap when one is empty.
+fn join_knowledge(base: &str, found: &str) -> String {
+    match (base.trim().is_empty(), found.trim().is_empty()) {
+        (_, true) => base.trim().to_owned(),
+        (true, false) => found.trim().to_owned(),
+        (false, false) => format!("{}\n\n{}", base.trim(), found.trim()),
+    }
+}
+
+/// The past notes a live search may read: the brief's related notes, and every meeting the invited
+/// people were in. Never the rest: a price agreed with one client must not reach another's call.
+/// With no calendar event and no brief nothing is allowed, so nothing is searched.
+fn notes_of_this_call(
+    conn: &rusqlite::Connection,
+    brief_paths: &[String],
+    invited: &[String],
+    today: chrono::NaiveDate,
+) -> std::collections::HashSet<String> {
+    let mut allowed: std::collections::HashSet<String> = brief_paths.iter().cloned().collect();
+    for name in invited {
+        match crate::queries::person_in(conn, name, today) {
+            Ok(person) => allowed.extend(person.meetings.into_iter().map(|m| m.path)),
+            Err(e) => eprintln!("live Huginn: notes of {name} not listed: {e}"),
+        }
+    }
+    allowed
+}
+
+/// Searches the past notes of this call's people for `words` and adds what it finds to `ctx.knowledge`. A failed search
+/// leaves the context as it was: Huginn answers with less, never not at all.
+async fn with_found_notes(app: &AppHandle, mut ctx: LiveContext, words: &str) -> LiveContext {
+    let (app2, words2) = (app.clone(), words.to_owned());
+    let brief_paths: Vec<String> = ctx.brief.iter().flat_map(|b| b.notes.iter().map(|n| n.path.clone())).collect();
+    let invited = ctx.invited.clone();
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        let conn = crate::queries::open_index(&app2)?;
+        let today = crate::queries::belgrade_today();
+        let allowed = notes_of_this_call(&conn, &brief_paths, &invited, today);
+        crate::queries::live_knowledge_in(&conn, &words2, today, &allowed)
+    })
+    .await
+    .map_err(|e| AppError::Internal { message: e.to_string() })
+    .and_then(|r| r);
+    match found {
+        Ok(text) => ctx.knowledge = join_knowledge(&ctx.knowledge, &text),
+        Err(e) => eprintln!("live Huginn: notes not searched: {e}"),
+    }
+    ctx
 }
 
 /// The brief of the calendar event the running meeting belongs to (`None`: no event, the brief
@@ -405,6 +527,7 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
     };
     let model = state.settings_snapshot().claude_model;
     let emit = |pending: Option<String>, error: Option<String>| {
+        state.live_ask.set_pending_chat(pending.clone());
         if let Err(e) = state.live_ask.chat_state(&model, pending, error).emit(&app) {
             eprintln!("live chat event: {e}");
         }
@@ -419,6 +542,7 @@ pub async fn chat(app: AppHandle, question: String) -> Result<ChatTurn, AppError
         .and_then(|r| r);
     let result = match gathered {
         Ok(ctx) => {
+            let ctx = with_found_notes(&app, ctx, &question).await;
             let mut settings = state.settings_snapshot();
             if !state.live_ask.reference_applies(&ctx.title) {
                 settings.huginn_reference.clear();
@@ -617,17 +741,30 @@ async fn nudge_fast(
     if !state.live_ask.reference_applies(&ctx.title) {
         settings.huginn_reference.clear();
     }
+    let ctx = with_found_notes(app, ctx, &words).await;
     let mut history = state.live_ask.chat_history();
     let mut spoke = false;
     let mut failure = None;
+    let live = &state.live_ask;
+    let (emit_app, model) = (app.clone(), settings.claude_model.clone());
+    let show_partial = move |text: &str| {
+        live.set_streaming(generation, Some(text.to_owned()));
+        if let Err(e) = live.chat_state_now(&model).emit(&emit_app) {
+            eprintln!("live chat event: {e}");
+        }
+    };
     if answer {
-        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, &words).await {
+        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, &words, &show_partial).await {
             Ok(r) => {
                 let said = fast_said(&r.text, "", ctx.elapsed_ms).into_iter().next();
                 if let Some((t, _)) = &said {
                     history.push(t.clone());
                 }
                 spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
+                // The answer is final now: show it before the slower ask call, if there is one.
+                if let Err(e) = state.live_ask.chat_state_now(&settings.claude_model).emit(app) {
+                    eprintln!("live chat event: {e}");
+                }
             }
             Err(e) => failure = Some(e),
         }
@@ -642,6 +779,8 @@ async fn nudge_fast(
             Err(e) => failure = failure.or(Some(e)),
         }
     }
+    // A streamed answer that came to nothing (silence, a repeat, an error) must not stay on screen.
+    state.live_ask.set_streaming(generation, None);
     if failure.is_none() {
         state.live_ask.mark_fast_seen(generation, until);
     } else {
@@ -653,12 +792,74 @@ async fn nudge_fast(
     failure.map_or(Ok(spoke), Err)
 }
 
+/// How far back "Answer that" reads what they said.
+const ANSWER_NOW_WINDOW_MS: u32 = 90_000;
+
+/// The "Answer that" key: Huginn answers what the other side said last, whether or not the
+/// question gate or the gap would have let it through. `Ok(false)`: nothing to answer or no
+/// transcript. A press while something is being answered fails with `AppError::Busy`.
+pub async fn answer_now(app: AppHandle) -> Result<bool, AppError> {
+    let state = app.state::<AppState>();
+    let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
+        return Err(AppError::Busy);
+    };
+    let generation = state.live_ask.generation();
+    let gather_app = app.clone();
+    let ctx = tauri::async_runtime::spawn_blocking(move || gather(&gather_app, false, LAST_MINUTES))
+        .await
+        .map_err(|e| AppError::Internal { message: e.to_string() })??;
+    if !ctx.transcript_available {
+        return Ok(false);
+    }
+    let (words, until) = their_new_talk(&ctx.lines, ctx.elapsed_ms.saturating_sub(ANSWER_NOW_WINDOW_MS));
+    if words.is_empty() {
+        return Ok(false);
+    }
+    state.live_ask.note_hint(generation, ctx.elapsed_ms, &words);
+    nudge_fast(&app, ctx, generation, (true, false), words, until).await
+}
+
 /// Huginn looks at the call on his own (the Huginn window asks every 15 s while Auto is on; a
 /// general look runs at most every 90 s; an interview, or a call with Answer questions / Catch asks
 /// on, answers as soon as they ask something).
 /// Calls Claude only when enough new talk came in and nothing else is being answered. Returns
 /// whether he said something; what he says arrives as the `LiveChat` event.
 pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
+    nudge_with(app, false).await
+}
+
+/// Whether a new line from the other side should start a look at once, ahead of the 15 s tick:
+/// when a fast lane is switched on, or in an interview (which answers whatever the toggles say).
+fn line_trigger_wanted(auto: bool, toggles: LiveToggles, title: &str) -> bool {
+    auto && (toggles.answer_questions || toggles.catch_asks || huginn::pick_template(title) == huginn::Template::Interview)
+}
+
+/// A new final line from the other side landed (called from the live worker's thread). Starts the
+/// fast lanes without waiting for the tick; never the 90 s general look. Only while the Huginn
+/// window is open, like the tick, and only when the lanes are on: same cost rules as the tick.
+pub fn on_their_line(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let title = match state.recording.lock() {
+        Ok(rec) => rec.as_ref().filter(|a| a.kind() == SessionKind::Meeting).map(|a| a.title().to_owned()),
+        Err(_) => None,
+    };
+    let Some(title) = title else { return };
+    if !line_trigger_wanted(state.live_ask.auto(), state.live_ask.toggles(), &title) {
+        return;
+    }
+    if app.get_webview_window(crate::windows::AppWindow::Huginn.label()).is_none() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = nudge_with(app, true).await {
+            eprintln!("live Huginn (on line): {e}");
+        }
+    });
+}
+
+/// `nudge`, or with `fast_only` just the lanes that answer what they said (no general look).
+async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
     let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
         return Ok(false);
@@ -688,6 +889,9 @@ pub async fn nudge(app: AppHandle) -> Result<bool, AppError> {
                 state.live_ask.mark_fast_seen(generation, fast_until);
             }
         }
+    }
+    if fast_only {
+        return Ok(false);
     }
     if !state.live_ask.general_look_due(ctx.elapsed_ms) {
         return Ok(false);
@@ -945,6 +1149,49 @@ mod tests {
         assert!(ask.chat_history().iter().all(|t| t.proactive && t.role == ChatRole::Huginn));
         assert_eq!(ask.nudge_leads(), [huginn::NudgeNote { text: "Traže: pošalji ponudu".to_owned(), at_ms: 5_000 }]);
         assert!(fast_said("", "", 0).is_empty());
+    }
+
+    #[test]
+    fn found_notes_join_the_brief_summaries_and_nothing_adds_no_gap() {
+        assert_eq!(join_knowledge("", ""), "");
+        assert_eq!(join_knowledge("A", ""), "A");
+        assert_eq!(join_knowledge("", "B"), "B");
+        assert_eq!(join_knowledge("A", "B"), "A\n\nB");
+    }
+
+    #[test]
+    fn auto_and_the_pending_question_are_kept_per_recording_and_survive_a_streamed_chunk() {
+        let ask = LiveAsk::default();
+        assert!(!ask.auto(), "a new recording starts with Auto unknown, so quiet");
+        ask.set_auto(true);
+        assert!(ask.auto());
+        ask.set_pending_chat(Some("Šta misliš?".to_owned()));
+        assert_eq!(ask.chat_state_now("claude-sonnet-5-5").pending.as_deref(), Some("Šta misliš?"));
+        ask.reset();
+        assert!(!ask.auto());
+        assert_eq!(ask.chat_state_now("claude-sonnet-5-5").pending, None);
+    }
+
+    #[test]
+    fn a_hand_asked_answer_starts_the_gap_and_the_same_words_check() {
+        let ask = LiveAsk::default();
+        ask.note_hint(0, 40_000, "Koliko košta paket?");
+        assert!(!ask.hint_due(50_000, "Zašto Rust?"), "inside the gap after a hand-asked answer");
+        assert!(!ask.hint_due(90_000, "koliko košta paket"), "the same words are not answered twice");
+        ask.note_hint(99, 0, "stale");
+        assert!(ask.hint_due(90_000, "Zašto Rust?"), "a stale generation changes nothing");
+    }
+
+    #[test]
+    fn a_new_line_starts_a_look_only_when_a_lane_is_on_or_in_an_interview() {
+        let off = LiveToggles::default();
+        let answers = LiveToggles { answer_questions: true, catch_asks: false };
+        assert!(!line_trigger_wanted(true, off, "Sync with Velja"));
+        assert!(line_trigger_wanted(true, answers, "Sync with Velja"));
+        assert!(line_trigger_wanted(true, LiveToggles { answer_questions: false, catch_asks: true }, "Sync with Velja"));
+        assert!(line_trigger_wanted(true, off, "Interview with Acme"));
+        assert!(!line_trigger_wanted(false, answers, "Sync with Velja"), "Auto off: quiet");
+        assert!(!line_trigger_wanted(false, off, "Interview with Acme"), "Auto off: quiet, interviews too");
     }
 
     #[test]

@@ -92,7 +92,14 @@ fn start_local(
 /// Sends a live event to the windows.
 fn send(app: &AppHandle, e: Emitted) {
     let sent = match e {
-        Emitted::Line(l) => l.emit(app),
+        Emitted::Line(l) => {
+            let sent = l.emit(app);
+            // The other side's words start Huginn's fast lanes now, not at the next 15 s tick.
+            if l.speaker != "Ja" {
+                ask::on_their_line(app);
+            }
+            sent
+        }
         Emitted::Paused(p) => p.emit(app),
         Emitted::Extended(x) => x.emit(app),
         Emitted::Partial(p) => p.emit(app),
