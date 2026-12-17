@@ -113,3 +113,18 @@
 - [x] Apache-2.0 (LICENSE, NOTICE, CONTRIBUTING), contact email, internal files removed from the repo (handoff.md, tasks/jobs, .klin/, meet.py, old plans/research). Checked before merge: scripts/check.sh OK, cargo test 826 passed, 15 ignored
 - [ ] The repo no longer tracks handoff.md or .klin/log.csv (CLAUDE.md klin section removed too): /done has nothing to write there; keep session state out of the public repo
 - [ ] Credibility plan after the license: tap crate + posts (see memory: muninn-open-source-goal)
+
+## Huginn answers in any call + catch asks (2026-12-17, PR djolex999/muninn#13)
+- [x] Answers and Asks toggles (per call, off by default, next to Auto): lanes in live/ask.rs, prompts in huginn.rs, commands huginn_toggles / set_huginn_toggles, UI in HuginnChat.tsx; Opus review fixes applied; 855 tests, clippy, tsc pass
+- [ ] Walk it on a real call from the signed bundle (toggles off = today; question -> answer in ~20 s; "can you send me X" -> one Ask line -> after-call suggestions; Interview title unchanged)
+- [ ] Tune ASK_PHRASES and the two prompts on real calls; has_ask misses the curly apostrophe in "I’ll"
+- [ ] Merge PR #13
+- [ ] Later: fast/slow model split (Haiku or Sonnet fast, Opus slow) and a "read on the person" lane (spec non-goal)
+
+## Huginn knowledge, speed and hotkey (2026-12-17, PR djolex999/muninn#14, stacked on #13)
+- [x] Facts setting + box, brief note summaries, past-notes search limited to the brief's notes and the invited people's meetings (nothing without a calendar event), event trigger on each new line from them, streamed answers, cached system prompt, cost weighting, Cmd+Shift+K "Answer that"; Opus review fixes applied; 869 tests, clippy, tsc pass
+- [ ] Real call from the signed bundle for #13 and #14 (checklist in handoff.md); log timings: question said, line landed, call sent, answer shown
+- [ ] Merge #13, then retarget #14 to main and merge it
+- [ ] Remember the Answers/Asks toggles across calls (they reset every recording, you will forget them)
+- [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
+- [ ] Next upgrades, ranked: open-items wrap-up before the event ends (M), fast model lane (S, measure Haiku Serbian in live/replay.rs first), per-person memory (S), after-call one click to Reminders (S-M), talk-share whisper (S, needs a toggle)
