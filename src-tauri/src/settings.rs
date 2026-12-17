@@ -112,6 +112,9 @@ pub struct Settings {
     /// with every chat message and interview answer during a call (M30). Capped at
     /// `HUGINN_REFERENCE_MAX_CHARS`.
     pub huginn_reference: String,
+    /// Standing facts about me, my products and prices, how I work. Huginn reads them with every
+    /// live message, in every call. Capped at `HUGINN_FACTS_MAX_CHARS`.
+    pub huginn_facts: String,
     /// Live transcript in the notepad while a meeting records (spec 2026-11-24).
     pub live_transcript: bool,
     /// Asks Huginn during a meeting recording (registered only while one runs).
@@ -130,6 +133,9 @@ pub struct Settings {
 
 /// Longest reference text kept (about 5,000 tokens).
 pub const HUGINN_REFERENCE_MAX_CHARS: usize = 20_000;
+
+/// Longest facts text kept.
+pub const HUGINN_FACTS_MAX_CHARS: usize = 8_000;
 
 pub const DEFAULT_RECORDING_NOTICE: &str = "🔴 Heads-up: I'm recording this call with Muninn to take notes (audio stays on my Mac). Let me know if you'd rather I didn't.";
 
@@ -165,6 +171,7 @@ impl Default for Settings {
             pre_meeting_brief: true,
             user_name: String::new(),
             huginn_reference: String::new(),
+            huginn_facts: String::new(),
             live_transcript: true,
             live_shortcut: "CmdOrCtrl+Shift+J".to_owned(),
             live_source: LiveSource::Local,
@@ -449,6 +456,16 @@ mod tests {
         assert_eq!(s.mic_device, None);
         assert_eq!(s.shortcut, "CmdOrCtrl+Shift+M");
         assert!(s.vocabulary.is_empty());
+        assert!(s.huginn_facts.is_empty());
+    }
+
+    #[test]
+    fn huginn_facts_load_empty_from_older_files_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"notes_folder":"/tmp/n","language":"En"}"#).unwrap();
+        assert!(old.huginn_facts.is_empty());
+        let s = Settings { huginn_facts: "Pricing: 99 EUR for a yearly plan".to_owned(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
     }
 
     #[test]
@@ -524,6 +541,7 @@ mod tests {
         assert_eq!(s.summarizer, Summarizer::Ollama);
         assert_eq!(s.claude_model, "claude-sonnet-5-5");
         assert_eq!(s.shortcut, DEFAULT_SHORTCUT);
+        assert!(s.huginn_facts.is_empty());
         let empty: Settings = serde_json::from_str("{}").unwrap();
         // A file without the first-run flag belongs to an existing user: no onboarding for them.
         assert!(empty.onboarding_done);
