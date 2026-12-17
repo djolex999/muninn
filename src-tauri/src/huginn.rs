@@ -2509,6 +2509,44 @@ async fn live_general_hint_at(
     Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
 }
 
+/// Huginn's last word before the meeting ends: what is still open in the whole call.
+pub const WRAP_UP_RULES: &str = r#"Sastanak se uskoro završava. Ništa te nisam pitao. Pređi preko celog transkripta i javi mi ono što je ostalo otvoreno pre nego što završimo: pitanja koja su postavljena a nisu dobila odgovor, obećanja (moja ili njihova) bez roka ili bez jasnog vlasnika, i odluke bez nosioca. Najviše 4 stavke, svaka u svom redu i počinje sa "- ", kratko, na jeziku razgovora (engleski razgovor, engleski odgovor). Ne izmišljaj ništa čega nema u transkriptu. Ako je sve zatvoreno, odgovori tačno: NIŠTA"#;
+/// My message for the wrap-up.
+pub const WRAP_UP_ASK: &str = "(Ništa te nisam pitao.) Sastanak se uskoro završava: šta je ostalo otvoreno?";
+
+/// The wrap-up look over the whole call (`ctx.lines` holds all of it). `text` is empty when
+/// everything is closed.
+pub async fn live_wrap_up(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+) -> Result<ChatReply, AppError> {
+    live_wrap_up_at(CLAUDE_BASE_URL, settings, key_lookup, ctx, history).await
+}
+
+async fn live_wrap_up_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+) -> Result<ChatReply, AppError> {
+    if settings.summarizer != Summarizer::Claude {
+        return Err(summary_err("Huginn needs Claude (Settings > Summarizer)"));
+    }
+    let key = key_lookup()?
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
+    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), WRAP_UP_RULES);
+    let message = build_chat_message(ctx, &settings.vocabulary, WRAP_UP_ASK);
+    let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
+    let text = strip_think(&reply.text).trim().to_owned();
+    let text = if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) { String::new() } else { text };
+    Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
+}
+
 /// Marks of an ask that may not be for the user, in a call with more than two people.
 pub const ASK_MAYBE_SR: &str = "Možda za tebe: ";
 pub const ASK_MAYBE_EN: &str = "Maybe for you: ";
@@ -4548,6 +4586,30 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let key = || Ok(Some("sk-k".to_owned()));
         let r = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Koliko?", &|_| {}));
         assert!(r.is_err(), "ended before it was finished");
+    }
+
+    #[test]
+    fn wrap_up_rules_ask_for_open_items_and_allow_silence() {
+        assert!(WRAP_UP_RULES.contains(NUDGE_NOTHING));
+        assert!(!WRAP_UP_RULES.contains('\u{2014}'));
+        assert!(WRAP_UP_RULES.contains("Najviše 4 stavke"));
+    }
+
+    #[test]
+    fn wrap_up_sends_the_whole_call_and_stays_quiet_when_all_is_closed() {
+        let key = || Ok(Some("sk-k".to_owned()));
+        let (url, rx) = fake_server(200, &claude_body_with("- Niko nije odgovorio ko šalje ugovor\n- Cenovnik bez roka"));
+        let out = block_on(live_wrap_up_at(&url, &Settings::default(), &key, &live_ctx(), &[])).unwrap();
+        assert_eq!(out.text, "- Niko nije odgovorio ko šalje ugovor\n- Cenovnik bez roka");
+        let sent = rx.recv().unwrap().json();
+        assert!(sent_system(&sent).ends_with(WRAP_UP_RULES));
+        let last = sent["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+        assert!(last.contains("Oni: Ko šalje cenovnik?") && last.contains("Ja: Poslaću ga do petka."), "both sides");
+        assert!(last.ends_with(WRAP_UP_ASK));
+        let (url, _rx) = fake_server(200, &claude_body_with("NIŠTA"));
+        let out = block_on(live_wrap_up_at(&url, &Settings::default(), &key, &live_ctx(), &[])).unwrap();
+        assert!(out.text.is_empty());
+        assert_eq!(out.input_tokens, 700, "a quiet call is still billed");
     }
 
     #[test]
