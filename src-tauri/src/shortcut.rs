@@ -103,8 +103,9 @@ pub fn register_moment(app: &AppHandle) -> Result<(), AppError> {
 }
 
 /// Forces an answer to what they said last, past the question gate and the gap (a meeting
-/// recording only). Fixed, like the moment shortcut.
-pub const ANSWER_SHORTCUT: &str = "CmdOrCtrl+Shift+K";
+/// recording only). Fixed, like the moment shortcut. Three modifiers: Cmd/Ctrl+Shift+K belongs to
+/// Teams (raise hand) and Firefox (web console), and a global shortcut takes the key from them.
+pub const ANSWER_SHORTCUT: &str = "CmdOrCtrl+Alt+Shift+K";
 
 /// Registers the "Answer that" shortcut (call when a meeting recording starts).
 pub fn register_answer_now(app: &AppHandle) -> Result<(), AppError> {
