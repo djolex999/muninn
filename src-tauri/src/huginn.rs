@@ -2149,10 +2149,22 @@ async fn claude_live_stream_to(
 }
 
 async fn claude_live_reply_to(base_url: &str, api_key: &str, model: &str, system: &str, messages: Value) -> Result<LiveReply, AppError> {
+    claude_live_reply_within(base_url, api_key, model, system, messages, LIVE_TIMEOUT).await
+}
+
+/// `claude_live_reply_to` with its own timeout (the wrap-up reads a whole call).
+async fn claude_live_reply_within(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system: &str,
+    messages: Value,
+    timeout: Duration,
+) -> Result<LiveReply, AppError> {
     let body = live_body(model, system, messages);
     let url = format!("{}/v1/messages", base_url.trim_end_matches('/'));
     let reply = post_json(
-        &client(LIVE_TIMEOUT)?,
+        &client(timeout)?,
         "Claude",
         &url,
         &[("x-api-key", api_key), ("anthropic-version", ANTHROPIC_VERSION)],
@@ -2541,11 +2553,15 @@ async fn live_wrap_up_at(
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
     let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), WRAP_UP_RULES);
     let message = build_chat_message(ctx, &settings.vocabulary, WRAP_UP_ASK);
-    let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
+    let reply =
+        claude_live_reply_within(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message), WRAP_UP_TIMEOUT).await?;
     let text = strip_think(&reply.text).trim().to_owned();
     let text = if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) { String::new() } else { text };
     Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
 }
+
+/// The wrap-up reads a whole call and is not streamed: more room than a fast lane.
+const WRAP_UP_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Marks of an ask that may not be for the user, in a call with more than two people.
 pub const ASK_MAYBE_SR: &str = "Možda za tebe: ";
