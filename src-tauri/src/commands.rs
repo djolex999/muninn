@@ -844,6 +844,21 @@ pub async fn huginn_nudge(app: AppHandle) -> Result<bool, AppError> {
     crate::live::ask::nudge(app).await
 }
 
+/// The Answer questions / Catch asks switches of this recording.
+#[tauri::command]
+#[specta::specta]
+pub fn huginn_toggles(state: State<'_, AppState>) -> crate::live::ask::LiveToggles {
+    state.live_ask.toggles()
+}
+
+/// Sets both switches for this recording; returns what is now set.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_toggles(state: State<'_, AppState>, toggles: crate::live::ask::LiveToggles) -> crate::live::ask::LiveToggles {
+    state.live_ask.set_toggles(toggles);
+    state.live_ask.toggles()
+}
+
 /// The chat so far (a window opened mid-call restores it).
 #[tauri::command]
 #[specta::specta]

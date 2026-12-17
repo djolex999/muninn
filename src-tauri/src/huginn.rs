@@ -2276,6 +2276,109 @@ pub fn interview_ask(their_words: &str) -> String {
     format!("(Ništa te nisam pitao.) Upravo su rekli: \"{}\". Šta da odgovorim?", their_words.trim())
 }
 
+/// The "Answer questions" toggle outside an interview: the other side just asked something and
+/// Huginn whispers the answer if it is for the user and the context has it (spec 2026-12-17).
+pub const GENERAL_ANSWER_RULES: &str = r#"Sada te korisnik ništa nije pitao. Druga strana (Oni) je upravo nešto pitala. Ako je pitanje upućeno meni i odgovor postoji u briefu, mojim beleškama, mom materijalu ili ranijim beleškama, šapni mi odgovor: jedna do tri rečenice, bez uvoda i bez ponavljanja pitanja, na jeziku razgovora (engleski razgovor, engleski odgovor). Ne izmišljaj činjenice kojih u kontekstu nema. Ako sam u transkriptu već odgovorio, ako pitanje nije za mene, ako je to molba da nešto uradim a ne pitanje, ako je ćaskanje, ili kontekst nema odgovor, odgovori tačno: NIŠTA"#;
+
+/// Huginn's answer to the question the other side just asked, in any call. Both sides' lines travel,
+/// so he sees when the user already answered. `text` is empty when he stayed quiet.
+pub async fn live_general_hint(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+) -> Result<ChatReply, AppError> {
+    live_general_hint_at(CLAUDE_BASE_URL, settings, key_lookup, ctx, history, their_words).await
+}
+
+async fn live_general_hint_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+) -> Result<ChatReply, AppError> {
+    if settings.summarizer != Summarizer::Claude {
+        return Err(summary_err("Huginn needs Claude (Settings > Summarizer)"));
+    }
+    let key = key_lookup()?
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
+    let system = format!("{}\n\n{GENERAL_ANSWER_RULES}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name));
+    let message = build_chat_message_with(ctx, &settings.vocabulary, &settings.huginn_reference, &interview_ask(their_words));
+    let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
+    let text = strip_think(&reply.text).trim().to_owned();
+    let text = if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) || repeats_earlier(&text, history) {
+        String::new()
+    } else {
+        text
+    };
+    Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
+}
+
+/// Marks of an ask that may not be for the user, in a call with more than two people.
+pub const ASK_MAYBE_SR: &str = "Možda za tebe: ";
+pub const ASK_MAYBE_EN: &str = "Maybe for you: ";
+
+/// The "Catch asks" toggle: Huginn turns a request or promise from the other side into one line.
+pub fn catch_ask_rules(one_on_one: bool) -> String {
+    let scope = if one_on_one {
+        "Ovo je razgovor jedan na jedan: sve što Oni traže, traže od mene.".to_owned()
+    } else {
+        format!("U razgovoru je više ljudi: ako nije jasno da je upućeno meni, počni red sa \"{ASK_MAYBE_SR}\" (u engleskom razgovoru \"{ASK_MAYBE_EN}\").")
+    };
+    format!(
+        "Sada te korisnik ništa nije pitao. Druga strana (Oni) je upravo nešto zatražila ili obećala. Ako je to molba ili zadatak za mene, ili obećanje dato meni, zapiši to u jednom redu, na jeziku razgovora: \"Traže: šta treba da uradim (ko traži, ako se vidi)\", u engleskom razgovoru \"Ask: ...\"; za njihovo obećanje \"Obećali: ...\", odnosno \"Promised: ...\". Ne izmišljaj imena ni rokove. {scope} Ako to nije ni molba ni obećanje, ako je jasno upućeno nekom drugom, ili je već u tvojim ranijim porukama, odgovori tačno: {NUDGE_NOTHING}"
+    )
+}
+
+/// The "my message" part of a catch-asks request.
+pub fn caught_ask(their_words: &str) -> String {
+    format!("(Ništa te nisam pitao.) Upravo su rekli: \"{}\". Ima li tu nešto za mene?", their_words.trim())
+}
+
+/// Huginn's one-line note of an ask or promise in what the other side just said. `text` is empty
+/// when there is nothing for the user. No reference text travels: this is not an answer.
+pub async fn live_catch_ask(
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+    one_on_one: bool,
+) -> Result<ChatReply, AppError> {
+    live_catch_ask_at(CLAUDE_BASE_URL, settings, key_lookup, ctx, history, their_words, one_on_one).await
+}
+
+async fn live_catch_ask_at(
+    claude_base_url: &str,
+    settings: &Settings,
+    key_lookup: &KeyLookup<'_>,
+    ctx: &LiveContext,
+    history: &[ChatTurn],
+    their_words: &str,
+    one_on_one: bool,
+) -> Result<ChatReply, AppError> {
+    if settings.summarizer != Summarizer::Claude {
+        return Err(summary_err("Huginn needs Claude (Settings > Summarizer)"));
+    }
+    let key = key_lookup()?
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
+    let system = format!("{}\n\n{}", with_user(LIVE_CHAT_SYSTEM_PROMPT, &settings.user_name), catch_ask_rules(one_on_one));
+    let message = build_chat_message(ctx, &settings.vocabulary, &caught_ask(their_words));
+    let reply = claude_live_reply_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message)).await?;
+    // One line only: a chatty "NIŠTA, because ..." or a second paragraph never reaches the chat or the leads.
+    let stripped = strip_think(&reply.text);
+    let line = stripped.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
+    let text = if reply.stop_reason == "refusal" || is_nothing(&line) || repeats_earlier(&line, history) { String::new() } else { line };
+    Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
+}
+
 /// One chat message. Claude only, like the cards.
 pub async fn live_chat(
     settings: &Settings,
@@ -4193,6 +4296,78 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let (url, _rx) = fake_server(200, body);
         let out = block_on(live_nudge_at(&url, &Settings::default(), &key, &live_ctx(), &[])).unwrap().unwrap();
         assert_eq!(out.text, "Pitaj ih za rok isporuke.");
+    }
+
+    fn claude_body_with(text: &str) -> String {
+        json!({"content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "usage": {"input_tokens": 700, "output_tokens": 9}}).to_string()
+    }
+
+    #[test]
+    fn general_answer_rules_allow_silence_and_stay_plain() {
+        assert!(GENERAL_ANSWER_RULES.contains(NUDGE_NOTHING));
+        assert!(!GENERAL_ANSWER_RULES.contains('\u{2014}'));
+        assert!(GENERAL_ANSWER_RULES.contains("jedna do tri rečenice"));
+    }
+
+    #[test]
+    fn general_hint_sends_both_sides() {
+        let key = || Ok(Some("sk-k".to_owned()));
+        let (url, rx) = fake_server(200, &claude_body_with("Paket je 49 EUR mesečno."));
+        let words = "Ko šalje cenovnik?";
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], words)).unwrap();
+        assert_eq!(out.text, "Paket je 49 EUR mesečno.");
+        assert_eq!(out.input_tokens, 700);
+        let sent = rx.recv().unwrap().json();
+        let system = sent["system"].as_str().unwrap();
+        assert!(system.starts_with(&with_user(LIVE_CHAT_SYSTEM_PROMPT, "")));
+        assert!(system.ends_with(GENERAL_ANSWER_RULES));
+        let last = sent["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+        assert!(last.contains("Oni: Ko šalje cenovnik?"), "their line is in");
+        assert!(last.contains("Ja: Poslaću ga do petka."), "the user's own line is in too");
+        assert!(last.ends_with(&interview_ask(words)));
+    }
+
+    #[test]
+    fn general_hint_is_quiet_on_nothing_and_on_a_repeat() {
+        let key = || Ok(Some("sk-k".to_owned()));
+        let (url, _rx) = fake_server(200, &claude_body_with("NIŠTA"));
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Koliko košta?")).unwrap();
+        assert!(out.text.is_empty());
+        assert_eq!(out.input_tokens, 700, "a quiet call is still billed");
+        let said = "Paket košta četrdeset devet evra mesečno bez PDV-a.";
+        let history = [turn(ChatRole::Huginn, said)];
+        let (url, _rx) = fake_server(200, &claude_body_with(said));
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &history, "Koliko košta?")).unwrap();
+        assert!(out.text.is_empty(), "the same answer twice is dropped");
+    }
+
+    #[test]
+    fn catch_ask_rules_mark_uncertain_asks_only_in_a_group() {
+        let group = catch_ask_rules(false);
+        assert!(group.contains(ASK_MAYBE_SR) && group.contains(ASK_MAYBE_EN));
+        let solo = catch_ask_rules(true);
+        assert!(!solo.contains(ASK_MAYBE_SR) && !solo.contains(ASK_MAYBE_EN));
+        assert!(solo.contains("jedan na jedan"));
+        for rules in [&group, &solo] {
+            assert!(rules.contains(NUDGE_NOTHING));
+            assert!(!rules.contains('\u{2014}'));
+            assert!(!rules.contains('{'), "no unfilled placeholder");
+        }
+        assert!(caught_ask(" Pošalji ponudu ").contains("\"Pošalji ponudu\""));
+    }
+
+    #[test]
+    fn catch_ask_keeps_one_line_or_nothing() {
+        let key = || Ok(Some("sk-k".to_owned()));
+        let (url, rx) = fake_server(200, &claude_body_with("Traže: pošalji ponudu do petka (Marko)\n\nObjašnjenje: rekao je to."));
+        let out = block_on(live_catch_ask_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Pošalji ponudu do petka", true)).unwrap();
+        assert_eq!(out.text, "Traže: pošalji ponudu do petka (Marko)");
+        let sent = rx.recv().unwrap().json();
+        assert!(sent["system"].as_str().unwrap().ends_with(&catch_ask_rules(true)));
+        let (url, _rx) = fake_server(200, &claude_body_with("NIŠTA."));
+        let out = block_on(live_catch_ask_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Pošalji ponudu", false)).unwrap();
+        assert!(out.text.is_empty());
+        assert_eq!(out.input_tokens, 700);
     }
 
     #[test]
