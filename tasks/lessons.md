@@ -143,3 +143,7 @@ Applies when: composing system prompts from several parts in `huginn.rs`.
 ## L37: a fixed global shortcut needs its own register flag and a place in the collision check (2026-12-17)
 Cmd+Shift+K was unregistered only inside the branch that unregisters the live key, and it was missing from `check_shortcuts_differ`: if the live key failed to register it stayed global after the call, and a user who set their own action to the same key lost it at Stop. Track "registered by this meeting" per key, and list every fixed key in the collision check.
 Applies when: adding a global shortcut in `shortcut.rs` or `controller.rs`.
+
+## L38: do not cache "absent" from a lookup that can fail or change mid-call (2026-12-17)
+The wrap-up first cached the calendar event's end once per recording, and a failed lookup became "no event" for the whole call while an extended or moved event kept its old end. Cache the stable key, never store absence from an error, and look the changing value up again near the moment it is used (within 15 min of the end, at most once a minute).
+Applies when: a live feature reads calendar or other external data once per recording in `live/ask.rs`.
