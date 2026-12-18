@@ -147,3 +147,7 @@ Applies when: adding a global shortcut in `shortcut.rs` or `controller.rs`.
 ## L38: do not cache "absent" from a lookup that can fail or change mid-call (2026-12-17)
 The wrap-up first cached the calendar event's end once per recording, and a failed lookup became "no event" for the whole call while an extended or moved event kept its old end. Cache the stable key, never store absence from an error, and look the changing value up again near the moment it is used (within 15 min of the end, at most once a minute).
 Applies when: a live feature reads calendar or other external data once per recording in `live/ask.rs`.
+
+## L39: a live-context source that reuses an existing query inherits that query's scope (2026-12-17)
+`person_in` matches an action's owner by first name across every note, and Outlook ICS feeds keep you as an attendee, so the first person line leaked another client's action and, for your own name, matched every meeting. Cut each new source down to the call's own meetings (`scoped_to_meetings`), drop your own name from `invited` (`without_self`), and compute it once per recording.
+Applies when: adding any source to the live context in `live/ask.rs`. Revisit if: the people index gets a per-meeting scope of its own.

@@ -78,6 +78,15 @@ pub struct LiveToggles {
     pub catch_asks: bool,
 }
 
+/// What the invited people add to a call: one line each, and the paths of every meeting they were
+/// in (the only past notes a live search may read).
+#[derive(Debug, Clone, Default)]
+struct PeopleScope {
+    invited: Vec<String>,
+    lines: String,
+    paths: std::collections::HashSet<String>,
+}
+
 #[derive(Debug, Default)]
 struct Kept {
     items: Vec<LiveItem>,
@@ -99,6 +108,9 @@ struct Kept {
     wrapped_up: bool,
     /// Wrap-up attempts so far: a failed one is tried once more on a later tick.
     wrap_up_tries: u8,
+    /// The invited people's lines and meeting paths, computed once per recording (the names are
+    /// fixed for it; this is keyed by them in case the invite is read late).
+    people: Option<PeopleScope>,
     /// Auto is on in the Huginn window (the window tells Rust; a new recording starts off).
     auto: bool,
     /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
@@ -280,6 +292,18 @@ impl LiveAsk {
         }
     }
 
+    /// The people scope of this recording, when it was computed for exactly these invited names.
+    fn people_scope(&self, invited: &[String]) -> Option<(String, std::collections::HashSet<String>)> {
+        self.kept().people.as_ref().filter(|p| p.invited == invited).map(|p| (p.lines.clone(), p.paths.clone()))
+    }
+
+    fn set_people_scope(&self, generation: u64, invited: &[String], lines: String, paths: std::collections::HashSet<String>) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.people = Some(PeopleScope { invited: invited.to_vec(), lines, paths });
+        }
+    }
+
     pub fn auto(&self) -> bool {
         self.kept().auto
     }
@@ -422,11 +446,18 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         }),
         _ => None,
     };
-    let knowledge = brief.as_ref().map(|b| brief_knowledge(app, b)).unwrap_or_default();
+    let invited = without_self(crate::controller::peek_invited(session_id), &settings.user_name);
+    // With the brief switched off no past note goes into a call: not the summaries, not the people.
+    let people_lines = if settings.pre_meeting_brief {
+        people_of_this_call(app, &invited, brief.as_ref(), state.live_ask.generation()).0
+    } else {
+        String::new()
+    };
+    let knowledge = join_knowledge(&brief.as_ref().map(|b| brief_knowledge(app, b)).unwrap_or_default(), &people_lines);
     let ctx = LiveContext {
         elapsed_ms,
         title,
-        invited: crate::controller::peek_invited(session_id),
+        invited,
         brief,
         notepad,
         lines,
@@ -458,6 +489,99 @@ fn brief_knowledge(app: &AppHandle, brief: &crate::brief::Brief) -> String {
         .join("\n")
 }
 
+/// Drops your own name from the invited list: some calendar feeds (Outlook ICS) keep you as an
+/// attendee, and "you" matches every meeting you were ever in. Needs `user_name` to be set.
+fn without_self(invited: Vec<String>, user_name: &str) -> Vec<String> {
+    let me = crate::index::person_key(user_name);
+    if me.is_empty() {
+        return invited;
+    }
+    invited.into_iter().filter(|n| crate::index::person_key(n) != me).collect()
+}
+
+/// A person's view cut down to what belongs to this person's own meetings: an open action or
+/// question counts only when its note is one of them. (`person_in` also matches an owner by
+/// first name in any note, which could be another client's.)
+fn scoped_to_meetings(mut view: crate::queries::PersonView) -> crate::queries::PersonView {
+    let paths: std::collections::HashSet<String> = view.meetings.iter().map(|m| m.path.clone()).collect();
+    view.their_actions.retain(|c| paths.contains(&c.note_path));
+    view.my_actions.retain(|c| paths.contains(&c.note_path));
+    view.questions.retain(|q| paths.contains(&q.note_path));
+    view
+}
+
+/// One line about a person for the live context: when we last met and what is open from those
+/// meetings. Items the brief already lists are skipped. `None` when nothing is left.
+fn person_line(view: &crate::queries::PersonView, brief: Option<&crate::brief::Brief>) -> Option<String> {
+    const MAX_ITEMS: usize = 3;
+    const MAX_ITEM_CHARS: usize = 100;
+    let cut = |t: &str| -> String { t.chars().take(MAX_ITEM_CHARS).collect() };
+    let in_brief = |c: &crate::queries::Commitment| {
+        brief.is_some_and(|b| b.commitments.iter().any(|x| x.note_path == c.note_path && x.line_no == c.line_no))
+    };
+    let mine: Vec<String> = view.my_actions.iter().filter(|c| !in_brief(c)).take(MAX_ITEMS).map(|c| cut(&c.text)).collect();
+    let theirs: Vec<String> = view
+        .their_actions
+        .iter()
+        .filter(|c| !in_brief(c))
+        .take(MAX_ITEMS)
+        .map(|c| match &c.due_iso {
+            Some(d) => format!("{} (rok {d})", cut(&c.text)),
+            None => cut(&c.text),
+        })
+        .collect();
+    let question = view.questions.iter().find(|q| !brief.is_some_and(|b| b.questions.contains(&q.text)));
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(m) = view.meetings.first() {
+        parts.push(format!("last met {} ({}).", m.date_iso.get(..10).unwrap_or(&m.date_iso), cut(&m.title)));
+    }
+    if !mine.is_empty() {
+        parts.push(format!("My open items from meetings with them: {}.", mine.join("; ")));
+    }
+    if !theirs.is_empty() {
+        parts.push(format!("They owe me: {}.", theirs.join("; ")));
+    }
+    if let Some(q) = question {
+        parts.push(format!("Open question: {}", cut(&q.text)));
+    }
+    (!parts.is_empty()).then(|| format!("{}: {}", view.name, parts.join(" ")))
+}
+
+/// What the invited people add to this call, computed once per recording (the names are fixed for
+/// it): one line each for the first four, and the paths of every meeting any of them was in.
+/// With no names there is nothing, so nothing is searched either.
+fn people_of_this_call(
+    app: &AppHandle,
+    invited: &[String],
+    brief: Option<&crate::brief::Brief>,
+    generation: u64,
+) -> (String, std::collections::HashSet<String>) {
+    const MAX_LINES: usize = 4;
+    let live = &app.state::<AppState>().live_ask;
+    if let Some(known) = live.people_scope(invited) {
+        return known;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut paths = std::collections::HashSet::new();
+    if let Ok(conn) = crate::queries::open_index(app) {
+        let today = crate::queries::belgrade_today();
+        for (i, name) in invited.iter().enumerate() {
+            match crate::queries::person_in(&conn, name, today) {
+                Ok(view) => {
+                    paths.extend(view.meetings.iter().map(|m| m.path.clone()));
+                    if i < MAX_LINES {
+                        lines.extend(person_line(&scoped_to_meetings(view), brief));
+                    }
+                }
+                Err(e) => eprintln!("live Huginn: {name} not looked up: {e}"),
+            }
+        }
+    }
+    let lines = lines.join("\n");
+    live.set_people_scope(generation, invited, lines.clone(), paths.clone());
+    (lines, paths)
+}
+
 /// Two knowledge texts as one block, with a blank line between and no stray gap when one is empty.
 fn join_knowledge(base: &str, found: &str) -> String {
     match (base.trim().is_empty(), found.trim().is_empty()) {
@@ -467,36 +591,26 @@ fn join_knowledge(base: &str, found: &str) -> String {
     }
 }
 
-/// The past notes a live search may read: the brief's related notes, and every meeting the invited
-/// people were in. Never the rest: a price agreed with one client must not reach another's call.
-/// With no calendar event and no brief nothing is allowed, so nothing is searched.
-fn notes_of_this_call(
-    conn: &rusqlite::Connection,
-    brief_paths: &[String],
-    invited: &[String],
-    today: chrono::NaiveDate,
-) -> std::collections::HashSet<String> {
-    let mut allowed: std::collections::HashSet<String> = brief_paths.iter().cloned().collect();
-    for name in invited {
-        match crate::queries::person_in(conn, name, today) {
-            Ok(person) => allowed.extend(person.meetings.into_iter().map(|m| m.path)),
-            Err(e) => eprintln!("live Huginn: notes of {name} not listed: {e}"),
-        }
-    }
-    allowed
-}
-
-/// Searches the past notes of this call's people for `words` and adds what it finds to `ctx.knowledge`. A failed search
-/// leaves the context as it was: Huginn answers with less, never not at all.
+/// Searches the past notes of this call's people for `words` and adds what it finds to
+/// `ctx.knowledge`. A search may read only the brief's related notes and the meetings the invited
+/// people were in (the scope is computed once per recording by `people_of_this_call`): a price
+/// agreed with one client must not reach another's call. Nothing is searched when there is no
+/// brief and no invited name, or when the brief setting is off. A failed search leaves the
+/// context as it was: Huginn answers with less, never not at all.
 async fn with_found_notes(app: &AppHandle, mut ctx: LiveContext, words: &str) -> LiveContext {
+    let state = app.state::<AppState>();
+    if !state.settings_snapshot().pre_meeting_brief {
+        return ctx;
+    }
+    let mut allowed: std::collections::HashSet<String> =
+        ctx.brief.iter().flat_map(|b| b.notes.iter().map(|n| n.path.clone())).collect();
+    if let Some((_, paths)) = state.live_ask.people_scope(&ctx.invited) {
+        allowed.extend(paths);
+    }
     let (app2, words2) = (app.clone(), words.to_owned());
-    let brief_paths: Vec<String> = ctx.brief.iter().flat_map(|b| b.notes.iter().map(|n| n.path.clone())).collect();
-    let invited = ctx.invited.clone();
     let found = tauri::async_runtime::spawn_blocking(move || {
         let conn = crate::queries::open_index(&app2)?;
-        let today = crate::queries::belgrade_today();
-        let allowed = notes_of_this_call(&conn, &brief_paths, &invited, today);
-        crate::queries::live_knowledge_in(&conn, &words2, today, &allowed)
+        crate::queries::live_knowledge_in(&conn, &words2, crate::queries::belgrade_today(), &allowed)
     })
     .await
     .map_err(|e| AppError::Internal { message: e.to_string() })
@@ -1329,6 +1443,87 @@ mod tests {
         assert!(!ask.hint_due(90_000, "koliko košta paket"), "the same words are not answered twice");
         ask.note_hint(99, 0, "stale");
         assert!(ask.hint_due(90_000, "Zašto Rust?"), "a stale generation changes nothing");
+    }
+
+    fn commitment(text: &str, due: Option<&str>) -> crate::queries::Commitment {
+        crate::queries::Commitment {
+            note_path: "n.md".to_owned(),
+            note_title: "Dogovor".to_owned(),
+            note_date_iso: "2026-12-03T10:00:00+01:00".to_owned(),
+            line_no: 1,
+            text: text.to_owned(),
+            owner: "me".to_owned(),
+            owner_name: None,
+            due_iso: due.map(str::to_owned),
+            overdue_days: None,
+            done: false,
+        }
+    }
+
+    fn person_view() -> crate::queries::PersonView {
+        crate::queries::PersonView {
+            name: "Marko".to_owned(),
+            meetings: vec![crate::queries::PersonMeeting {
+                path: "n.md".to_owned(),
+                title: "Dogovor o ceni".to_owned(),
+                date_iso: "2026-12-03T10:00:00+01:00".to_owned(),
+            }],
+            their_actions: vec![commitment("pošalje ugovor", Some("2026-12-20"))],
+            my_actions: vec![commitment("pošaljem ponudu", None), commitment("javim rok", None)],
+            questions: vec![crate::queries::PersonQuestion { text: "Ko plaća?".to_owned(), note_path: "n.md".to_owned(), note_title: "Dogovor".to_owned() }],
+        }
+    }
+
+    #[test]
+    fn a_person_becomes_one_short_line_and_nothing_when_there_is_nothing() {
+        let line = person_line(&person_view(), None).unwrap();
+        assert!(line.starts_with("Marko: last met 2026-12-03 (Dogovor o ceni)."), "{line}");
+        assert!(line.contains("My open items from meetings with them: pošaljem ponudu; javim rok."), "{line}");
+        assert!(line.contains("They owe me: pošalje ugovor (rok 2026-12-20)."), "{line}");
+        assert!(line.contains("Open question: Ko plaća?"), "{line}");
+        let empty = crate::queries::PersonView { name: "Ana".to_owned(), meetings: vec![], their_actions: vec![], my_actions: vec![], questions: vec![] };
+        assert_eq!(person_line(&empty, None), None);
+        let long = "x".repeat(300);
+        let mut v = person_view();
+        v.meetings[0].title = long.clone();
+        v.questions[0].text = long;
+        let line = person_line(&v, None).unwrap();
+        assert!(line.chars().count() < 600, "titles and questions are capped too: {}", line.chars().count());
+    }
+
+    #[test]
+    fn items_from_other_notes_never_reach_the_line_and_the_brief_is_not_repeated() {
+        let mut v = person_view();
+        v.my_actions[1].line_no = 2;
+        v.their_actions[0].line_no = 3;
+        let mut elsewhere = commitment("pošalje B ponudu od 400 EUR", None);
+        elsewhere.note_path = "client-b.md".to_owned();
+        v.their_actions.push(elsewhere);
+        v.questions.push(crate::queries::PersonQuestion { text: "Cena za B?".to_owned(), note_path: "client-b.md".to_owned(), note_title: "B".to_owned() });
+        let scoped = scoped_to_meetings(v);
+        let line = person_line(&scoped, None).unwrap();
+        assert!(!line.contains("400 EUR") && !line.contains("Cena za B"), "another client's note is out: {line}");
+        assert!(line.contains("pošalje ugovor"));
+        // What the brief already lists is not said twice.
+        let brief = crate::brief::Brief {
+            event_id: "e".to_owned(),
+            title: "t".to_owned(),
+            start_iso: String::new(),
+            attendees: vec![],
+            notes: vec![],
+            commitments: vec![commitment("pošaljem ponudu", None)],
+            questions: vec!["Ko plaća?".to_owned()],
+        };
+        let line = person_line(&scoped, Some(&brief)).unwrap();
+        assert!(!line.contains("pošaljem ponudu") && !line.contains("Ko plaća"), "{line}");
+        assert!(line.contains("javim rok") && line.contains("pošalje ugovor"), "only what the brief lacks stays: {line}");
+    }
+
+    #[test]
+    fn your_own_name_is_not_one_of_the_people_on_the_call() {
+        let invited = vec!["Djordje Marković".to_owned(), "Nevena".to_owned()];
+        assert_eq!(without_self(invited.clone(), "djordje marković"), vec!["Nevena".to_owned()]);
+        assert_eq!(without_self(invited.clone(), ""), invited, "no name set: nothing to remove");
     }
 
     #[test]
