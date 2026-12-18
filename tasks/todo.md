@@ -127,9 +127,11 @@
 - [ ] Merge #13, then retarget #14 to main and merge it
 - [x] Remember the Answers/Asks toggles across calls (claude/huginn-polish)
 - [x] Wrap-up ~5 min before the calendar event ends, once per call, kept as leads (claude/huginn-polish, Opus-reviewed, fixes in)
-- [ ] Merge #15 (claude/huginn-polish, stacked on #14) after #13 and #14
 - [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
-- [ ] Next upgrades, ranked: open-items wrap-up before the event ends (M), fast model lane (S, measure Haiku Serbian in live/replay.rs first), per-person memory (S), after-call one click to Reminders (S-M), talk-share whisper (S, needs a toggle)
+- [x] Per-person memory: one line per invited person in the live context (PR #16, Opus-reviewed, fixes in)
+- [ ] Real-call test from the signed bundle built from claude/huginn-people (src-tauri/target/debug/bundle/macos/Muninn.app, not installed); read `live Huginn timing:` lines, check prompt-cache hit
+- [ ] Merge order: #13, retarget #14 to main, #15, #16 (each retargeted to main as the one below merges)
+- [ ] Next upgrades after the real-call test: fast model lane (after the model eval), talk-share whisper (needs a toggle), after-call one click to Reminders
 - [ ] Eval which Claude model Huginn and summaries should use (Sonnet default; Opus/Haiku via the new Settings picker), later, on real calls; no model change before that
 - [ ] Windows only: `gather` can wait up to 30 s on an ICS feed download about every 5 minutes (calendar_windows fetch_events inside the live context); use the stale copy and refresh in the background, or keep the brief per recording
 - [ ] Verify the Teams (raise hand) and Firefox (web console) clash with Cmd/Ctrl+Shift+K that made me move the hotkey to Cmd+Alt+Shift+K; make it configurable like live_shortcut if it still clashes
