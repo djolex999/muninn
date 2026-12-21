@@ -51,6 +51,22 @@ impl AppWindow {
     }
 }
 
+/// Shows the Huginn window for the "Answer that" key without taking the keyboard from the call:
+/// one that is already on screen is left alone.
+pub fn show_huginn(app: &AppHandle) -> Result<(), AppError> {
+    let which = AppWindow::Huginn;
+    if let Some(window) = app.get_webview_window(which.label()) {
+        if window.is_minimized().map_err(window_err)? {
+            window.unminimize().map_err(window_err)?;
+        }
+        if !window.is_visible().map_err(window_err)? {
+            window.show().map_err(window_err)?;
+        }
+        return Ok(());
+    }
+    build(app, which, false)
+}
+
 /// Shows and focuses the window, creating it the first time (or after it was closed).
 pub fn open(app: &AppHandle, which: AppWindow) -> Result<(), AppError> {
     if let Some(window) = app.get_webview_window(which.label()) {
@@ -60,6 +76,10 @@ pub fn open(app: &AppHandle, which: AppWindow) -> Result<(), AppError> {
         apply_on_top(app);
         return Ok(());
     }
+    build(app, which, true)
+}
+
+fn build(app: &AppHandle, which: AppWindow, focus: bool) -> Result<(), AppError> {
     let (width, height) = which.size();
     let (min_w, min_h) = which.min_size();
     let window = WebviewWindowBuilder::new(app, which.label(), WebviewUrl::App("index.html".into()))
@@ -68,9 +88,12 @@ pub fn open(app: &AppHandle, which: AppWindow) -> Result<(), AppError> {
         .min_inner_size(min_w, min_h)
         .resizable(true)
         .decorations(true)
+        .focused(focus)
         .build()
         .map_err(window_err)?;
-    window.set_focus().map_err(window_err)?;
+    if focus {
+        window.set_focus().map_err(window_err)?;
+    }
     apply_on_top(app);
     Ok(())
 }

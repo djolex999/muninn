@@ -135,3 +135,5 @@
 - [ ] Eval which Claude model Huginn and summaries should use (Sonnet default; Opus/Haiku via the new Settings picker), later, on real calls; no model change before that
 - [ ] Windows only: `gather` can wait up to 30 s on an ICS feed download about every 5 minutes (calendar_windows fetch_events inside the live context); use the stale copy and refresh in the background, or keep the brief per recording
 - [ ] Verify the Teams (raise hand) and Firefox (web console) clash with Cmd/Ctrl+Shift+K that made me move the hotkey to Cmd+Alt+Shift+K; make it configurable like live_shortcut if it still clashes
+- [ ] Before the Windows release: `without_self` needs the full name to match; `user_name` is often one word ("Djole"), so an Outlook ICS feed still keeps you among the invited
+- [x] Opus 5.6 re-review of #13 to #16: interview questions lost in the gap, "Answer that" could stay silent, failed people lookup cached, wrap-up blocked answers, typed question wiped, double answer after a failed ask (all fixed on claude/huginn-people)

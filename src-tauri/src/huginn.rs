@@ -2468,22 +2468,35 @@ pub fn interview_ask(their_words: &str) -> String {
 /// Huginn whispers the answer if it is for the user and the context has it (spec 2026-12-17).
 pub const GENERAL_ANSWER_RULES: &str = r#"Sada te korisnik ništa nije pitao. Druga strana (Oni) je upravo nešto pitala. Ako je pitanje upućeno meni i odgovor postoji u mojim činjenicama, briefu, mojim beleškama, mom materijalu ili ranijim beleškama, šapni mi odgovor: jedna do tri rečenice, bez uvoda i bez ponavljanja pitanja, na jeziku razgovora (engleski razgovor, engleski odgovor). Ne izmišljaj činjenice kojih u kontekstu nema. Ako sam u transkriptu već odgovorio, ako pitanje nije za mene, ako je to molba da nešto uradim a ne pitanje, ako je ćaskanje, ili kontekst nema odgovor, odgovori tačno: NIŠTA"#;
 
+/// The "Answer that" key: the user asked for this answer, so silence is not an option.
+pub const FORCED_ANSWER_RULES: &str = r#"Korisnik je upravo pritisnuo taster i traži odgovor odmah. Pogledaj šta je druga strana (Oni) poslednje rekla ili pitala i napiši šta da kažem: jedna do tri rečenice, bez uvoda i bez ponavljanja pitanja, na jeziku razgovora (engleski razgovor, engleski odgovor). Prvo koristi moje činjenice, brief, moje beleške, moj materijal i ranije beleške. Ako tamo nema odgovora, reci to u nekoliko reči, pa predloži odgovor iz opšteg znanja ili kako da pitanje odložim. Ne izmišljaj cene, rokove, imena ni obećanja. Ako sam već odgovorio, predloži šta da dodam. Uvek odgovori, nikad ne ćuti."#;
+/// My message when I press "Answer that".
+pub const FORCED_ANSWER_ASK: &str = "Šta da odgovorim na ono što su upravo rekli?";
+
+/// What the other side just said, and whether the user pressed "Answer that" for it.
+#[derive(Debug, Clone, Copy)]
+pub struct Heard<'a> {
+    pub words: &'a str,
+    pub forced: bool,
+}
+
 /// My message when Huginn answers on his own; their words come as data above it.
 pub const FAST_ANSWER_ASK: &str = "(Ništa te nisam pitao.) Šta da odgovorim na ono što su upravo rekli?";
 /// My message when Huginn looks for an ask or a promise in what they just said.
 pub const FAST_CATCH_ASK: &str = "(Ništa te nisam pitao.) Ima li u onome što su upravo rekli nešto za mene?";
 
 /// Huginn's answer to the question the other side just asked, in any call. Both sides' lines travel,
-/// so he sees when the user already answered. `text` is empty when he stayed quiet.
+/// so he sees when the user already answered. `text` is empty when he stayed quiet, which a forced
+/// answer is told not to do.
 pub async fn live_general_hint(
     settings: &Settings,
     key_lookup: &KeyLookup<'_>,
     ctx: &LiveContext,
     history: &[ChatTurn],
-    their_words: &str,
+    heard: Heard<'_>,
     on_partial: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatReply, AppError> {
-    live_general_hint_at(CLAUDE_BASE_URL, settings, key_lookup, ctx, history, their_words, on_partial).await
+    live_general_hint_at(CLAUDE_BASE_URL, settings, key_lookup, ctx, history, heard, on_partial).await
 }
 
 async fn live_general_hint_at(
@@ -2492,7 +2505,7 @@ async fn live_general_hint_at(
     key_lookup: &KeyLookup<'_>,
     ctx: &LiveContext,
     history: &[ChatTurn],
-    their_words: &str,
+    heard: Heard<'_>,
     on_partial: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatReply, AppError> {
     if settings.summarizer != Summarizer::Claude {
@@ -2502,8 +2515,10 @@ async fn live_general_hint_at(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .ok_or_else(|| summary_err("no Claude API key in the Keychain (set it in Settings)"))?;
-    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), GENERAL_ANSWER_RULES);
-    let message = build_fast_message(ctx, &settings.vocabulary, &settings.huginn_reference, their_words, FAST_ANSWER_ASK);
+    let (rules, my_message) =
+        if heard.forced { (FORCED_ANSWER_RULES, FORCED_ANSWER_ASK) } else { (GENERAL_ANSWER_RULES, FAST_ANSWER_ASK) };
+    let system = with_rules(&live_system(LIVE_CHAT_SYSTEM_PROMPT, settings), rules);
+    let message = build_fast_message(ctx, &settings.vocabulary, &settings.huginn_reference, heard.words, my_message);
     // Streamed: the first words show while the rest is still being written. Half-answers that are
     // too short or start like "NIŠTA" are held back (`partial_worth_showing`).
     let show = |text: &str| {
@@ -2513,11 +2528,8 @@ async fn live_general_hint_at(
     };
     let reply = claude_live_stream_to(claude_base_url, &key, &settings.claude_model, &system, chat_messages(history, &message), &show).await?;
     let text = strip_think(&reply.text).trim().to_owned();
-    let text = if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) || repeats_earlier(&text, history) {
-        String::new()
-    } else {
-        text
-    };
+    let repeat = !heard.forced && repeats_earlier(&text, history);
+    let text = if reply.stop_reason == "refusal" || text.is_empty() || is_nothing(&text) || repeat { String::new() } else { text };
     Ok(ChatReply { text, input_tokens: reply.input_tokens, output_tokens: reply.output_tokens })
 }
 
@@ -4600,7 +4612,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         // A stream that closes with no stop reason is a failure, not a finished answer.
         let (url, _rx) = fake_server(200, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Cena je 49\"}}\n\n");
         let key = || Ok(Some("sk-k".to_owned()));
-        let r = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Koliko?", &|_| {}));
+        let r = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], Heard { words: "Koliko?", forced: false }, &|_| {}));
         assert!(r.is_err(), "ended before it was finished");
     }
 
@@ -4684,7 +4696,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let (url, rx) = fake_server(200, &sse_body(&["Paket je 49 EUR ", "mesečno."]));
         let words = "Ko šalje cenovnik?";
         let shown = std::sync::Mutex::new(Vec::<String>::new());
-        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], words, &|t| shown.lock().unwrap().push(t.to_owned()))).unwrap();
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], Heard { words, forced: false }, &|t| shown.lock().unwrap().push(t.to_owned()))).unwrap();
         assert_eq!(out.text, "Paket je 49 EUR mesečno.");
         assert_eq!(out.input_tokens, 730, "700 plus a tenth of 300 read from the cache");
         assert_eq!(shown.lock().unwrap().last().map(String::as_str), Some("Paket je 49 EUR mesečno."), "the streamed text reaches the window");
@@ -4716,15 +4728,30 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let key = || Ok(Some("sk-k".to_owned()));
         let shown = std::sync::Mutex::new(Vec::<String>::new());
         let (url, _rx) = fake_server(200, &sse_body(&["NIŠTA"]));
-        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], "Koliko košta?", &|t| shown.lock().unwrap().push(t.to_owned()))).unwrap();
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &[], Heard { words: "Koliko košta?", forced: false }, &|t| shown.lock().unwrap().push(t.to_owned()))).unwrap();
         assert!(out.text.is_empty());
         assert!(shown.lock().unwrap().is_empty(), "silence never flashes on screen");
         assert_eq!(out.input_tokens, 730, "a quiet call is still billed");
         let said = "Paket košta četrdeset devet evra mesečno bez PDV-a.";
         let history = [turn(ChatRole::Huginn, said)];
         let (url, _rx) = fake_server(200, &sse_body(&[said]));
-        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &history, "Koliko košta?", &|_| {})).unwrap();
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &history, Heard { words: "Koliko košta?", forced: false }, &|_| {})).unwrap();
         assert!(out.text.is_empty(), "the same answer twice is dropped");
+    }
+
+    #[test]
+    fn a_forced_answer_has_no_silence_rule_and_may_repeat() {
+        assert!(!FORCED_ANSWER_RULES.contains(NUDGE_NOTHING) && !FORCED_ANSWER_RULES.contains('\u{2014}'));
+        let key = || Ok(Some("sk-k".to_owned()));
+        let said = "Paket košta četrdeset devet evra mesečno bez PDV-a.";
+        let history = [turn(ChatRole::Huginn, said)];
+        let (url, rx) = fake_server(200, &sse_body(&[said]));
+        let heard = Heard { words: "Koliko košta?", forced: true };
+        let out = block_on(live_general_hint_at(&url, &Settings::default(), &key, &live_ctx(), &history, heard, &|_| {})).unwrap();
+        assert_eq!(out.text, said, "a press always shows the answer");
+        let sent = rx.recv().unwrap().json();
+        assert!(sent_system(&sent).ends_with(FORCED_ANSWER_RULES));
+        assert!(!sent_system(&sent).contains(GENERAL_ANSWER_RULES));
     }
 
     #[test]

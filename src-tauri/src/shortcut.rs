@@ -112,11 +112,7 @@ pub fn register_answer_now(app: &AppHandle) -> Result<(), AppError> {
     register_with(app, ANSWER_SHORTCUT, |app| {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = crate::live::ask::answer_now(app).await {
-                if !matches!(e, AppError::Busy) {
-                    eprintln!("answer that: {e}");
-                }
-            }
+            crate::live::ask::answer_now(app).await;
         });
     })
 }

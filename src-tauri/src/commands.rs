@@ -871,7 +871,7 @@ pub fn set_huginn_auto(state: State<'_, AppState>, on: bool) {
 #[tauri::command]
 #[specta::specta]
 pub fn huginn_chat_state(state: State<'_, AppState>) -> crate::live::ask::LiveChat {
-    state.live_ask.chat_state(&state.settings_snapshot().claude_model, None, None)
+    state.live_ask.chat_state_now(&state.settings_snapshot().claude_model)
 }
 
 /// Stop and delete both files.

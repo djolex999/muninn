@@ -115,9 +115,14 @@ struct Kept {
     auto: bool,
     /// The two per-call switches in the Huginn window (default off, cleared by `reset`).
     toggles: LiveToggles,
-    /// Start of the newest line the fast lanes have looked at. Apart from `nudged_until_ms`, which
-    /// is how the general look counts its 30 new words: sharing it would starve that look.
-    fast_until_ms: u32,
+    /// Start of the newest line each fast lane is done with. One mark per lane, so when one call
+    /// fails only that one is asked again. Apart from `nudged_until_ms`, which is how the general
+    /// look counts its 30 new words: sharing it would starve that look.
+    answer_until_ms: u32,
+    ask_until_ms: u32,
+    /// Why the last "Answer that" press showed no answer. Kept, not only sent, because the window
+    /// may still be opening; gone with the next press, message or look.
+    answer_error: Option<String>,
     /// Start of the newest live line Huginn has already looked at on his own.
     nudged_until_ms: u32,
     /// Session time of Huginn's last look on his own (general mode: one per `NUDGE_EVERY_MS`).
@@ -143,6 +148,9 @@ pub struct LiveAsk {
     /// Auto has its own flag, so a message typed while Huginn looks on his own is not refused
     /// (review C1).
     nudge_in_flight: AtomicBool,
+    /// The wrap-up reads the whole call for up to `WRAP_UP_TIMEOUT`: its own flag, so answers and
+    /// the "Answer that" key keep working meanwhile.
+    wrap_up_in_flight: AtomicBool,
     kept: Mutex<Kept>,
 }
 
@@ -211,6 +219,7 @@ impl LiveAsk {
         k.input_tokens += u64::from(input_tokens);
         k.output_tokens += u64::from(output_tokens);
         k.streaming = None;
+        k.answer_error = None;
         k.nudged_until_ms = k.nudged_until_ms.max(looked_until_ms);
         if let Some(t) = said {
             if lead && k.nudge_leads.len() < huginn::NUDGE_LEADS_MAX {
@@ -273,15 +282,16 @@ impl LiveAsk {
         }
     }
 
-    /// True while the wrap-up is still mine to give: not given yet and tried fewer than twice.
-    /// Counts the attempt.
-    fn claim_wrap_up(&self, generation: u64) -> bool {
+    /// Starts the wrap-up when it is still mine to give: none is running, not given yet and tried
+    /// fewer than twice. Counts the attempt; hold the guard while it runs.
+    fn claim_wrap_up(&self, generation: u64) -> Option<InFlight<'_>> {
+        let guard = InFlight::begin(&self.wrap_up_in_flight)?;
         let mut k = self.kept();
         if k.generation != generation || k.wrapped_up || k.wrap_up_tries >= WRAP_UP_TRIES {
-            return false;
+            return None;
         }
         k.wrap_up_tries += 1;
-        true
+        Some(guard)
     }
 
     /// The wrap-up went through (even if it had nothing to say): no more attempts.
@@ -297,10 +307,12 @@ impl LiveAsk {
         self.kept().people.as_ref().filter(|p| p.invited == invited).map(|p| (p.lines.clone(), p.paths.clone()))
     }
 
-    fn set_people_scope(&self, generation: u64, invited: &[String], lines: String, paths: std::collections::HashSet<String>) {
+    /// Keeps the people scope for the rest of the recording, unless a lookup failed (`complete`
+    /// false): then the next look tries again (L38).
+    fn keep_people_scope(&self, generation: u64, scope: PeopleScope, complete: bool) {
         let mut k = self.kept();
-        if k.generation == generation {
-            k.people = Some(PeopleScope { invited: invited.to_vec(), lines, paths });
+        if complete && k.generation == generation {
+            k.people = Some(scope);
         }
     }
 
@@ -313,14 +325,26 @@ impl LiveAsk {
     }
 
     fn set_pending_chat(&self, text: Option<String>) {
-        self.kept().pending_chat = text;
+        let mut k = self.kept();
+        k.pending_chat = text;
+        k.answer_error = None;
     }
 
-    /// The window's state with the chat question still being answered, for events that are about
-    /// something else (a streamed chunk) and must not wipe it.
+    fn set_answer_error(&self, generation: u64, error: Option<String>) {
+        let mut k = self.kept();
+        if k.generation == generation {
+            k.answer_error = error;
+        }
+    }
+
+    /// The window's state with the chat question still being answered. For every event that is not
+    /// about that question (a streamed chunk, anything Huginn does on his own) and must not wipe it.
     pub fn chat_state_now(&self, model: &str) -> LiveChat {
-        let pending = self.kept().pending_chat.clone();
-        self.chat_state(model, pending, None)
+        let (pending, error) = {
+            let k = self.kept();
+            (k.pending_chat.clone(), k.answer_error.clone())
+        };
+        self.chat_state(model, pending, error)
     }
 
     pub fn toggles(&self) -> LiveToggles {
@@ -331,8 +355,10 @@ impl LiveAsk {
         self.kept().toggles = toggles;
     }
 
-    fn fast_until_ms(&self) -> u32 {
-        self.kept().fast_until_ms
+    /// The fast lanes' "done until" marks: (answers, asks).
+    fn fast_marks(&self) -> (u32, u32) {
+        let k = self.kept();
+        (k.answer_until_ms, k.ask_until_ms)
     }
 
     /// An answer was asked for by hand: the gap and the same-words check start from now.
@@ -361,11 +387,18 @@ impl LiveAsk {
         }
     }
 
-    /// Moves the fast lanes' "seen until" mark; a late call from the last recording is ignored.
-    fn mark_fast_seen(&self, generation: u64, until_ms: u32) {
+    /// Moves the marks of the fast lanes that are done with these words; a late call from the last
+    /// recording is ignored.
+    fn mark_fast_seen(&self, generation: u64, (answer, ask): (bool, bool), until_ms: u32) {
         let mut k = self.kept();
-        if k.generation == generation {
-            k.fast_until_ms = k.fast_until_ms.max(until_ms);
+        if k.generation != generation {
+            return;
+        }
+        if answer {
+            k.answer_until_ms = k.answer_until_ms.max(until_ms);
+        }
+        if ask {
+            k.ask_until_ms = k.ask_until_ms.max(until_ms);
         }
     }
 
@@ -548,38 +581,57 @@ fn person_line(view: &crate::queries::PersonView, brief: Option<&crate::brief::B
 }
 
 /// What the invited people add to this call, computed once per recording (the names are fixed for
-/// it): one line each for the first four, and the paths of every meeting any of them was in.
-/// With no names there is nothing, so nothing is searched either.
+/// it; a failed lookup is not kept): one line each for the first four, and the paths of every
+/// meeting any of them was in. With no names there is nothing, so nothing is searched either.
 fn people_of_this_call(
     app: &AppHandle,
     invited: &[String],
     brief: Option<&crate::brief::Brief>,
     generation: u64,
 ) -> (String, std::collections::HashSet<String>) {
-    const MAX_LINES: usize = 4;
     let live = &app.state::<AppState>().live_ask;
     if let Some(known) = live.people_scope(invited) {
         return known;
     }
+    let (scope, complete) = match crate::queries::open_index(app) {
+        Ok(conn) => look_up_people(&conn, invited, brief, crate::queries::belgrade_today()),
+        Err(e) => {
+            eprintln!("live Huginn: people not looked up: {e}");
+            (PeopleScope::default(), false)
+        }
+    };
+    let found = (scope.lines.clone(), scope.paths.clone());
+    live.keep_people_scope(generation, scope, complete);
+    found
+}
+
+/// The lookup behind `people_of_this_call`. `false`: at least one name could not be read, so what
+/// came back is good for this look only.
+fn look_up_people(
+    conn: &rusqlite::Connection,
+    invited: &[String],
+    brief: Option<&crate::brief::Brief>,
+    today: chrono::NaiveDate,
+) -> (PeopleScope, bool) {
+    const MAX_LINES: usize = 4;
     let mut lines: Vec<String> = Vec::new();
     let mut paths = std::collections::HashSet::new();
-    if let Ok(conn) = crate::queries::open_index(app) {
-        let today = crate::queries::belgrade_today();
-        for (i, name) in invited.iter().enumerate() {
-            match crate::queries::person_in(&conn, name, today) {
-                Ok(view) => {
-                    paths.extend(view.meetings.iter().map(|m| m.path.clone()));
-                    if i < MAX_LINES {
-                        lines.extend(person_line(&scoped_to_meetings(view), brief));
-                    }
+    let mut complete = true;
+    for (i, name) in invited.iter().enumerate() {
+        match crate::queries::person_in(conn, name, today) {
+            Ok(view) => {
+                paths.extend(view.meetings.iter().map(|m| m.path.clone()));
+                if i < MAX_LINES {
+                    lines.extend(person_line(&scoped_to_meetings(view), brief));
                 }
-                Err(e) => eprintln!("live Huginn: {name} not looked up: {e}"),
+            }
+            Err(e) => {
+                complete = false;
+                eprintln!("live Huginn: {name} not looked up: {e}");
             }
         }
     }
-    let lines = lines.join("\n");
-    live.set_people_scope(generation, invited, lines.clone(), paths.clone());
-    (lines, paths)
+    (PeopleScope { invited: invited.to_vec(), lines: lines.join("\n"), paths }, complete)
 }
 
 /// Two knowledge texts as one block, with a blank line between and no stray gap when one is empty.
@@ -800,29 +852,43 @@ fn normalize_words(text: &str) -> String {
         .join(" ")
 }
 
+/// The other side's words to answer now in an interview, and where they end. `None`: nothing to
+/// answer yet. A question inside the gap stays unseen, so a later look still answers it: every new
+/// line starts a look, and marking it seen here would lose it for good.
+fn interview_words(live: &LiveAsk, lines: &[crate::live::worker::LiveLine], elapsed_ms: u32, generation: u64) -> Option<(String, u32)> {
+    let (words, until) = their_new_talk(lines, live.nudged_until_ms());
+    if !has_question(&words) {
+        live.mark_seen(generation, until);
+        return None;
+    }
+    live.hint_due(elapsed_ms, &words).then_some((words, until))
+}
+
+/// Shows the state after something Huginn did on his own; a question typed meanwhile stays.
+fn emit_own(app: &AppHandle, model: &str) {
+    if let Err(e) = app.state::<AppState>().live_ask.chat_state_now(model).emit(app) {
+        eprintln!("live chat event: {e}");
+    }
+}
+
 /// Interview mode (M30): only the other side's lines are read and sent, and Huginn answers as
 /// soon as they ask something (a suggested answer plus points), instead of the general look.
 async fn nudge_interview(app: &AppHandle, mut ctx: LiveContext, generation: u64) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
-    let (words, until) = their_new_talk(&ctx.lines, state.live_ask.nudged_until_ms());
-    if words.is_empty() {
+    let Some((words, until)) = interview_words(&state.live_ask, &ctx.lines, ctx.elapsed_ms, generation) else {
         return Ok(false);
-    }
-    if !has_question(&words) || !state.live_ask.hint_due(ctx.elapsed_ms, &words) {
-        state.live_ask.mark_seen(generation, until);
-        return Ok(false);
-    }
+    };
     ctx.lines.retain(|l| l.speaker != ME);
     let settings = state.settings_snapshot();
     let history = state.live_ask.chat_history();
-    let r = huginn::live_interview_hint(&settings, &keychain::get_key, &ctx, &history, &words).await?;
+    let r = huginn::live_interview_hint(&settings, &keychain::get_key, &ctx, &history, &words)
+        .await
+        .inspect_err(|_| state.live_ask.forget_hint(generation))?;
     let said = (!r.text.is_empty())
         .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
     let spoke = said.is_some();
     state.live_ask.record_nudge(generation, said, false, r.input_tokens, r.output_tokens, until);
-    if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
-        eprintln!("live chat event: {e}");
-    }
+    emit_own(app, &settings.claude_model);
     Ok(spoke)
 }
 
@@ -837,14 +903,14 @@ enum Lane {
     General,
 }
 
-/// Decides the lane from the title, the toggles and the other side's new words. Pure, so the
-/// wiring in `nudge` is tested here.
-fn pick_lane(title: &str, toggles: LiveToggles, their_words: &str) -> Lane {
+/// Decides the lane from the title, the toggles and the other side's words that each fast lane has
+/// not handled yet. Pure, so the wiring in `nudge` is tested here.
+fn pick_lane(title: &str, toggles: LiveToggles, answer_words: &str, ask_words: &str) -> Lane {
     if huginn::pick_template(title) == huginn::Template::Interview {
         return Lane::Interview;
     }
-    let answer = toggles.answer_questions && has_question(their_words);
-    let ask = toggles.catch_asks && has_ask(their_words);
+    let answer = toggles.answer_questions && has_question(answer_words);
+    let ask = toggles.catch_asks && has_ask(ask_words);
     if answer || ask {
         Lane::Fast { answer, ask }
     } else {
@@ -881,17 +947,20 @@ fn record_fast(live: &LiveAsk, generation: u64, said: Option<(ChatTurn, bool)>, 
     spoke
 }
 
-/// The Answer questions / Catch asks lanes: their new words held a question and/or an ask. An
-/// error in the second call still records the first.
-async fn nudge_fast(
-    app: &AppHandle,
-    ctx: LiveContext,
-    generation: u64,
-    (answer, ask): (bool, bool),
-    words: String,
+/// What one run of the fast lanes works on: the words for each lane (`None`: that lane does not
+/// run), where they end, and whether the user pressed "Answer that".
+struct FastWork {
+    answer: Option<String>,
+    ask: Option<String>,
     until: u32,
-) -> Result<bool, AppError> {
+    forced: bool,
+}
+
+/// The Answer questions / Catch asks lanes: their new words held a question and/or an ask. Each
+/// lane that went through is done with its words; one that failed is asked again alone.
+async fn nudge_fast(app: &AppHandle, ctx: LiveContext, generation: u64, work: FastWork) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
+    let FastWork { answer, ask, until, forced } = work;
     let started = std::time::Instant::now();
     // For tuning on a real call: how old the newest line of theirs was when the call went out
     // (recording time, so it includes the transcription lag), and how long the answer took.
@@ -900,7 +969,8 @@ async fn nudge_fast(
     if !state.live_ask.reference_applies(&ctx.title) {
         settings.huginn_reference.clear();
     }
-    let ctx = with_found_notes(app, ctx, &words).await;
+    let search = answer.as_deref().or(ask.as_deref()).unwrap_or_default();
+    let ctx = with_found_notes(app, ctx, search).await;
     let mut history = state.live_ask.chat_history();
     let mut spoke = false;
     let mut failure = None;
@@ -912,26 +982,27 @@ async fn nudge_fast(
             eprintln!("live chat event: {e}");
         }
     };
-    if answer {
-        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, &words, &show_partial).await {
+    if let Some(words) = &answer {
+        let heard = huginn::Heard { words, forced };
+        match huginn::live_general_hint(&settings, &keychain::get_key, &ctx, &history, heard, &show_partial).await {
             Ok(r) => {
+                live.mark_fast_seen(generation, (true, false), until);
                 let said = fast_said(&r.text, "", ctx.elapsed_ms).into_iter().next();
                 if let Some((t, _)) = &said {
                     history.push(t.clone());
                 }
                 spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
                 // The answer is final now: show it before the slower ask call, if there is one.
-                if let Err(e) = state.live_ask.chat_state_now(&settings.claude_model).emit(app) {
-                    eprintln!("live chat event: {e}");
-                }
+                emit_own(app, &settings.claude_model);
             }
             Err(e) => failure = Some(e),
         }
     }
-    if ask {
+    if let Some(words) = &ask {
         let solo = one_on_one(&ctx.invited);
-        match huginn::live_catch_ask(&settings, &keychain::get_key, &ctx, &history, &words, solo).await {
+        match huginn::live_catch_ask(&settings, &keychain::get_key, &ctx, &history, words, solo).await {
             Ok(r) => {
+                live.mark_fast_seen(generation, (false, true), until);
                 let said = fast_said("", &r.text, ctx.elapsed_ms).into_iter().next();
                 spoke |= record_fast(&state.live_ask, generation, said, r.input_tokens, r.output_tokens);
             }
@@ -939,19 +1010,17 @@ async fn nudge_fast(
         }
     }
     eprintln!(
-        "live Huginn timing: newest line of theirs started {lag_ms} ms before the call; search and answer took {} ms (answer {answer}, ask {ask}, spoke {spoke})",
-        started.elapsed().as_millis()
+        "live Huginn timing: newest line of theirs started {lag_ms} ms before the call; search and answer took {} ms (answer {}, ask {}, forced {forced}, spoke {spoke})",
+        started.elapsed().as_millis(),
+        answer.is_some(),
+        ask.is_some()
     );
     // A streamed answer that came to nothing (silence, a repeat, an error) must not stay on screen.
     state.live_ask.set_streaming(generation, None);
-    if failure.is_none() {
-        state.live_ask.mark_fast_seen(generation, until);
-    } else {
+    if failure.is_some() {
         state.live_ask.forget_hint(generation);
     }
-    if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(app) {
-        eprintln!("live chat event: {e}");
-    }
+    emit_own(app, &settings.claude_model);
     failure.map_or(Ok(spoke), Err)
 }
 
@@ -959,9 +1028,37 @@ async fn nudge_fast(
 const ANSWER_NOW_WINDOW_MS: u32 = 90_000;
 
 /// The "Answer that" key: Huginn answers what the other side said last, whether or not the
-/// question gate or the gap would have let it through. `Ok(false)`: nothing to answer or no
-/// transcript. A press while something is being answered fails with `AppError::Busy`.
-pub async fn answer_now(app: AppHandle) -> Result<bool, AppError> {
+/// question gate, the gap or his own silence rule would have let it through. Opens the Huginn
+/// window when it is closed (without taking the keyboard from the call), and a press that brings
+/// no answer says why there.
+pub async fn answer_now(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = state.live_ask.generation();
+    let model = state.settings_snapshot().claude_model;
+    if let Err(e) = crate::windows::show_huginn(&app) {
+        eprintln!("answer that: Huginn window not shown: {e}");
+    }
+    state.live_ask.set_answer_error(generation, None);
+    let why = answer_problem(&answer_last(&app).await);
+    if why.is_some() {
+        state.live_ask.set_answer_error(generation, why);
+        emit_own(&app, &model);
+    }
+}
+
+/// What to tell the user when a press brought no answer (`None`: it did).
+fn answer_problem(result: &Result<Option<bool>, AppError>) -> Option<String> {
+    match result {
+        Ok(Some(true)) => None,
+        Ok(Some(false)) => Some("Huginn had no answer to that.".to_owned()),
+        Ok(None) => Some("Nothing to answer yet: no words from the other side in the last 90 seconds of the live transcript.".to_owned()),
+        Err(AppError::Busy) => Some("Huginn is still writing something else. Press again in a moment.".to_owned()),
+        Err(e) => Some(e.to_string()),
+    }
+}
+
+/// One press: whether Huginn spoke, or `None` when there was nothing to answer.
+async fn answer_last(app: &AppHandle) -> Result<Option<bool>, AppError> {
     let state = app.state::<AppState>();
     let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
         return Err(AppError::Busy);
@@ -972,14 +1069,21 @@ pub async fn answer_now(app: AppHandle) -> Result<bool, AppError> {
         .await
         .map_err(|e| AppError::Internal { message: e.to_string() })??;
     if !ctx.transcript_available {
-        return Ok(false);
+        return Ok(None);
     }
     let (words, until) = their_new_talk(&ctx.lines, ctx.elapsed_ms.saturating_sub(ANSWER_NOW_WINDOW_MS));
     if words.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     state.live_ask.note_hint(generation, ctx.elapsed_ms, &words);
-    nudge_fast(&app, ctx, generation, (true, false), words, until).await
+    let interview = huginn::pick_template(&ctx.title) == huginn::Template::Interview;
+    let work = FastWork { answer: Some(words), ask: None, until, forced: true };
+    let spoke = nudge_fast(app, ctx, generation, work).await?;
+    if interview {
+        // The interview lane counts on the general mark: without this it answers the same question again.
+        state.live_ask.mark_seen(generation, until);
+    }
+    Ok(Some(spoke))
 }
 
 /// Huginn looks at the call on his own (the Huginn window asks every 15 s while Auto is on; a
@@ -1058,7 +1162,7 @@ async fn event_end_ts(app: &AppHandle, generation: u64) -> Option<i64> {
 }
 
 /// Huginn's last word, a few minutes before the event ends: what is still open in the whole call.
-/// Once per recording; a failed call is not retried (the user can ask in the chat).
+/// Once per recording; a failed call is tried once more on a later tick.
 async fn nudge_wrap_up(app: &AppHandle, generation: u64) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
     let gather_app = app.clone();
@@ -1074,9 +1178,7 @@ async fn nudge_wrap_up(app: &AppHandle, generation: u64) -> Result<bool, AppErro
     let spoke = said.is_some();
     // A lead: "promise without a date" is what the after-call suggestions are for.
     state.live_ask.record_nudge(generation, said, true, r.input_tokens, r.output_tokens, 0);
-    if let Err(e) = state.live_ask.chat_state_now(&settings.claude_model).emit(app) {
-        eprintln!("live chat event: {e}");
-    }
+    emit_own(app, &settings.claude_model);
     Ok(spoke)
 }
 
@@ -1113,7 +1215,7 @@ pub fn on_their_line(app: &AppHandle) {
 /// `nudge`, or with `fast_only` just the lanes that answer what they said (no general look).
 async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
     let state = app.state::<AppState>();
-    let Some(_guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
+    let Some(guard) = InFlight::begin(&state.live_ask.nudge_in_flight) else {
         return Ok(false);
     };
     // The user's own message comes first: no look on his own while one is being answered.
@@ -1129,17 +1231,26 @@ async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
         return Ok(false);
     }
     let toggles = state.live_ask.toggles();
-    // Looked at on every tick, toggles or not, so the mark never lags behind the call.
-    let (fast_words, fast_until) = their_new_talk(&ctx.lines, state.live_ask.fast_until_ms());
-    match pick_lane(&ctx.title, toggles, &fast_words) {
+    // Looked at on every tick, toggles or not, so the marks never lag behind the call.
+    let (answer_mark, ask_mark) = state.live_ask.fast_marks();
+    let (answer_words, answer_until) = their_new_talk(&ctx.lines, answer_mark);
+    let (ask_words, ask_until) = their_new_talk(&ctx.lines, ask_mark);
+    let fast_until = answer_until.max(ask_until);
+    // The gap and the same-words check go by everything at least one lane has not handled.
+    let fast_words = if answer_mark <= ask_mark { &answer_words } else { &ask_words };
+    match pick_lane(&ctx.title, toggles, &answer_words, &ask_words) {
         // Interviews get hints, not a debrief: no wrap-up for them, on purpose.
         Lane::Interview => return nudge_interview(&app, ctx, generation).await,
-        Lane::Fast { answer, ask } if state.live_ask.hint_due(ctx.elapsed_ms, &fast_words) => {
-            return nudge_fast(&app, ctx, generation, (answer, ask), fast_words, fast_until).await;
+        Lane::Fast { answer, ask } if state.live_ask.hint_due(ctx.elapsed_ms, fast_words) => {
+            // A lane with nothing to do here is done with these words.
+            state.live_ask.mark_fast_seen(generation, (!answer, !ask), fast_until);
+            let work =
+                FastWork { answer: answer.then_some(answer_words), ask: ask.then_some(ask_words), until: fast_until, forced: false };
+            return nudge_fast(&app, ctx, generation, work).await;
         }
         lane => {
             if seen_without_a_call(lane) {
-                state.live_ask.mark_fast_seen(generation, fast_until);
+                state.live_ask.mark_fast_seen(generation, (true, true), fast_until);
             }
         }
     }
@@ -1151,8 +1262,12 @@ async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
     // path that remembers which event this recording belongs to.
     if ctx.elapsed_ms >= WRAP_UP_MIN_ELAPSED_MS {
         if let Some(end_ts) = event_end_ts(&app, generation).await {
-            if wrap_up_due(chrono::Utc::now().timestamp(), end_ts, ctx.elapsed_ms) && state.live_ask.claim_wrap_up(generation) {
-                return nudge_wrap_up(&app, generation).await;
+            if wrap_up_due(chrono::Utc::now().timestamp(), end_ts, ctx.elapsed_ms) {
+                if let Some(_wrap_up) = state.live_ask.claim_wrap_up(generation) {
+                    // It may take a minute and a half: answers go on meanwhile.
+                    drop(guard);
+                    return nudge_wrap_up(&app, generation).await;
+                }
             }
         }
     }
@@ -1172,9 +1287,7 @@ async fn nudge_with(app: AppHandle, fast_only: bool) -> Result<bool, AppError> {
         .then_some(ChatTurn { role: ChatRole::Huginn, text: r.text, at_ms: ctx.elapsed_ms, proactive: true });
     let spoke = said.is_some();
     state.live_ask.record_nudge(generation, said, true, r.input_tokens, r.output_tokens, until);
-    if let Err(e) = state.live_ask.chat_state(&settings.claude_model, None, None).emit(&app) {
-        eprintln!("live chat event: {e}");
-    }
+    emit_own(&app, &settings.claude_model);
     Ok(spoke)
 }
 
@@ -1338,25 +1451,25 @@ mod tests {
         let on = LiveToggles { answer_questions: true, catch_asks: true };
         ask.set_toggles(on);
         assert_eq!(ask.toggles(), on);
-        ask.mark_fast_seen(0, 7_000);
-        assert_eq!(ask.fast_until_ms(), 7_000);
-        ask.mark_fast_seen(99, 9_000);
-        assert_eq!(ask.fast_until_ms(), 7_000, "a stale generation does not move the mark");
+        ask.mark_fast_seen(0, (true, true), 7_000);
+        assert_eq!(ask.fast_marks(), (7_000, 7_000));
+        ask.mark_fast_seen(99, (true, true), 9_000);
+        assert_eq!(ask.fast_marks(), (7_000, 7_000), "a stale generation does not move the mark");
         ask.reset();
         assert_eq!(ask.toggles(), LiveToggles::default());
-        assert_eq!(ask.fast_until_ms(), 0);
+        assert_eq!(ask.fast_marks(), (0, 0));
     }
 
     #[test]
     fn fast_mark_is_apart_from_the_general_mark() {
         let ask = LiveAsk::default();
-        ask.mark_fast_seen(0, 5_000);
+        ask.mark_fast_seen(0, (true, true), 5_000);
         assert_eq!(ask.nudged_until_ms(), 0, "the general look still sees that talk");
         ask.record_nudge(0, None, false, 1, 1, 0);
-        assert_eq!((ask.nudged_until_ms(), ask.fast_until_ms()), (0, 5_000));
+        assert_eq!((ask.nudged_until_ms(), ask.fast_marks()), (0, (5_000, 5_000)));
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd > 0.0, "a quiet fast call is still counted");
         ask.mark_seen(0, 8_000);
-        assert_eq!((ask.nudged_until_ms(), ask.fast_until_ms()), (8_000, 5_000));
+        assert_eq!((ask.nudged_until_ms(), ask.fast_marks()), (8_000, (5_000, 5_000)));
     }
 
     #[test]
@@ -1380,24 +1493,24 @@ mod tests {
 
     #[test]
     fn toggles_off_take_the_general_lane() {
-        assert_eq!(pick_lane("Sync with Velja", LiveToggles::default(), "Koliko košta?"), Lane::General);
+        assert_eq!(pick_lane("Sync with Velja", LiveToggles::default(), "Koliko košta?", "Koliko košta?"), Lane::General);
     }
 
     #[test]
     fn answer_toggle_takes_the_fast_lane_outside_an_interview() {
         let answers = LiveToggles { answer_questions: true, catch_asks: false };
-        assert_eq!(pick_lane("Sync with Velja", answers, "Koliko košta paket?"), Lane::Fast { answer: true, ask: false });
-        assert_eq!(pick_lane("Sync with Velja", answers, "Mi smo tim od pet ljudi."), Lane::General);
+        assert_eq!(pick_lane("Sync with Velja", answers, "Koliko košta paket?", "Koliko košta paket?"), Lane::Fast { answer: true, ask: false });
+        assert_eq!(pick_lane("Sync with Velja", answers, "Mi smo tim od pet ljudi.", "Mi smo tim od pet ljudi."), Lane::General);
         let asks = LiveToggles { answer_questions: false, catch_asks: true };
-        assert_eq!(pick_lane("Sync with Velja", asks, "Pošalji mi ponudu"), Lane::Fast { answer: false, ask: true });
-        assert_eq!(pick_lane("Sync with Velja", asks, "Koliko košta paket?"), Lane::General, "not an ask, and answers are off");
+        assert_eq!(pick_lane("Sync with Velja", asks, "Pošalji mi ponudu", "Pošalji mi ponudu"), Lane::Fast { answer: false, ask: true });
+        assert_eq!(pick_lane("Sync with Velja", asks, "Koliko košta paket?", "Koliko košta paket?"), Lane::General, "not an ask, and answers are off");
     }
 
     #[test]
     fn interview_title_ignores_the_toggles() {
         let both = LiveToggles { answer_questions: true, catch_asks: true };
-        assert_eq!(pick_lane("Interview with Acme", both, "Pošalji mi ponudu. Koliko košta?"), Lane::Interview);
-        assert_eq!(pick_lane("Interview with Acme", LiveToggles::default(), ""), Lane::Interview);
+        assert_eq!(pick_lane("Interview with Acme", both, "Pošalji mi ponudu. Koliko košta?", "Pošalji mi ponudu. Koliko košta?"), Lane::Interview);
+        assert_eq!(pick_lane("Interview with Acme", LiveToggles::default(), "", ""), Lane::Interview);
     }
 
     #[test]
@@ -1545,16 +1658,16 @@ mod tests {
         assert_eq!(ask.event_end(), (Some(None), 100), "looked up: no event");
         ask.set_event_end(99, Some(5), 200);
         assert_eq!(ask.event_end(), (Some(None), 100), "a stale generation changes nothing");
-        assert!(ask.claim_wrap_up(0));
-        assert!(ask.claim_wrap_up(0), "a failed attempt is tried once more");
-        assert!(!ask.claim_wrap_up(0), "but not a third time");
-        assert!(!ask.claim_wrap_up(99), "never for another recording's generation");
+        assert!(ask.claim_wrap_up(0).is_some());
+        assert!(ask.claim_wrap_up(0).is_some(), "a failed attempt is tried once more");
+        assert!(ask.claim_wrap_up(0).is_none(), "but not a third time");
+        assert!(ask.claim_wrap_up(99).is_none(), "never for another recording's generation");
         ask.reset();
         assert_eq!(ask.event_end(), (None, 0));
         let g = ask.generation();
-        assert!(ask.claim_wrap_up(g), "a new recording gets its own wrap-up");
+        assert!(ask.claim_wrap_up(g).is_some(), "a new recording gets its own wrap-up");
         ask.wrap_up_done(g);
-        assert!(!ask.claim_wrap_up(g), "given once, never again");
+        assert!(ask.claim_wrap_up(g).is_none(), "given once, never again");
     }
 
     #[test]
@@ -1578,6 +1691,83 @@ mod tests {
         assert!(line_trigger_wanted(true, off, "Interview with Acme"));
         assert!(!line_trigger_wanted(false, answers, "Sync with Velja"), "Auto off: quiet");
         assert!(!line_trigger_wanted(false, off, "Interview with Acme"), "Auto off: quiet, interviews too");
+    }
+
+    #[test]
+    fn an_interview_question_inside_the_gap_waits_instead_of_being_lost() {
+        let ask = LiveAsk::default();
+        let mut lines = vec![line("Oni", 1_000, "Zašto ste napustili firmu?")];
+        assert!(interview_words(&ask, &lines, 5_000, 0).is_some());
+        ask.record_nudge(0, None, false, 1, 1, 1_000);
+        // Every new line starts a look: this one lands 5 s after the last answer was asked for.
+        lines.push(line("Oni", 9_000, "Koliko dugo radite sa Reactom?"));
+        assert_eq!(interview_words(&ask, &lines, 10_000, 0), None, "inside the gap");
+        lines.push(line("Oni", 12_000, "Samo polako."));
+        assert_eq!(interview_words(&ask, &lines, 13_000, 0), None);
+        let (words, until) = interview_words(&ask, &lines, 26_000, 0).expect("the gap is over");
+        assert_eq!((words.as_str(), until), ("Koliko dugo radite sa Reactom? Samo polako.", 12_000));
+        // Talk without a question is seen at once.
+        ask.record_nudge(0, None, false, 1, 1, 12_000);
+        lines.push(line("Oni", 30_000, "Hvala, to je jasno."));
+        assert_eq!(interview_words(&ask, &lines, 60_000, 0), None);
+        assert_eq!(ask.nudged_until_ms(), 30_000);
+    }
+
+    #[test]
+    fn only_the_fast_lane_that_failed_is_asked_again() {
+        let ask = LiveAsk::default();
+        let both = LiveToggles { answer_questions: true, catch_asks: true };
+        let lines = [line("Oni", 4_000, "Koliko košta? Pošalji mi ponudu.")];
+        let lane = |ask: &LiveAsk| {
+            let (a, k) = ask.fast_marks();
+            pick_lane("Sync", both, &their_new_talk(&lines, a).0, &their_new_talk(&lines, k).0)
+        };
+        assert_eq!(lane(&ask), Lane::Fast { answer: true, ask: true });
+        ask.mark_fast_seen(0, (true, false), 4_000);
+        assert_eq!(lane(&ask), Lane::Fast { answer: false, ask: true }, "answered: only the ask is left");
+        ask.mark_fast_seen(0, (false, true), 4_000);
+        assert_eq!(lane(&ask), Lane::General);
+    }
+
+    #[test]
+    fn a_running_wrap_up_blocks_a_second_one_but_not_the_answers() {
+        let ask = LiveAsk::default();
+        let running = ask.claim_wrap_up(0).expect("first");
+        assert!(ask.claim_wrap_up(0).is_none(), "one at a time");
+        assert!(InFlight::begin(&ask.nudge_in_flight).is_some(), "answers and the key stay free");
+        drop(running);
+        assert!(ask.claim_wrap_up(0).is_some(), "the refused try was not counted");
+    }
+
+    #[test]
+    fn a_failed_people_lookup_is_not_remembered() {
+        let ask = LiveAsk::default();
+        let invited = vec!["Marko".to_owned()];
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        // No tables: every lookup fails.
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let (scope, complete) = look_up_people(&conn, &invited, None, today);
+        assert!(!complete);
+        ask.keep_people_scope(0, scope.clone(), complete);
+        assert!(ask.people_scope(&invited).is_none(), "the next look tries again");
+        ask.keep_people_scope(0, scope, true);
+        assert!(ask.people_scope(&invited).is_some());
+    }
+
+    #[test]
+    fn a_press_without_an_answer_says_why_until_something_new_happens() {
+        assert_eq!(answer_problem(&Ok(Some(true))), None);
+        for r in [Ok(Some(false)), Ok(None), Err(AppError::Busy), Err(AppError::NotRecording)] {
+            assert!(answer_problem(&r).is_some_and(|m| !m.is_empty()), "{r:?}");
+        }
+        let ask = LiveAsk::default();
+        ask.set_pending_chat(Some("moje pitanje".to_owned()));
+        ask.set_answer_error(0, Some("zauzet".to_owned()));
+        let st = ask.chat_state_now("claude-sonnet-5-5");
+        assert_eq!((st.pending.as_deref(), st.error.as_deref()), (Some("moje pitanje"), Some("zauzet")));
+        ask.record_nudge(0, None, false, 1, 1, 0);
+        let st = ask.chat_state_now("claude-sonnet-5-5");
+        assert_eq!((st.pending.as_deref(), st.error.as_deref()), (Some("moje pitanje"), None), "the typed question stays");
     }
 
     #[test]
