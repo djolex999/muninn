@@ -605,7 +605,8 @@ fn people_of_this_call(
     found
 }
 
-/// The lookup behind `people_of_this_call`. `false`: at least one name could not be read, so what
+/// The lookup behind `people_of_this_call`. Only full names are looked up: a lone "Marko" in the
+/// invite could be another client's Marko, and their notes must not reach this call. `false`: at least one name could not be read, so what
 /// came back is good for this look only.
 fn look_up_people(
     conn: &rusqlite::Connection,
@@ -617,7 +618,8 @@ fn look_up_people(
     let mut lines: Vec<String> = Vec::new();
     let mut paths = std::collections::HashSet::new();
     let mut complete = true;
-    for (i, name) in invited.iter().enumerate() {
+    let full_names = invited.iter().filter(|n| crate::index::person_key(n).contains(' '));
+    for (i, name) in full_names.enumerate() {
         match crate::queries::person_in(conn, name, today) {
             Ok(view) => {
                 paths.extend(view.meetings.iter().map(|m| m.path.clone()));
@@ -1743,7 +1745,7 @@ mod tests {
     #[test]
     fn a_failed_people_lookup_is_not_remembered() {
         let ask = LiveAsk::default();
-        let invited = vec!["Marko".to_owned()];
+        let invited = vec!["Marko Ilić".to_owned()];
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
         // No tables: every lookup fails.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -1822,5 +1824,20 @@ mod tests {
         assert!(has_ask("I\u{2019}ll send it tonight"));
         let invited = vec!["Djole Marković".to_owned(), "Nevena Petrović".to_owned()];
         assert_eq!(without_self(invited, "Djole"), ["Nevena Petrović"]);
+    }
+
+    #[test]
+    fn a_lone_first_name_in_the_invite_opens_no_past_notes() {
+        let dir = crate::index::tests::temp_dir("live-people");
+        let note = crate::index::tests::note_text("2026-12-03T10:00:00+01:00", "Klijent A", "meeting", "## Sažetak\nCena 400.", "t");
+        for (file, people) in [("a.md", r#"["Marko"]"#), ("b.md", r#"["Ana Ilić"]"#)] {
+            crate::index::tests::write(&dir, file, &note.replacen("people: []", &format!("people: {people}"), 1));
+        }
+        let conn = crate::index::open_in_memory().unwrap();
+        crate::index::reindex(&conn, &dir).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let look = |name: &str| look_up_people(&conn, &[name.to_owned()], None, today).0;
+        assert!(look("Marko").paths.is_empty() && look("Marko").lines.is_empty(), "could be another Marko");
+        assert_eq!(look("Ana Ilić").paths.len(), 1);
     }
 }

@@ -119,6 +119,23 @@ impl Default for InPersonRun {
     }
 }
 
+impl InPersonRun {
+    /// The app is quitting during recording `id`. `None`: a yes was heard, the audio stays. Else
+    /// the run is closed, so a check still running stores nothing, and the text to notify comes
+    /// back. Undecided counts as no: nothing can finish the check once the app is gone.
+    pub fn refuse_at_quit(&mut self, id: u32) -> Option<String> {
+        if self.id == id && matches!(self.consent, ConsentState::Heard { .. }) {
+            return None;
+        }
+        self.id = 0;
+        Some(
+            self.consent
+                .refusal_text()
+                .unwrap_or_else(|| "Muninn quit before a yes was heard. Recording discarded.".to_owned()),
+        )
+    }
+}
+
 /// The sentence the user says. It never promises a deletion that will not happen: audio is only
 /// deleted after the note when `delete_audio_after_note` is on.
 pub fn consent_sentence(settings: &Settings) -> String {
@@ -842,5 +859,25 @@ mod tests {
         }
         assert!(other.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_quit_keeps_in_person_audio_only_after_a_yes() {
+        let run = |consent: ConsentState| InPersonRun { id: 7, consent, ..InPersonRun::default() };
+        let mut heard = run(ConsentState::Heard { at: "00:05".to_owned(), quote: "važi".to_owned() });
+        assert_eq!(heard.refuse_at_quit(7), None);
+        assert_eq!(heard.id, 7);
+        for state in [
+            ConsentState::Listening,
+            ConsentState::Checking,
+            ConsentState::Refused,
+            ConsentState::Unclear,
+            ConsentState::ModelMissing,
+            ConsentState::Failed { message: "x".to_owned() },
+        ] {
+            let mut r = run(state.clone());
+            assert!(r.refuse_at_quit(7).is_some(), "{state:?}");
+            assert_eq!(r.id, 0, "a check still running must store nothing: {state:?}");
+        }
     }
 }

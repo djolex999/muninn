@@ -811,8 +811,8 @@ extern "C" {
 }
 
 /// Closes the files of the running recording and queues its note (which the journal keeps).
-/// An in-person recording is only closed: with a yes heard it is in the journal already, and
-/// without one there is no note.
+/// An in-person recording with a yes heard is only closed (it is in the journal already); without
+/// one it is deleted, as on Stop.
 fn keep_at_exit(app: &AppHandle, active: Active) {
     let kind = active.kind();
     let session_id = active.id();
@@ -821,6 +821,19 @@ fn keep_at_exit(app: &AppHandle, active: Active) {
     let live = state.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     if let Some(live) = &live {
         live.signal();
+    }
+    if kind == SessionKind::InPerson {
+        let refused = state.in_person.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refuse_at_quit(session_id);
+        if let Some(why) = refused {
+            let me_path = active.me_path().to_path_buf();
+            state.pipeline.forget(&me_path);
+            if let Err(e) = active.finish(StopMode::Discard) {
+                eprintln!("quit: {e}");
+            }
+            // Also when the recorder failed to: nobody agreed to this audio. Mic only, one track.
+            consent::remove_recording_files(&me_path, &me_path);
+            return notify(app, &why);
+        }
     }
     let result = match active.finish(StopMode::Keep) {
         Ok(result) => result,

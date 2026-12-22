@@ -782,7 +782,7 @@ fn decode_raw(
                 .filter_map(|t| seg.get_token(t))
                 .filter_map(|tok| {
                     let data = tok.token_data();
-                    let text = tok.to_str_lossy().ok()?.into_owned();
+                    let text = tok.to_bytes().ok()?.to_vec();
                     Some(Tok { text, t0: data.t0 as f64 / 100.0, t1: data.t1 as f64 / 100.0 })
                 })
                 .collect();
@@ -810,16 +810,17 @@ fn decode_raw(
 /// splice hides it from Whisper, so one segment would otherwise run across another person's turn.
 const SPLIT_GAP_S: f64 = 1.0;
 
-/// One Whisper token with its times in the spliced audio, in seconds.
+/// One Whisper token with its times in the spliced audio, in seconds. Bytes, not text: Whisper
+/// splits a letter like "š" over two tokens, and decoding each half alone breaks it.
 struct Tok {
-    text: String,
+    text: Vec<u8>,
     t0: f64,
     t1: f64,
 }
 
 /// Whisper's own markers (`[_BEG_]`, `[_TT_150]`, `<|en|>`), never words.
-fn is_special_token(text: &str) -> bool {
-    text.starts_with("[_") || text.starts_with("<|")
+fn is_special_token(text: &[u8]) -> bool {
+    text.starts_with(b"[_") || text.starts_with(b"<|")
 }
 
 /// Cuts one segment's tokens into (start, end, text) lines, in original-audio seconds, wherever
@@ -827,19 +828,25 @@ fn is_special_token(text: &str) -> bool {
 /// One line back means nothing was cut and the caller keeps the segment as Whisper wrote it.
 fn split_at_gaps(tokens: &[Tok], spans: &[Span]) -> Vec<(f64, f64, String)> {
     let stretch_of = |t: f64| spans.iter().rposition(|s| s.at_s <= t).unwrap_or(0);
-    let mut lines: Vec<(f64, f64, String)> = Vec::new();
-    let mut current: Option<(usize, f64, f64, String)> = None; // (stretch, start, end, text)
+    let mut lines: Vec<(f64, f64, Vec<u8>)> = Vec::new();
+    let mut current: Option<(usize, f64, f64, Vec<u8>)> = None; // (stretch, start, end, text)
     for tok in tokens.iter().filter(|t| !is_special_token(&t.text)) {
         let at = stretch_of(tok.t0);
         let (start, end) = (to_original(tok.t0, spans), to_original(tok.t1, spans));
         current = match current.take() {
+            Some((prev, from, to, mut text)) if !tok.text.starts_with(b" ") => {
+                // Whisper starts every new word with a space: this is the rest of a word (or of a
+                // letter), so it stays, and the cut comes at the next word.
+                text.extend_from_slice(&tok.text);
+                Some((prev, from, if at == prev { end } else { to }, text))
+            }
             Some((prev, from, to, mut text)) => {
                 let gap = spans.get(at).zip(spans.get(prev)).map_or(0.0, |(n, p)| n.orig_s - (p.orig_s + p.len_s));
                 if at != prev && gap >= SPLIT_GAP_S {
                     lines.push((from, to, text));
                     Some((at, start, end, tok.text.clone()))
                 } else {
-                    text.push_str(&tok.text);
+                    text.extend_from_slice(&tok.text);
                     Some((at, from, end, text))
                 }
             }
@@ -849,7 +856,7 @@ fn split_at_gaps(tokens: &[Tok], spans: &[Span]) -> Vec<(f64, f64, String)> {
     lines.extend(current.map(|(_, from, to, text)| (from, to, text)));
     lines
         .into_iter()
-        .map(|(from, to, text)| (from, to, text.trim().to_owned()))
+        .map(|(from, to, text)| (from, to, String::from_utf8_lossy(&text).trim().to_owned()))
         .filter(|(_, _, text)| !text.is_empty())
         .collect()
 }
@@ -1351,7 +1358,7 @@ mod tests {
     fn a_segment_across_a_real_pause_is_cut_at_the_pause() {
         // Two stretches: 0-3 s of the original, then 10-13 s (a 7 s pause), spliced 0.1 s apart.
         let spans = [Span { at_s: 0.0, orig_s: 0.0, len_s: 3.0 }, Span { at_s: 3.1, orig_s: 10.0, len_s: 3.0 }];
-        let tok = |text: &str, t0: f64, t1: f64| Tok { text: text.to_owned(), t0, t1 };
+        let tok = |text: &str, t0: f64, t1: f64| Tok { text: text.as_bytes().to_vec(), t0, t1 };
         let tokens = [
             tok("[_BEG_]", 0.0, 0.0),
             tok(" Hello", 0.2, 0.6),
@@ -1366,6 +1373,22 @@ mod tests {
         // A pause under SPLIT_GAP_S keeps one line.
         let close = [Span { at_s: 0.0, orig_s: 0.0, len_s: 3.0 }, Span { at_s: 3.1, orig_s: 3.5, len_s: 3.0 }];
         assert_eq!(split_at_gaps(&tokens, &close).len(), 1);
+    }
+
+    // 2026-12-22: "tako\u{fffd}\u{fffd}e" in real notes, each half of a letter decoded alone.
+    #[test]
+    fn a_letter_split_over_two_tokens_stays_whole_even_at_a_pause() {
+        let spans = [Span { at_s: 0.0, orig_s: 0.0, len_s: 3.0 }, Span { at_s: 3.1, orig_s: 10.0, len_s: 3.0 }];
+        let tok = |text: &[u8], t0: f64, t1: f64| Tok { text: text.to_vec(), t0, t1 };
+        let (d1, d2) = "đ".as_bytes().split_at(1);
+        let texts = |tokens: &[Tok]| split_at_gaps(tokens, &spans).into_iter().map(|l| l.2).collect::<Vec<_>>();
+        let inside = [tok(b" tako", 0.2, 0.5), tok(d1, 0.5, 0.6), tok(d2, 0.6, 0.7), tok(b"e", 0.7, 0.8), tok(b" da", 3.2, 3.5)];
+        assert_eq!(texts(&inside), ["takođe", "da"]);
+        // The pause falls inside a word: the word is finished first, then the line ends.
+        let across = [tok(b" ve", 0.2, 0.5), tok(d1, 2.9, 3.0), tok(d2, 3.2, 3.3), tok(b" da", 3.4, 3.6)];
+        assert_eq!(texts(&across), ["veđ", "da"]);
+        let word = [tok(" Ć".as_bytes(), 2.9, 3.0), tok(b"ao.", 3.2, 3.4), tok(b" Da", 3.5, 3.7)];
+        assert_eq!(texts(&word), ["Ćao.", "Da"]);
     }
 
     /// `MUNINN_THEM_WAV=<wav> cargo test --release real_wav_language -- --ignored --nocapture`
