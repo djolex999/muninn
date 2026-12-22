@@ -30,6 +30,8 @@ pub const CONTRACT_VERSION: u32 = 1;
 const DEFAULT_TITLE: &str = "Sastanak";
 const FILE_TITLE_MAX_CHARS: usize = 80;
 const SLUG_MAX_CHARS: usize = 40;
+/// Same limit as `MAX_CHARS` in ProjectPicker.tsx.
+const PROJECT_MAX_CHARS: usize = 80;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteMeta {
@@ -1241,6 +1243,38 @@ pub fn set_template(path: &Path, template: Option<&str>, by_user: bool) -> Resul
         return Ok(());
     }
     write_atomic(path, &updated)
+}
+
+/// A project name as typed, made safe for one frontmatter line: control characters and runs of
+/// whitespace become one space, at most `PROJECT_MAX_CHARS`. `None` when nothing is left.
+pub fn clean_project(name: &str) -> Option<String> {
+    let words: Vec<&str> =
+        name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect();
+    let cut: String = words.join(" ").chars().take(PROJECT_MAX_CHARS).collect();
+    let name = cut.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// `text` with the frontmatter `project:` line set to `project` (already cleaned by the caller),
+/// or to `null`. Every other byte stays as it was. A note without the line gets one at the end of
+/// the frontmatter. Errors when the frontmatter is not closed, or when the value continues on the
+/// next lines (a hand-written list): replacing its first line only would break the YAML.
+pub fn set_project_text(text: &str, project: Option<&str>) -> Result<String, AppError> {
+    let close = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n"))
+        .ok_or_else(|| note_err("note has no closed frontmatter"))?;
+    let front_end = 4 + close + 1;
+    let line = format!("project: {}", yaml_opt(project));
+    let Some(start) = text[..front_end].find("\nproject:").map(|i| i + 1) else {
+        return Ok(format!("{}{line}\n{}", &text[..front_end], &text[front_end..]));
+    };
+    let end = start + text[start..front_end].find('\n').unwrap_or(front_end - start);
+    let next = &text[end + 1..front_end];
+    if next.starts_with([' ', '\t']) || next.starts_with("- ") {
+        return Err(note_err("the note's project is written as a list; edit it in Obsidian"));
+    }
+    Ok(format!("{}{line}{}", &text[..start], &text[end..]))
 }
 
 /// Puts the note a reprocess just wrote (`new_path`) in the place of the finished one
@@ -2486,6 +2520,66 @@ Tekst.\n\
         // Another editor of the note keeps the line.
         let renamed = rename_speaker_text(&with, "Ja", "Djole").unwrap();
         assert_eq!(parse_note(&renamed).unwrap().meta.template.as_deref(), Some("one_on_one"));
+    }
+
+    #[test]
+    fn set_project_text_sets_changes_and_clears_only_that_line() {
+        let text = render_note(&meta_with(Some("claude")), "## Sažetak\n\nproject: null\n", "[00:00] Ja: a");
+        let project = |t: &str| parse_note(t).unwrap().meta.project;
+
+        let set = set_project_text(&text, Some("game-jam")).unwrap();
+        assert_eq!(set, text.replacen("\nproject: null\n", "\nproject: \"game-jam\"\n", 1), "the body line stays");
+        assert_eq!(project(&set).as_deref(), Some("game-jam"));
+        let changed = set_project_text(&set, Some("job-search")).unwrap();
+        assert_eq!(project(&changed).as_deref(), Some("job-search"));
+        assert_eq!(set_project_text(&changed, None).unwrap(), text, "clearing gives the original bytes");
+
+        // A value typed by hand, without quotes.
+        let by_hand = text.replacen("\nproject: null\n", "\nproject: growthq_us\n", 1);
+        assert_eq!(set_project_text(&by_hand, None).unwrap(), text);
+        assert!(set_project_text("# no frontmatter\n", Some("x")).is_err());
+    }
+
+    #[test]
+    fn set_project_text_adds_a_missing_line_and_refuses_a_nested_value() {
+        let text = render_note(&meta_with(None), "## Sažetak\n\nX", "[00:00] Ja: a");
+        let without = text.replacen("project: null\n", "", 1);
+        let set = set_project_text(&without, Some("game-jam")).unwrap();
+        assert_eq!(set, without.replacen("\n---\n", "\nproject: \"game-jam\"\n---\n", 1));
+        // Replacing only the first line of a list would leave broken YAML behind.
+        let nested = text.replacen("project: null\n", "project:\n  - a\n", 1);
+        assert!(set_project_text(&nested, Some("b")).is_err());
+        let nested = text.replacen("project: null\n", "project:\n- a\n", 1);
+        assert!(set_project_text(&nested, Some("b")).is_err());
+    }
+
+    #[test]
+    fn awkward_project_names_survive_the_round_trip() {
+        let text = render_note(&meta_with(None), "## Sažetak\n\nX", "[00:00] Ja: a");
+        for name in ["null", "true", "42", "a: b # c", "[x]", "- x", "Rivian \"prep\" \\ 1", "Šećer i čaj", "---"] {
+            assert_eq!(clean_project(name).as_deref(), Some(name));
+            let set = set_project_text(&text, Some(name)).unwrap();
+            assert_eq!(parse_note(&set).unwrap().meta.project.as_deref(), Some(name));
+            assert_eq!(set.lines().count(), text.lines().count(), "{name}: still one line");
+        }
+    }
+
+    #[test]
+    fn clean_project_drops_control_characters_and_treats_blank_as_none() {
+        assert_eq!(clean_project("  game\njam\u{0}\t x\u{2028}y ").as_deref(), Some("game jam x y"));
+        assert_eq!(clean_project("a\n---\nid: evil").as_deref(), Some("a --- id: evil"));
+        assert_eq!(clean_project(" \n\u{7} "), None);
+        assert_eq!(clean_project(&"č".repeat(500)).unwrap().chars().count(), PROJECT_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_reprocess_keeps_an_awkward_project() {
+        let (dir, old, new) = replace_fixture("replace-project");
+        let text = std::fs::read_to_string(&old).unwrap();
+        std::fs::write(&old, set_project_text(&text, Some("a: \"b\" # c")).unwrap()).unwrap();
+        let path = replace_note(&old, &new, &|p| std::fs::remove_file(p).map_err(AppError::io), None).unwrap();
+        assert_eq!(read_note(&path).unwrap().meta.project.as_deref(), Some("a: \"b\" # c"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

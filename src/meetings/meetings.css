@@ -183,6 +183,81 @@
   color: var(--ink-2);
 }
 
+/* The project picker, on the meta line. */
+.mt-project {
+  position: relative;
+  display: inline-block;
+}
+
+.mt-project__btn {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font: inherit;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.mt-project__btn:hover,
+.mt-project__btn:focus-visible {
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.mt-project__pop {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 240px;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 6px 20px var(--shadow);
+}
+
+.mt-project__pop--right {
+  left: auto;
+  right: 0;
+}
+
+.mt-project__input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.mt-project__list {
+  max-height: 220px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.mt-project__opt {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.mt-project__opt--active {
+  background: var(--fill);
+}
+
 .mt-note__actions {
   display: flex;
   flex-wrap: wrap;
@@ -719,6 +794,8 @@
   .mt-nav,
   .mt-side,
   .mt-btn,
+  .mt-project,
+  .mt-project__sep,
   .mt-note__actions,
   .mt-confirm,
   .mt-error,
