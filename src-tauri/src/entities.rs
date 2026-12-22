@@ -21,7 +21,8 @@ use crate::keychain;
 use crate::settings::Settings;
 use crate::state::AppState;
 
-/// Bump when the prompt changes so every note is read again.
+/// Bump when the prompt changes so every note is read again (that costs a call per note; the
+/// 2026-12-22 wording change was left at v1 on purpose, so only new and edited notes get it).
 const EXTRACT_VERSION: &str = "v1";
 /// Notes read per background run, so a big backlog spreads out instead of firing at once.
 pub const PER_RUN: usize = 6;
@@ -428,7 +429,25 @@ pub fn graph_in(conn: &Connection, me: &str) -> Result<Graph, AppError> {
             }
         }
     };
-    let aliases = aliases(conn)?;
+    // A node's id follows the notes (a company turns project, a first name gains a surname), so
+    // the stored ends of a merge are read the same way the nodes are before they are matched.
+    let current = |id: &str| -> String {
+        let Some((kind, key)) = id.split_once(':').and_then(|(k, key)| Some((EntityKind::parse(k)?, key))) else {
+            return id.to_owned();
+        };
+        if kind == EntityKind::Person {
+            return format!("person:{}", canon(kind, key));
+        }
+        let key = thing_key(key);
+        let kind = if hand_set.contains(&key) || seen_as.contains_key(&key) { kind_of(kind, &key) } else { EntityKind::Topic };
+        format!("{}:{key}", kind.as_str())
+    };
+    let stored = aliases(conn)?;
+    let aliases: Aliases = stored
+        .iter()
+        .map(|(from, (into, label))| (current(from), (current(into), label.clone())))
+        .filter(|(from, (into, _))| from != into)
+        .collect();
     let mut labelled: HashSet<String> = HashSet::new();
 
     let mut nodes: Vec<GraphNode> = Vec::new();
@@ -457,6 +476,12 @@ pub fn graph_in(conn: &Connection, me: &str) -> Result<Graph, AppError> {
             // A merged name never names the node it was merged into.
             let own_name = id == own_id;
             if !linked.insert(id.clone()) {
+                // A second spelling in the same note: it may still be the node's own name.
+                if let Some(&i) = ent.get(&id) {
+                    if own_name && labelled.insert(id.clone()) {
+                        nodes[i].label = name.clone();
+                    }
+                }
                 continue;
             }
             match ent.get(&id) {
@@ -489,8 +514,9 @@ pub fn graph_in(conn: &Connection, me: &str) -> Result<Graph, AppError> {
             edges.push(GraphEdge { source: mid.clone(), target: id });
         }
     }
-    for (from, (_, label)) in &aliases {
-        if let Some(&i) = ent.get(&resolve(&aliases, from)) {
+    // The stored id travels to the panel, so Undo removes exactly that row.
+    for (from, (_, label)) in &stored {
+        if let Some(&i) = ent.get(&resolve(&aliases, &current(from))) {
             nodes[i].merged.push(MergedName { id: from.clone(), label: label.clone() });
         }
     }
@@ -871,5 +897,36 @@ mod tests {
 
         unmerge_in(&conn, "project:preprime").unwrap();
         assert_eq!(things(&graph_in(&conn, "").unwrap()).len(), 3);
+    }
+
+    #[test]
+    fn a_merge_holds_when_later_notes_change_the_ids() {
+        let dir = crate::index::tests::temp_dir("entities-merge-later");
+        let long = "Razgovor o projektu i ceni, dosta detalja da se beleška pročita, više od osamdeset znakova ukupno.";
+        note_file(&dir, "1.md", "Prvi", long);
+        let conn = crate::index::open_in_memory().unwrap();
+        crate::index::reindex(&conn, &dir).unwrap();
+        let s = str::to_owned;
+        let todo = pending(&conn).unwrap();
+        // The merged-away spelling comes first in the same note as the node's own name.
+        store(&conn, &todo[0].hash, &[(EntityKind::Company, s("Acme Inc")), (EntityKind::Company, s("Acme")), (EntityKind::Person, s("Nevna")), (EntityKind::Person, s("Nevena"))]).unwrap();
+        merge_in(&conn, "company:acmeinc", "Acme Inc", "company:acme").unwrap();
+        merge_in(&conn, "person:nevna", "Nevna", "person:nevena").unwrap();
+        let labels = |g: &Graph| {
+            let mut l: Vec<String> = g.nodes.iter().filter(|n| n.kind != NodeKind::Meeting).map(|n| n.label.clone()).collect();
+            l.sort();
+            l
+        };
+        assert_eq!(labels(&graph_in(&conn, "").unwrap()), ["Acme", "Nevena"]);
+
+        // Acme turns into a project and Nevena gets a surname: both ids change.
+        note_file(&dir, "2.md", "Drugi", &format!("{long} Drugi put."));
+        crate::index::reindex(&conn, &dir).unwrap();
+        let todo = pending(&conn).unwrap();
+        store(&conn, &todo[0].hash, &[(EntityKind::Project, s("Acme")), (EntityKind::Person, s("Nevena Petrović"))]).unwrap();
+        let g = graph_in(&conn, "").unwrap();
+        assert_eq!(labels(&g), ["Acme", "Nevena Petrović"]);
+        let acme = g.nodes.iter().find(|n| n.label == "Acme").unwrap();
+        assert_eq!(acme.merged, vec![MergedName { id: s("company:acmeinc"), label: s("Acme Inc") }]);
     }
 }

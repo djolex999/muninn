@@ -199,6 +199,7 @@ export function GraphPane({ onOpenNote, onFocusPerson }: Props) {
   useEffect(() => {
     const next = new Map<string, SimNode>();
     let added = 0;
+    let restored = 0;
     for (const n of shown.nodes) {
       const old = sim.current.get(n.id);
       if (old) {
@@ -207,6 +208,7 @@ export function GraphPane({ onOpenNote, onFocusPerson }: Props) {
       }
       const kept = POSITIONS.get(n.id);
       if (kept) {
+        restored += 1;
         next.set(n.id, { id: n.id, ...kept, vx: 0, vy: 0, fixed: false });
         continue;
       }
@@ -225,13 +227,16 @@ export function GraphPane({ onOpenNote, onFocusPerson }: Props) {
     }
     const first = sim.current.size === 0;
     sim.current = next;
-    if (first && added > 0) {
+    if (first && added > 0 && restored === 0) {
       // Lay a new map out before it is drawn, so it opens settled instead of flying apart.
       const nodes = [...next.values()];
       const links = linksFor(nodes, edgesRef.current);
       for (let a = 1; a > ALPHA_MIN; a *= 0.985) step(nodes, links, a);
       for (const n of nodes) POSITIONS.set(n.id, { x: n.x, y: n.y });
       alpha.current = ALPHA_MIN;
+    } else if (first) {
+      // Coming back: the kept dots stay where they were; only new ones need to find a place.
+      alpha.current = added > 0 ? 0.3 : ALPHA_MIN;
     } else if (added > 0) {
       alpha.current = Math.max(alpha.current, 0.3);
     }
@@ -557,7 +562,15 @@ export function GraphPane({ onOpenNote, onFocusPerson }: Props) {
             <NodeDetails
               key={sel.id}
               node={sel}
-              paths={sel.path != null ? [sel.path] : selNeighbors.flatMap((n) => (n.path != null ? [n.path] : []))}
+              // From all edges: hiding the Meetings chip must not empty the panel.
+              paths={
+                sel.path != null
+                  ? [sel.path]
+                  : (data?.edges ?? []).flatMap((e) => {
+                      const path = e.target === sel.id ? byId.get(e.source)?.path : null;
+                      return path != null ? [path] : [];
+                    })
+              }
               others={data?.nodes.filter((n) => n.kind !== "Meeting" && n.id !== sel.id) ?? []}
               onOpenNote={onOpenNote}
               onMerged={(into) => setSelected(into)}

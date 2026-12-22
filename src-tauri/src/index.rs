@@ -106,7 +106,8 @@ pub fn open_in_memory() -> Result<Connection, AppError> {
 }
 
 /// Opens (creating it if needed) the index file. A different `user_version` or an unreadable file
-/// is deleted and created again, since nothing in it is the only copy of anything.
+/// is set aside as `<name>.bad` and created again: notes are the source of truth, but the user's
+/// map merges live only here, so the old file is kept for recovery by hand.
 ///
 /// One `open` at a time per process: two first opens could otherwise race, one seeing the other's
 /// half-created file as "not current" and deleting it under that connection. The same file also
@@ -129,17 +130,22 @@ pub fn open(db_path: &Path) -> Result<Connection, AppError> {
                 return Ok(conn);
             }
         }
-        remove_db_files(db_path);
+        set_db_aside(db_path);
     }
     let conn = Connection::open(db_path).map_err(db_err)?;
     create(&conn)?;
     Ok(conn)
 }
 
-fn remove_db_files(db_path: &Path) {
+/// Renames the file and its companions, replacing an earlier `.bad`. A companion left behind would
+/// be replayed into the new database, so whatever cannot be renamed is removed.
+fn set_db_aside(db_path: &Path) {
     let name = db_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(db_path.with_file_name(format!("{name}{suffix}")));
+        let from = db_path.with_file_name(format!("{name}{suffix}"));
+        if from.exists() && std::fs::rename(&from, db_path.with_file_name(format!("{name}.bad{suffix}"))).is_err() {
+            let _ = std::fs::remove_file(&from);
+        }
     }
 }
 

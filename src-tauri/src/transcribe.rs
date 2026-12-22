@@ -269,11 +269,13 @@ pub fn transcribe_track(
 const DETECT_SPEECH_S: f64 = 30.0;
 
 /// Serbian, Croatian and Bosnian are one language to Whisper's detector and to Muninn: all three
-/// get the Serbian note words. Anything else (English, or a language Muninn has no words for)
-/// gets English, the only other set.
+/// get the Serbian note words. A top guess outside those and English also gets Serbian: a short or
+/// noisy opening often scores as Polish or Russian, and a Serbian call decoded as English is lost.
 fn language_from_probs(probs: &[(&str, f32)]) -> Language {
     let share = |codes: &[&str]| -> f32 { probs.iter().filter(|(c, _)| codes.contains(c)).map(|(_, p)| p).sum() };
-    if share(&["sr", "hr", "bs"]) > share(&["en"]) {
+    let top = probs.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| *c);
+    let third = top.is_some_and(|c| !["sr", "hr", "bs", "en"].contains(&c));
+    if third || share(&["sr", "hr", "bs"]) > share(&["en"]) {
         Language::Sr
     } else {
         Language::En
@@ -1341,7 +1343,7 @@ mod tests {
     fn detected_language_picks_serbian_for_the_whole_family_and_english_otherwise() {
         assert_eq!(language_from_probs(&[("en", 0.2), ("sr", 0.4), ("hr", 0.3)]), Language::Sr);
         assert_eq!(language_from_probs(&[("en", 0.6), ("sr", 0.3), ("hr", 0.05)]), Language::En);
-        assert_eq!(language_from_probs(&[("de", 0.9), ("en", 0.05)]), Language::En);
+        assert_eq!(language_from_probs(&[("pl", 0.8), ("en", 0.1), ("sr", 0.08)]), Language::Sr);
         assert_eq!(language_from_probs(&[]), Language::En);
     }
 

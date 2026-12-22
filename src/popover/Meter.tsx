@@ -27,7 +27,8 @@ type Props = {
 };
 
 export function Meter({ label, device, peak, idleMs, elapsedMs }: Props) {
-  const lastVoiceMs = useRef(0);
+  // Starts at the clock, not 0: the meter mounts again mid-call after a cancelled Discard.
+  const lastVoiceMs = useRef(elapsedMs ?? 0);
   if (elapsedMs !== undefined) {
     if (elapsedMs < lastVoiceMs.current || (peak ?? 0) > VOICE_PEAK) lastVoiceMs.current = elapsedMs;
   }
