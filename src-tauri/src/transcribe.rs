@@ -615,26 +615,22 @@ pub(crate) fn decode_into(
     decode_raw(state, vad, audio, speaker, lang, prompt, pct, abort).map(keep_speech)
 }
 
-/// `decode_into` before the no-speech filter.
-#[allow(clippy::too_many_arguments)]
-fn decode_raw(
+/// Languages Auto may settle on (Whisper reports Serbian as hr or bs now and then).
+fn detected_is_sr_or_en(state: &WhisperState) -> bool {
+    matches!(whisper_rs::get_lang_str(state.full_lang_id_from_state()), Some("sr" | "hr" | "bs" | "en"))
+}
+
+fn run_full(
     state: &mut WhisperState,
-    vad: &mut WhisperVadContext,
-    audio: &[f32],
-    speaker: Speaker,
-    lang: Language,
+    speech: &[f32],
+    code: Option<&str>,
     prompt: &str,
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
-) -> Result<Vec<RawSegment>, AppError> {
-    let (speech, spans) = speech_only(vad, audio)?;
-    if speech.is_empty() {
-        return Ok(Vec::new());
-    }
-
+) -> Result<(), AppError> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_no_context(true); // meet.py condition_on_previous_text=False
-    params.set_language(lang.code());
+    params.set_language(code);
     if !prompt.is_empty() {
         params.set_initial_prompt(prompt);
     }
@@ -652,9 +648,36 @@ fn decode_raw(
     let abort_cb: Box<dyn FnMut() -> bool> = Box::new(move || abort.load(Ordering::Relaxed));
     params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort_cb);
 
-    state.full(params, &speech).map_err(|e| AppError::Transcribe {
+    state.full(params, speech).map_err(|e| AppError::Transcribe {
         message: format!("transcription failed: {e}"),
-    })?;
+    })
+}
+
+/// `decode_into` before the no-speech filter.
+#[allow(clippy::too_many_arguments)]
+fn decode_raw(
+    state: &mut WhisperState,
+    vad: &mut WhisperVadContext,
+    audio: &[f32],
+    speaker: Speaker,
+    lang: Language,
+    prompt: &str,
+    pct: &Arc<AtomicI32>,
+    abort: &Arc<AtomicBool>,
+) -> Result<Vec<RawSegment>, AppError> {
+    let (speech, spans) = speech_only(vad, audio)?;
+    if speech.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut code = lang.code();
+    run_full(state, &speech, code, prompt, pct, abort)?;
+    // Auto means Serbian or English only. On a short or noisy window Whisper guesses Polish,
+    // Russian and so on: decode that window again as Serbian instead of keeping the guess.
+    if code.is_none() && !detected_is_sr_or_en(state) {
+        code = Some("sr");
+        run_full(state, &speech, code, prompt, pct, abort)?;
+    }
 
     let mut segments = Vec::new();
     for i in 0..state.full_n_segments() {

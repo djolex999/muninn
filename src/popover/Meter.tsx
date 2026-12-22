@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 const BARS = 20;
 const FLOOR_DB = -60;
 /** No callback for this long means the track is idle or has no permission (lesson L1). */
@@ -10,17 +12,34 @@ function level(peak: number | null): number {
   return Math.min(1, Math.max(0, (db - FLOOR_DB) / -FLOOR_DB));
 }
 
-type Props = { label: string; device: string; peak: number | null; idleMs: number };
+/** A voice peaks above this; room noise and a ducked mic do not. */
+const VOICE_PEAK = 0.02;
+/** shortcut: a listener who says nothing this long gets the hint too, harmless; tune if noisy. */
+const QUIET_WARN_MS = 30_000;
 
-export function Meter({ label, device, peak, idleMs }: Props) {
+type Props = {
+  label: string;
+  device: string;
+  peak: number | null;
+  idleMs: number;
+  /** Pass the recording clock for a microphone meter to warn when it has been silent for a while. */
+  elapsedMs?: number;
+};
+
+export function Meter({ label, device, peak, idleMs, elapsedMs }: Props) {
+  const lastVoiceMs = useRef(0);
+  if (elapsedMs !== undefined) {
+    if (elapsedMs < lastVoiceMs.current || (peak ?? 0) > VOICE_PEAK) lastVoiceMs.current = elapsedMs;
+  }
+  const quiet = elapsedMs !== undefined && elapsedMs - lastVoiceMs.current > QUIET_WARN_MS;
   const idle = idleMs > IDLE_MS;
   const lit = idle ? 0 : Math.round(level(peak) * BARS);
   return (
     <div className="meter">
       <div className="meter__head">
         <span className="meter__label">{label}</span>
-        <span className={idle ? "meter__device meter__device--warn" : "meter__device"}>
-          {idle ? "No signal" : device}
+        <span className={idle || quiet ? "meter__device meter__device--warn" : "meter__device"}>
+          {idle ? "No signal" : quiet ? "No voice for 30 s: check the mic" : device}
         </span>
       </div>
       <div className="meter__bars" aria-hidden="true">

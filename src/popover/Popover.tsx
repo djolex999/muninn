@@ -227,6 +227,7 @@ export function Popover() {
               device={r.micDevice}
               peak={r.levels.me_peak}
               idleMs={r.levels.me_idle_ms}
+              elapsedMs={r.levels.elapsed_ms}
             />
             <Meter
               label="Others"
