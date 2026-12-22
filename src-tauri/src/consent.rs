@@ -338,15 +338,19 @@ pub fn cut_clip(src: &Path, dst: &Path, seconds: u32) -> Result<u32, AppError> {
     Ok(u32::try_from(frames).unwrap_or(u32::MAX))
 }
 
+/// What an in-person recording has on disk: the track, the notepad sidecar and the consent clip.
+fn own_files(me_path: &Path) -> [PathBuf; 3] {
+    [me_path.to_path_buf(), crate::notepad::sidecar_path(me_path), consent_clip_path(me_path)]
+}
+
+fn anything_left(me_path: &Path) -> bool {
+    own_files(me_path).iter().any(|p| p.exists())
+}
+
 /// Deletes everything a discarded in-person recording left: both tracks (only `_me` exists), the
 /// notepad sidecar and the consent clip (there was no consent to keep). Missing files are fine.
 pub fn remove_recording_files(me_path: &Path, them_path: &Path) {
-    for path in [
-        me_path.to_path_buf(),
-        them_path.to_path_buf(),
-        crate::notepad::sidecar_path(me_path),
-        consent_clip_path(me_path),
-    ] {
+    for path in own_files(me_path).into_iter().chain([them_path.to_path_buf()]) {
         if let Err(e) = std::fs::remove_file(&path) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("could not remove {}: {e}", path.display());
@@ -390,11 +394,11 @@ pub fn unmark(app: &AppHandle, me_path: &Path) {
     }
 }
 
-/// `remove_recording_files`, and the marker once the audio is really gone (else the next launch
+/// `remove_recording_files`, and the marker once every file is really gone (else the next launch
 /// tries again).
 pub fn discard_audio(app: &AppHandle, me_path: &Path, them_path: &Path) {
     remove_recording_files(me_path, them_path);
-    if !me_path.exists() {
+    if !anything_left(me_path) {
         unmark(app, me_path);
     }
 }
@@ -424,12 +428,13 @@ fn unheard_in(dir: &Path, heard: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 fn delete_unheard(dir: &Path, waiting: &[PathBuf], growing: impl Fn(&Path) -> bool) -> usize {
     let mut deleted = 0;
     for me_path in waiting {
-        if me_path.exists() {
-            if growing(me_path) {
+        // The clip alone counts too: it is the first 20 s of the same voices.
+        if anything_left(me_path) {
+            if me_path.exists() && growing(me_path) {
                 continue;
             }
             remove_recording_files(me_path, me_path);
-            if me_path.exists() {
+            if anything_left(me_path) {
                 continue;
             }
             deleted += 1;
@@ -1010,10 +1015,15 @@ mod tests {
         for p in [&silent, &heard, &running] {
             mark_in(&marks, p).unwrap();
         }
+        // The track went but its clip did not: the marker still finds the clip.
+        let half = dir.join("half_me.wav");
+        std::fs::write(consent_clip_path(&half), b"clip").unwrap();
+        mark_in(&marks, &half).unwrap();
         // A marker that points at another file is not ours to follow.
         std::fs::write(marks.join("odd"), meeting.to_string_lossy().as_bytes()).unwrap();
         let waiting = unheard_in(&marks, |p| p == heard);
-        assert_eq!(delete_unheard(&marks, &waiting, |p| p == running), 1);
+        assert_eq!(delete_unheard(&marks, &waiting, |p| p == running), 2);
+        assert!(!consent_clip_path(&half).exists() && !marks.join("half").exists());
         assert!(!silent.exists() && !consent_clip_path(&silent).exists());
         assert!(heard.exists() && running.exists() && meeting.exists());
         assert!(!marks.join("silent").exists() && !marks.join("heard").exists() && marks.join("running").exists());
