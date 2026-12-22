@@ -219,25 +219,6 @@ pub fn section_lines(summary_md: &str, section: crate::labels::Section) -> Vec<S
 /// of those notes, plus any open action whose text mentions an attendee's first name; at most 8,
 /// in the order given. Questions: the open questions of the newest related note, at most 5.
 pub fn build_brief(event: &CalEvent, notes: &[BriefNote], open: &[Commitment]) -> Brief {
-    build_brief_by(event, notes, open, None)
-}
-
-/// `build_brief` for what live Huginn reads during the call. A first name alone could be another
-/// client's Marko, so people count only by full name, and only when the note lists them; a name
-/// in the event title, in a note's text or in an action's text relates nothing. `me` is the name in
-/// Settings: some feeds list you as an attendee, and you were in every meeting.
-fn build_live_brief(event: &CalEvent, me: &str, notes: &[BriefNote], open: &[Commitment]) -> Brief {
-    // Everyone's name words, yours too, and those of a guest listed only by email.
-    let people = event.attendees.iter().map(|a| a.split('@').next().unwrap_or(a)).chain([me]);
-    let name_words: Vec<String> = people.flat_map(words).collect();
-    let mut event = event.clone();
-    event.attendees = crate::live::ask::without_self(event.attendees, me);
-    build_brief_by(&event, notes, open, Some(&name_words))
-}
-
-/// `only_full_names`: the live rules, with the words of the event title that are names.
-fn build_brief_by(event: &CalEvent, notes: &[BriefNote], open: &[Commitment], only_full_names: Option<&[String]>) -> Brief {
-    let mut full_names: HashSet<String> = HashSet::new();
     let event_words = title_words(&event.title);
     let mut names: Vec<String> = Vec::new();
     for name in event.attendees.iter().filter_map(|a| first_name(a)) {
@@ -245,34 +226,52 @@ fn build_brief_by(event: &CalEvent, notes: &[BriefNote], open: &[Commitment], on
             names.push(name);
         }
     }
-    let mut event_words = event_words;
-    if let Some(name_words) = only_full_names {
-        full_names.extend(event.attendees.iter().map(|a| crate::people::person_key(a)).filter(|k| k.contains(' ')));
-        event_words.retain(|w| !mentions_name(name_words, w) && !name_words.iter().any(|name| is_name_word(w, name)));
-        names.clear();
-    }
+    let related = notes.iter().filter(|n| {
+        let by_title = title_words(&n.title)
+            .iter()
+            .any(|nw| event_words.iter().any(|ew| same_word(nw, ew)));
+        if by_title || names.is_empty() {
+            return by_title;
+        }
+        let by_people = n
+            .people
+            .iter()
+            .filter_map(|p| first_name(p))
+            .any(|p| names.contains(&p));
+        by_people || {
+            let text_words = words(&n.text);
+            names.iter().any(|name| mentions_name(&text_words, name))
+        }
+    });
+    assemble(event, related.collect(), &names, open)
+}
 
-    let mut related: Vec<&BriefNote> = notes
+/// `build_brief` for what live Huginn reads during the call, where a wrong match hands one client's
+/// notes to another. A note counts only when it lists a guest by full name, or has the event's own
+/// title (a recurring meeting). A shared title word or a first name relates nothing: "Marko" and
+/// "Ponuda" belong to several clients. `me` is the name in Settings: some feeds list you as an
+/// attendee, and you were in every meeting.
+fn build_live_brief(event: &CalEvent, me: &str, notes: &[BriefNote], open: &[Commitment]) -> Brief {
+    let guests: HashSet<String> = crate::live::ask::without_self(event.attendees.clone(), me)
         .iter()
-        .filter(|n| {
-            let by_title = title_words(&n.title)
-                .iter()
-                .any(|nw| event_words.iter().any(|ew| same_word(nw, ew)));
-            let by_full_name = n.people.iter().any(|p| full_names.contains(&crate::people::person_key(p)));
-            if by_title || by_full_name || names.is_empty() {
-                return by_title || by_full_name;
-            }
-            let by_people = n
-                .people
-                .iter()
-                .filter_map(|p| first_name(p))
-                .any(|p| names.contains(&p));
-            by_people || {
-                let text_words = words(&n.text);
-                names.iter().any(|name| mentions_name(&text_words, name))
-            }
-        })
+        .map(|a| crate::people::person_key(a))
+        .filter(|k| k.contains(' '))
         .collect();
+    let related = notes.iter().filter(|n| {
+        same_title(&n.title, &event.title) || n.people.iter().any(|p| guests.contains(&crate::people::person_key(p)))
+    });
+    assemble(event, related.collect(), &[], open)
+}
+
+/// The same title apart from numbers, case and punctuation. A title with no word of its own
+/// ("Sastanak", "Meeting 2") is never the same as another.
+fn same_title(a: &str, b: &str) -> bool {
+    let bare = |t: &str| words(t).into_iter().filter(|w| !w.chars().all(|c| c.is_ascii_digit())).collect::<Vec<_>>();
+    !title_words(a).is_empty() && bare(a) == bare(b)
+}
+
+/// The brief from its related notes; `names`: first names whose mention in an open action adds it.
+fn assemble(event: &CalEvent, mut related: Vec<&BriefNote>, names: &[String], open: &[Commitment]) -> Brief {
     related.sort_by(|a, b| b.date_ts.cmp(&a.date_ts).then_with(|| a.path.cmp(&b.path)));
     related.truncate(MAX_NOTES);
 
@@ -973,36 +972,40 @@ consent_at: null\naudio_deleted: false\nurl: null\n---\n\n## Sažetak\n\nPričal
     }
 
     #[test]
-    fn a_live_call_gets_past_notes_by_title_or_full_name_never_by_first_name() {
-        let mut e = event("e", "Marko, ponuda", 0);
-        e.attendees = vec!["Marko Ilić".to_owned(), "Ana".to_owned()];
-        let mut met = note("met", "Dogovor", 1);
-        met.people = vec!["Marko Ilić".to_owned()];
-        let mut other = note("other", "Marko sastanak", 2);
-        other.people = vec!["Marko".to_owned(), "Ana".to_owned()];
+    fn a_live_call_gets_past_notes_by_full_name_or_the_same_title_only() {
+        let mut e = event("e", "Marko, ponuda 2", 0);
+        e.attendees = vec!["Marko Ilić".to_owned(), "Ana".to_owned(), "Djole Marković".to_owned()];
+        let with = |path: &str, title: &str, age: i64, people: &[&str]| {
+            let mut n = note(path, title, age);
+            n.people = people.iter().map(|p| (*p).to_owned()).collect();
+            n
+        };
+        let mut other = with("other", "Marko sastanak", 2, &["Marko", "Ana"]);
         other.text = "Marko plaća 400 evra".to_owned();
-        let titled = note("titled", "Ponuda za sajt", 3);
-        let notes = [met, other, titled];
+        let notes = [
+            with("met", "Dogovor", 1, &["Marko Ilić"]),
+            other,
+            with("word", "Ponuda za sajt", 3, &[]),
+            with("recurring", "Marko - Ponuda 1", 4, &[]),
+            with("mine", "Djole i Ana", 5, &["Djole Marković"]),
+        ];
         let open = [action("other", 1, "Marko šalje ugovor"), action("met", 2, "poslati cenu")];
         let paths = |b: &Brief| b.notes.iter().map(|n| n.path.clone()).collect::<Vec<_>>();
-        let live = build_live_brief(&e, "", &notes, &open);
-        assert_eq!(paths(&live), ["met", "titled"]);
-        assert_eq!(live.commitments.len(), 1);
-        assert_eq!(live.commitments[0].note_path, "met");
-        assert_eq!(paths(&build_brief(&e, &notes, &open)).len(), 3, "the brief you read yourself is unchanged");
+        let live = build_live_brief(&e, "Djole", &notes, &open);
+        assert_eq!(paths(&live), ["met", "recurring"]);
+        assert_eq!(live.commitments.iter().map(|c| c.note_path.as_str()).collect::<Vec<_>>(), ["met"]);
+        assert_eq!(paths(&build_brief(&e, &notes, &open)), ["met", "other", "word"], "the brief you read yourself is as before");
     }
 
     #[test]
-    fn your_name_or_an_email_guest_in_the_title_opens_no_past_notes() {
-        let mut e = event("e", "Djole / Marko: ponuda", 0);
-        e.attendees = vec!["marko@firma.rs".to_owned(), "Djole Marković".to_owned()];
-        let mut mine = note("mine", "Djole i Ana", 1);
-        mine.people = vec!["Djole Marković".to_owned()];
-        let notes = [mine, note("marko", "Marko, drugi klijent", 2), note("titled", "Ponuda za sajt", 3)];
-        let live = build_live_brief(&e, "Djole", &notes, &[]);
-        assert_eq!(live.notes.iter().map(|n| n.path.as_str()).collect::<Vec<_>>(), ["titled"]);
-        // Also when the invite does not list you.
-        e.attendees.pop();
-        assert_eq!(build_live_brief(&e, "Djole", &notes, &[]).notes.len(), 1);
+    fn a_name_in_the_title_opens_no_past_notes_in_a_live_call_however_the_guest_is_listed() {
+        let notes = [note("a", "Marko, drugi klijent", 1), note("b", "Djole / Marko", 2), note("c", "Sastanak", 3)];
+        for guests in [vec![], vec!["marko@firma.rs"], vec!["markopetrovic@firma.rs"], vec!["mpetrovic@firma.rs"], vec!["Marko"]] {
+            for title in ["Sync with Marko", "Marko Petrović", "Djole / Ana", "Sastanak"] {
+                let mut e = event("e", title, 0);
+                e.attendees = guests.iter().map(|g| (*g).to_owned()).collect();
+                assert!(build_live_brief(&e, "Djole", &notes, &[]).notes.is_empty(), "{title} {guests:?}");
+            }
+        }
     }
 }
