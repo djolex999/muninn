@@ -219,8 +219,11 @@ async fn start_kind(
         SessionKind::Clip => active.comment_target().map(|n| JobKind::Comment { note_path: n.to_path_buf() }),
         SessionKind::InPerson => None,
     };
+    let me_path = active.me_path().to_path_buf();
     if let Some(job_kind) = job_kind {
-        state.pipeline.expect(job_kind, title.clone(), active.me_path());
+        state.pipeline.expect(job_kind, title.clone(), &me_path);
+        // A leftover marker of a deleted recording with the same name must not cost this one.
+        consent::unmark(app, &me_path);
     }
     let live_inputs = (kind == SessionKind::Meeting && settings.live_transcript)
         .then(|| (active.me_path().to_path_buf(), active.clock()));
@@ -259,7 +262,7 @@ async fn start_kind(
         spawn_clip_timer(app.clone(), id);
     }
     if kind == SessionKind::InPerson {
-        consent::begin(app, id, title);
+        consent::begin(app, id, title, &me_path);
     }
     Ok(info)
 }
@@ -425,7 +428,7 @@ async fn stop_session(
 
     if kind == SessionKind::InPerson && mode == StopMode::Discard {
         // The recorder removed the tracks; the consent clip (and any sidecar) goes too.
-        consent::remove_recording_files(Path::new(&result.me_path), Path::new(&result.them_path));
+        consent::discard_audio(app, Path::new(&result.me_path), Path::new(&result.them_path));
     }
 
     if mode == StopMode::Keep {
@@ -517,7 +520,7 @@ async fn in_person_verdict(
     };
     let job = consent::job_kind(&verdict, mail_after);
     if job.is_none() {
-        consent::remove_recording_files(&me_path, Path::new(&result.them_path));
+        consent::discard_audio(app, &me_path, Path::new(&result.them_path));
         if let Some(text) = verdict.refusal_text() {
             notify(app, &text);
         }
@@ -811,8 +814,8 @@ extern "C" {
 }
 
 /// Closes the files of the running recording and queues its note (which the journal keeps).
-/// An in-person recording is only closed: with a yes heard it is in the journal already, and
-/// without one there is no note.
+/// An in-person recording with a yes heard is only closed (it is in the journal already); without
+/// one it is deleted, as on Stop.
 fn keep_at_exit(app: &AppHandle, active: Active) {
     let kind = active.kind();
     let session_id = active.id();
@@ -821,6 +824,19 @@ fn keep_at_exit(app: &AppHandle, active: Active) {
     let live = state.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     if let Some(live) = &live {
         live.signal();
+    }
+    if kind == SessionKind::InPerson {
+        let refused = state.in_person.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refuse_at_quit(session_id);
+        if let Some(why) = refused {
+            let me_path = active.me_path().to_path_buf();
+            state.pipeline.forget(&me_path);
+            if let Err(e) = active.finish(StopMode::Discard) {
+                eprintln!("quit: {e}");
+            }
+            // Also when the recorder failed to: nobody agreed to this audio. Mic only, one track.
+            consent::discard_audio(app, &me_path, &me_path);
+            return notify(app, &why);
+        }
     }
     let result = match active.finish(StopMode::Keep) {
         Ok(result) => result,

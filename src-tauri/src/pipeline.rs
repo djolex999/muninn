@@ -705,6 +705,11 @@ impl Pipeline {
         }
     }
 
+    /// Whether a note of this recording is still to be made.
+    pub fn is_kept(&self, me_path: &Path) -> bool {
+        self.shared.journal().is_some_and(|dir| pending::load(&dir, me_path).is_some())
+    }
+
     /// The recording is being thrown away: nothing is to be made of it.
     pub fn forget(&self, me_path: &Path) {
         if let Some(dir) = self.shared.journal() {
