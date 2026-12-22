@@ -207,6 +207,17 @@ async fn start_kind(
         warning: active.mic_warning().map(str::to_owned),
     };
     let id = active.id();
+    // On disk while it records, so a quit or a crash cannot lose the note. In-person waits for
+    // the consent check (`consent::ensure_checked`).
+    let job_kind = match kind {
+        SessionKind::Meeting => Some(JobKind::Meeting),
+        SessionKind::Idea => Some(JobKind::Idea),
+        SessionKind::Clip => active.comment_target().map(|n| JobKind::Comment { note_path: n.to_path_buf() }),
+        SessionKind::InPerson => None,
+    };
+    if let Some(job_kind) = job_kind {
+        state.pipeline.expect(job_kind, title.clone(), active.me_path());
+    }
     let live_inputs = (kind == SessionKind::Meeting && settings.live_transcript)
         .then(|| (active.me_path().to_path_buf(), active.clock()));
     *state.recording.lock().map_err(lock_err)? = Some(active);
@@ -230,7 +241,7 @@ async fn start_kind(
     tray::set_recording(app, true);
     crate::windows::apply_on_top(app);
     notify(app, "Recording");
-    emit_changed(app, true, Some(kind), Some(title), Some(info.mic_device.clone()));
+    emit_changed(app, true, Some(kind), Some(title.clone()), Some(info.mic_device.clone()));
     crate::notice::copy_on_start(app, &settings, kind);
     if kind == SessionKind::Meeting {
         // Off the start path: EventKit may take a moment, the recording must not wait for it.
@@ -240,7 +251,7 @@ async fn start_kind(
         spawn_clip_timer(app.clone(), id);
     }
     if kind == SessionKind::InPerson {
-        consent::begin(app, id);
+        consent::begin(app, id, title);
     }
     Ok(info)
 }
@@ -357,6 +368,9 @@ async fn stop_session(
     let kind = active.kind();
     let session_id = active.id();
     let comment_target = active.comment_target().map(Path::to_path_buf);
+    if mode == StopMode::Discard {
+        state.pipeline.forget(active.me_path());
+    }
     if kind.records_system_audio() {
         if let Err(e) = shortcut::unregister_moment(app) {
             eprintln!("moment shortcut not unregistered: {e}");
@@ -713,14 +727,20 @@ pub fn pick_recording(app: &AppHandle) {
         let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
             return;
         };
+        let recording_now = app
+            .state::<AppState>()
+            .recording
+            .lock()
+            .map_or(true, |g| g.as_ref().is_some_and(|a| pipeline::recording_pair(&path).is_some_and(|p| p.0 == a.me_path())));
         let outcome = match pipeline::recording_pair(&path) {
+            Some(_) if recording_now => Err("that recording is still running".to_owned()),
             Some((me, them)) => app
                 .state::<AppState>()
                 .pipeline
                 .reprocess(me, them, SHORTCUT_TITLE.to_owned())
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
-            None => Err("pick a file named like 2026-01-31_0900_me.wav".to_owned()),
+            None => Err("pick the _me.wav of a meeting, with its _them.wav beside it".to_owned()),
         };
         notify(&app, &match outcome {
             Ok(()) => "Making the note from that recording.".to_owned(),
@@ -757,10 +777,13 @@ pub fn on_exit(app: &AppHandle) {
         }
     }
     let working = state.pipeline.quitting();
-    if working {
+    // A Start or Stop still in flight: its recording is in the journal already. Waiting for it
+    // here could deadlock (it needs the main thread).
+    let stopping = state.busy.is_set();
+    if working || stopping {
         notify(app, "Muninn quit while making a note. It is made the next time you open Muninn.");
     }
-    if working || was_recording {
+    if working || stopping || was_recording {
         // The notification is sent from a task that needs a moment.
         std::thread::sleep(Duration::from_millis(500));
         // `exit()` would destroy ONNX Runtime's and ggml's globals under the running job and abort
@@ -775,7 +798,8 @@ extern "C" {
 }
 
 /// Closes the files of the running recording and queues its note (which the journal keeps).
-/// An in-person recording is only closed: its consent has not been checked, so no note.
+/// An in-person recording is only closed: with a yes heard it is in the journal already, and
+/// without one there is no note.
 fn keep_at_exit(app: &AppHandle, active: Active) {
     let kind = active.kind();
     let session_id = active.id();

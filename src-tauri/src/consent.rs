@@ -99,6 +99,7 @@ pub struct InPersonStatus {
 pub struct InPersonRun {
     /// The session id this belongs to; 0 once the recording was discarded by the user.
     pub id: u32,
+    pub title: String,
     pub consent: ConsentState,
     /// Open a mail draft with the summary when the note is done.
     pub mail_after: bool,
@@ -110,6 +111,7 @@ impl Default for InPersonRun {
     fn default() -> Self {
         Self {
             id: 0,
+            title: String::new(),
             consent: ConsentState::Listening,
             mail_after: false,
             check_now: false,
@@ -359,9 +361,10 @@ fn set_state(app: &AppHandle, id: u32, state: ConsentState) -> bool {
 
 /// Starts the consent bookkeeping for a new in-person recording and the thread that runs the
 /// check at 20 s (or at "Check now").
-pub fn begin(app: &AppHandle, id: u32) {
+pub fn begin(app: &AppHandle, id: u32, title: String) {
     *lock(&app.state::<AppState>().in_person) = InPersonRun {
         id,
+        title,
         ..InPersonRun::default()
     };
     let _ = ConsentChanged { state: ConsentState::Listening }.emit(app);
@@ -394,6 +397,15 @@ pub fn ensure_checked(app: &AppHandle, id: u32, me_path: &Path) -> ConsentState 
     if !set_state(app, id, result.clone()) {
         // The user discarded the recording during the check; the clip it wrote is an orphan.
         let _ = std::fs::remove_file(consent_clip_path(me_path));
+    } else {
+        // A yes: from here a quit must not lose the note.
+        let (title, mail_after) = {
+            let run = lock(&state.in_person);
+            (run.title.clone(), run.mail_after)
+        };
+        if let Some(kind) = job_kind(&result, mail_after) {
+            state.pipeline.expect(kind, title, me_path);
+        }
     }
     result
 }

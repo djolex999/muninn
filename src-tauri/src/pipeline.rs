@@ -397,13 +397,23 @@ pub(crate) fn locate_models(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         .then(|| (dir.join(models::TURBO.name), dir.join(models::VAD.name)))
 }
 
-/// Both tracks of the recording a picked raw WAV belongs to (`_me` or `_them`), for "Make a note
-/// from a recording". `None` for any other file.
+/// `<stamp>_them.wav` beside `<stamp>_me.wav`.
+fn them_beside(me_path: &Path) -> Option<PathBuf> {
+    let stem = me_path.file_name()?.to_str()?.strip_suffix("_me.wav")?;
+    Some(me_path.with_file_name(format!("{stem}_them.wav")))
+}
+
+/// Both tracks of the meeting a picked raw WAV belongs to (`_me` or `_them`), for "Make a note
+/// from a recording". `None` for any other file, and for a recording with no `_them.wav`: that is
+/// an idea, a voice comment or an in-person one, and an in-person recording must never become a
+/// note without its consent check.
 pub fn recording_pair(picked: &Path) -> Option<(PathBuf, PathBuf)> {
     started_from_raw_name(picked)?;
     let name = picked.file_name()?.to_str()?;
     let stem = name.strip_suffix("_me.wav").or_else(|| name.strip_suffix("_them.wav"))?;
-    Some((picked.with_file_name(format!("{stem}_me.wav")), picked.with_file_name(format!("{stem}_them.wav"))))
+    let me = picked.with_file_name(format!("{stem}_me.wav"));
+    let them = them_beside(&me)?;
+    them.is_file().then_some((me, them))
 }
 
 /// Parses `YYYY-MM-DD_HHMM` (optionally `SS` and `_n`) from a raw file name like
@@ -462,8 +472,9 @@ struct Shared {
     /// Huginn's live nudges per `me_path`, set at Stop and taken once the note is written (kept
     /// until then so a `reprocess` of a failed job still has them).
     nudges: Mutex<HashMap<PathBuf, Vec<huginn::NudgeNote>>>,
-    /// Where unfinished jobs are kept across restarts (`pending.rs`). `None`: no app data folder.
-    pending_dir: Option<PathBuf>,
+    /// Where unfinished jobs are kept across restarts (`pending.rs`), locked for every read-then-
+    /// write of a file in it. `None`: no app data folder.
+    pending: Option<Mutex<PathBuf>>,
 }
 
 impl Shared {
@@ -478,8 +489,12 @@ impl Shared {
             nudges: Mutex::new(HashMap::new()),
             replacements: Mutex::new(HashMap::new()),
             notices: Mutex::new(HashMap::new()),
-            pending_dir,
+            pending: pending_dir.map(Mutex::new),
         }
+    }
+
+    fn journal(&self) -> Option<std::sync::MutexGuard<'_, PathBuf>> {
+        self.pending.as_ref().map(|m| m.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 }
 
@@ -516,15 +531,21 @@ fn work_loop(
 ) {
     for job in rx {
         shared.busy.store(true, Ordering::SeqCst);
-        let dir = shared.pending_dir.as_deref();
-        if let Some((dir, mut record)) = dir.and_then(|d| Some((d, pending::load(d, &job.me_path)?))) {
-            record.starts += 1;
-            pending::save(dir, &record);
+        // The record is this job's only while it carries its id: the same recording queued again
+        // overwrites it, and then it belongs to the later job.
+        let own = |dir: &Path| pending::load(dir, &job.me_path).filter(|r| r.job.id == job.id);
+        if let Some(dir) = shared.journal() {
+            if let Some(mut record) = own(&dir) {
+                record.starts += 1;
+                pending::save(&dir, &record);
+            }
         }
         let outcome = catch_unwind(AssertUnwindSafe(|| run(&job)));
         // However it ended (note, failure, cancel, panic), it is not run again by itself.
-        if let Some(dir) = dir {
-            pending::remove(dir, &job.me_path);
+        if let Some(dir) = shared.journal() {
+            if own(&dir).is_some() {
+                pending::remove(&dir, &job.me_path);
+            }
         }
         shared.busy.store(false, Ordering::SeqCst);
         if let Err(payload) = outcome {
@@ -642,7 +663,7 @@ impl Pipeline {
             labels: None,
         };
         // On disk before the worker can see it.
-        if let Some(dir) = self.shared.pending_dir.as_deref() {
+        if let Some(dir) = self.shared.journal() {
             let me = &job.me_path;
             let record = pending::Record {
                 replaces: self.shared.replacements.lock().ok().and_then(|r| r.get(me).cloned()),
@@ -650,7 +671,7 @@ impl Pipeline {
                 starts,
                 job: job.clone(),
             };
-            pending::save(dir, &record);
+            pending::save(&dir, &record);
         }
         self.tx
             .send(job)
@@ -660,20 +681,60 @@ impl Pipeline {
         Ok(id)
     }
 
+    /// Puts the note of a recording that is still running on disk, so that a quit or a crash before
+    /// (or during) Stop cannot lose it. `enqueue` overwrites it; `forget` drops it.
+    pub fn expect(&self, kind: JobKind, title: String, me_path: &Path) {
+        let (Some(started), Some(them_path)) = (started_from_raw_name(me_path), them_beside(me_path)) else {
+            eprintln!("pending job not saved: {} is not a recording name", me_path.display());
+            return;
+        };
+        let job = Job {
+            id: 0,
+            kind,
+            title,
+            started,
+            duration_ms: 0,
+            me_path: me_path.to_owned(),
+            them_path,
+            invited: Vec::new(),
+            template: None,
+            labels: None,
+        };
+        if let Some(dir) = self.shared.journal() {
+            pending::save(&dir, &pending::Record { job, replaces: None, nudges: Vec::new(), starts: 0 });
+        }
+    }
+
+    /// The recording is being thrown away: nothing is to be made of it.
+    pub fn forget(&self, me_path: &Path) {
+        if let Some(dir) = self.shared.journal() {
+            pending::remove(&dir, me_path);
+        }
+    }
+
     /// Queues again every job the last session did not finish. Returns the titles queued and the
     /// ones given up on (started `MAX_STARTS` times without ending, or the audio is gone).
     pub fn resume(&self) -> (Vec<String>, Vec<String>) {
         let (mut queued, mut dropped) = (Vec::new(), Vec::new());
-        let Some(dir) = self.shared.pending_dir.as_deref() else {
+        let Some(records) = self.shared.journal().map(|dir| pending::load_all(&dir)) else {
             return (queued, dropped);
         };
-        for record in pending::load_all(dir) {
+        for record in records {
             let pending::Record { job, replaces, nudges, starts } = record;
-            if starts >= pending::MAX_STARTS || !job.me_path.is_file() {
-                pending::remove(dir, &job.me_path);
-                dropped.push(job.title);
+            // No audio: a start that failed, or a recording thrown away as the app went.
+            let gone = !job.me_path.is_file();
+            if gone || starts >= pending::MAX_STARTS {
+                self.forget(&job.me_path);
+                if !gone {
+                    dropped.push(job.title);
+                }
                 continue;
             }
+            // 0: written while still recording (`expect`), so the header is what there is.
+            let duration_ms = match job.duration_ms {
+                0 => wav_duration_ms(&job.me_path).unwrap_or(0),
+                ms => ms,
+            };
             if let Some(old) = replaces {
                 if let Ok(mut map) = self.shared.replacements.lock() {
                     map.insert(job.me_path.clone(), old);
@@ -686,7 +747,7 @@ impl Pipeline {
                 job.kind,
                 job.title,
                 job.started,
-                job.duration_ms,
+                duration_ms,
                 job.me_path,
                 job.them_path,
                 starts,
@@ -705,10 +766,10 @@ impl Pipeline {
         if !self.is_busy() {
             return false;
         }
-        if let Some(dir) = self.shared.pending_dir.as_deref() {
-            for mut record in pending::load_all(dir).into_iter().filter(|r| r.starts > 0) {
+        if let Some(dir) = self.shared.journal() {
+            for mut record in pending::load_all(&dir).into_iter().filter(|r| r.starts > 0) {
                 record.starts -= 1;
-                pending::save(dir, &record);
+                pending::save(&dir, &record);
             }
         }
         true
@@ -2315,10 +2376,58 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // A quit before or during Stop: the record was written while recording.
+    #[test]
+    fn a_recording_the_app_quit_on_becomes_a_note_job() {
+        let dir = temp_dir("pending-expect");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        let thrown = dir.join("2026-12-21_2100_me.wav");
+        write_wav(&me, 32_000);
+        write_wav(&thrown, 16);
+        let (first, _rx) = pipeline_over(&pending_dir);
+        first.expect(JobKind::Meeting, "Call".to_owned(), &me);
+        first.expect(JobKind::Idea, "Gone".to_owned(), &thrown);
+        first.forget(&thrown);
+        // A start that failed leaves no audio: dropped without a word.
+        first.expect(JobKind::Idea, "Never".to_owned(), &dir.join("2026-12-21_2200_me.wav"));
+
+        let (second, rx) = pipeline_over(&pending_dir);
+        assert_eq!(second.resume(), (vec!["Call".to_owned()], Vec::new()));
+        let job = rx.try_recv().unwrap();
+        assert_eq!((job.duration_ms, job.them_path), (2000, dir.join("2026-12-21_2047_them.wav")));
+        assert_eq!(job.started, started_from_raw_name(&me).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_job_that_ends_leaves_the_record_of_a_later_job_of_the_same_recording() {
+        let dir = temp_dir("pending-twice");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        write_wav(&me, 16);
+        let started = started_from_raw_name(&me).unwrap();
+        let (pipeline, rx) = pipeline_over(&pending_dir);
+        for _ in 0..2 {
+            pipeline.enqueue(JobKind::Idea, "I".to_owned(), started, 1, me.clone(), me.clone()).unwrap();
+        }
+        let first = rx.recv().unwrap();
+        let (tx, only_first) = mpsc::channel();
+        tx.send(first).unwrap();
+        drop(tx);
+        work_loop(only_first, &pipeline.shared, |_| {}, |_, _| {});
+        assert!(pending::load(&pending_dir, &me).is_some(), "the second job lost its record");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn only_a_me_track_can_be_made_into_a_note() {
         let dir = temp_dir("recovery-pair");
         let me = dir.join("2026-12-21_2047_me.wav");
+        // Mic only (in-person, idea, clip): never a meeting note.
+        write_wav(&me, 16);
+        assert_eq!(recording_pair(&me), None);
+        write_wav(&dir.join("2026-12-21_2047_them.wav"), 16);
         assert_eq!(recording_pair(&me), Some((me.clone(), dir.join("2026-12-21_2047_them.wav"))));
         // The other track, picked by mistake, means the same recording.
         assert_eq!(recording_pair(&dir.join("2026-12-21_2047_them.wav")).map(|p| p.0), Some(me));
