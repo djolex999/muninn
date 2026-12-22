@@ -1,6 +1,19 @@
 # Todo
 
-## Now: first real test (signed release app built 2026-11-21, /Applications/Muninn.app)
+## Now (2026-12-22, PRs #18 to #21 merged and installed)
+- [ ] Reprocess 2026-12-16 20:49 and 2026-12-09 19:25: broken letters in the transcripts (fixed in PR #19), echo in the second one
+- [ ] Rotate the Claude API key (scoped, spend-limited) and the Speechmatics key, both pasted in chat; save the new ones in Settings, delete the Keychain item `muninn-speechmatics`
+- [ ] One real call on the installed build, with a calendar event:
+  - Answers and Asks on: a question gets an answer in ~20 s, "can you send me X" gives one Ask line, an Interview title behaves as before
+  - Cmd+Alt+Shift+K answers what they said last; Auto: count useful and noise, then tune the 90 s / 30 words
+  - after Stop: note written, "Huginn suggests" offers what he caught during the call
+  - read the `live Huginn timing:` lines (question said, line landed, call sent, answer shown) and check the prompt cache is hit
+- [ ] Quit Muninn while it makes a note, and during an in-person recording without a yes: the note is made at the next launch, the unconsented audio is gone
+- [ ] Click through the project picker in the installed app; check that a changed project reaches vir
+- [ ] Echo filter: the live transcript does not use it (`echo.rs` runs after Stop only)
+- [ ] Known limit: in a live call two clients' notes with exactly the same title still match (`brief.rs`, `same_title`)
+
+## First real test (signed release app built 2026-11-21, /Applications/Muninn.app)
 - [x] 6-step test done 2026-11-22: all steps pass, solo recording only (see tasks/test-report-2026-11-22.md)
 - [x] Real Meet calls 2026-11-23: 18:04 (2 min) and 18:10 (18 min, Game Jam). Notes ready ~1 min after Stop; decisions, 4 actions, open questions and mail all usable
 - [ ] Quiet "Ja" bug NOT reproduced on 2026-11-23 (Ja peak ~29,600 on both calls); keep watching. Original note: (Tap4: 20-25 dB too quiet): record Mic2 (Meet open, built-in mic), read the `Mic:` per-channel peaks, then fix the 3-channel downmix (only a warning ships now)
@@ -13,13 +26,13 @@
 - [x] Discard: not reproduced 2026-11-22 (Discard in the app deleted both WAVs, no note); the earlier note was most likely a missed click
 - [ ] Narrow /klin:verify (Opus) on what broke + notes write-back (fix1-3), capture/tap.rs unsafe, calendar.rs block2 unsafe; classify PROPOSE_FIX/CONTEST; fix via API jobs
 - [x] build/m2-m7 work is on main (main carried M25 by 2026-11-30)
-- [ ] CLAUDE.md + tasks/jobs/_rules.md decisions 4-5 still say M8-M12 wait two weeks (they were built 2026-11-19)
-- [ ] Decide whether Vir stays auto-enabled before the real `vir ingest` CLI is checked by hand
-- [ ] Rotate the API key pasted in chat; use a scoped, spend-limited key for future jobs
+- [x] CLAUDE.md + tasks/jobs/_rules.md decisions 4-5 still say M8-M12 wait two weeks (they were built 2026-11-19) (stale: CLAUDE.md no longer says it, tasks/jobs left the repo; checked 2026-12-22)
+- [x] Decide whether Vir stays auto-enabled before the real `vir ingest` CLI is checked by hand (the real `vir ingest` has taken notes, last sync 2026-12-22)
+- [x] Rotate the API key pasted in chat; use a scoped, spend-limited key for future jobs (moved to Now)
 
 ## Logo + dark mode (built 2026-11-22, not checked by eye)
 - [ ] Look at the popover, Settings, Meetings, notepad and prompt in Dark and Light; fix any token that reads badly (see L11)
-- [ ] Native title bars (Meetings, Settings) ignore the theme switch: add `core:window:allow-set-theme` and call `getCurrentWindow().setTheme()` from theme.ts
+- [x] Native title bars (Meetings, Settings) ignore the theme switch: add `core:window:allow-set-theme` and call `getCurrentWindow().setTheme()` from theme.ts (PR #18; not yet checked by eye)
 - [x] Logo switched to 02 Sound wave (edbd322): app icon, tray template, popover header
 - [ ] Check the 02 tray icon in the menu bar by eye (bars blur to grey at 22 pt)
 - [ ] Optional: vector redraw of the 02 Sound wave mark for crisper 16-32 px icons; the charcoal header tile blends into the dark popover a little
@@ -55,9 +68,9 @@
 - [x] Local streaming ruled out (GPU load 1.2-2.0); Speechmatics chosen (research_notes/cloud_stt/README.md)
 - [x] Opt-in cloud live transcript (Speechmatics hr, EU), one fallback to local, review fixes C1/I1-I4; replay p50 1.32 s
 - [ ] First real call with cloud on (interview 2026-11-27 morning): lag ~1 s, ⌘⇧J usefulness (count useful/wrong), Wi-Fi off 20 s → notice + local, note time after Stop
-- [ ] Rotate the Speechmatics key (pasted in chat 2026-11-25); save the new one in Settings; delete Keychain item `muninn-speechmatics`
+- [x] Rotate the Speechmatics key (pasted in chat 2026-11-25); save the new one in Settings; delete Keychain item `muninn-speechmatics` (moved to Now)
 - [ ] Confirm Speechmatics real-time price from the account; replace the unconfirmed $0.80/h in live/mod.rs
-- [ ] Event-triggered Huginn (card after each finished sentence), only if ⌘⇧J cards prove useful; needs its own spec
+- [x] Event-triggered Huginn (card after each finished sentence), only if ⌘⇧J cards prove useful; needs its own spec (built as the Answers/Asks lanes, PR #14)
 - [ ] Optional: compare Soniox / Deepgram on the same clip (`research_notes/cloud_stt/compare.py` is ready)
 - [ ] Delete unused ggml-medium-q5_0.bin (540 MB) from the models folder if not needed
 - [ ] Deferred minors: cost of the cloud part lost after a fallback; "Live paused" rows not restored on reopen; failed-but-billed Huginn presses not counted
@@ -70,18 +83,18 @@
 - [x] Notepad stays on top (and on every Space) while a Meeting/In-person records (846fe7b); check on the next call
 - [x] Merged reverent-swanson, template-alignment, peaceful-cori (b89dc8d); built and installed 2026-11-26 13:54 (backup Muninn-20261126-1354.app), 673 tests
 - [ ] Reprocess the 2026-11-26 09:27 note (VAD + quiet-mic boost + bleed removal now in); watch the next call for changed timing/line splits
-- [ ] Deferred: no keyboard navigation in the SVG map; name matcher re-keys known names per action (fine at this scale)
+- [ ] Deferred: the name matcher re-keys known names per action (fine at this scale). Keyboard navigation in the map: done, PR #18
 
 ## Huginn window + whole map (built 2026-11-26 afternoon, installed 14:22)
 - [x] Huginn chat window (2fbe7c4): running conversation, last 10 min of transcript + notes + brief, popover "Ask Huginn" / notepad "Chat", on top while recording
 - [x] Small live transcript panel in the Huginn window (7c3e024)
 - [x] Auto: Huginn speaks up on his own every 90 s if >= 30 new words, else "NIŠTA" (c68a080)
 - [x] Map = explorable force graph of meetings, people, companies, projects, topics (a161c20); Huginn extraction cached by content hash, job every 10 min (6 notes/run); user left out (0035e1b). First real run: 6 notes, 91 things
-- [ ] Try the Huginn chat + Auto on a real call: count useful vs noise suggestions; tune the 90 s / 30 words / prompt from that
-- [ ] Look at the graph by eye (light/dark, 9 notes); check label clutter and the panel
-- [ ] Set Settings > Language to Serbian (Auto made Whisper write Japanese/Portuguese on music)
-- [ ] Extraction keeps Serbian case forms ("Elijeva"); consider asking for the nominative in the prompt (needs EXTRACT_VERSION bump = re-read, ~$0.01/note)
-- [ ] Live: drop windows Whisper detects as a non-sr/en language (music hallucinations)
+- [x] Try the Huginn chat + Auto on a real call: count useful vs noise suggestions; tune the 90 s / 30 words / prompt from that (moved to Now)
+- [x] Look at the graph by eye (light/dark, 9 notes); check label clutter and the panel (same as the Map item above)
+- [x] Set Settings > Language to Serbian (Auto made Whisper write Japanese/Portuguese on music) (set 2026-12-22)
+- [x] Extraction keeps Serbian case forms ("Elijeva"); consider asking for the nominative in the prompt (needs EXTRACT_VERSION bump = re-read, ~$0.01/note) (prompt asks for the nominative since PR #18, new and edited notes only: no EXTRACT_VERSION bump)
+- [x] Live: drop windows Whisper detects as a non-sr/en language (music hallucinations) (with language Auto such a window is decoded again as Serbian instead, PR #11)
 - [ ] Hook Vir / company brain into Huginn later: `live/ask.rs` gather() and `entities.rs` graph_in()
 - [ ] Minor: reopened Huginn window loses the "Thinking…" bubble of a message still being answered
 
@@ -89,7 +102,7 @@
 - [x] win1-win9 built (Sonnet; Opus for win4 WASAPI audio and win5 detection), Windows CI green (clippy + all tests), installer on the `windows-beta` prerelease
 - [ ] Run tasks/windows-test-plan.md on a real Windows PC; send failures (error text, WAVs, `read_mic_users_smoke` output) for fixes
 - [ ] Confirm the guessed exe names: ms-teams_modulehost.exe, ciscocollabhost.exe, atmgr.exe, arc.exe (detect.rs EXE_TABLE)
-- [ ] Windows CI runs only on claude/windows-** pushes; for a new installer from main use Actions > windows-check > Run workflow
+- Note: Windows CI runs only on claude/windows-** pushes; for a new installer from main use Actions > windows-check > Run workflow
 - [ ] Not ported: Whisper GPU on Windows (CPU only), browser tab URLs in moments (UI Automation), vir hook, code signing (SmartScreen warns)
 - [ ] Stored `Cmd+...` shortcuts show as "Win+..." on Windows (no migration)
 - [ ] angler repo: add a short `retention-days` to its workflow artifacts (they filled the account quota; deleted 2026-11-30)
@@ -105,43 +118,43 @@
 
 ## Huginn nudges as suggestion leads (2026-12-06, PR djolex999/muninn#1)
 - [x] Save general-mode nudges per note id (`huginn-nudges/<id>.json`), feed them to M13 suggest as leads; tests + clippy + tsc pass (6b58eac)
-- [ ] Walk it on a real call: nudge during call -> Stop -> note written -> file exists -> Huginn suggests shows the dropped commitment; check the model really proposes it
-- [ ] Delete a note's nudge file when the note is trashed (files are tiny, low priority)
-- [ ] Merge PR #1 into main (main is far behind: ~70 commits / 85 files)
+- [x] Walk it on a real call: nudge during call -> Stop -> note written -> file exists -> Huginn suggests shows the dropped commitment; check the model really proposes it (moved to Now)
+- [x] Delete a note's nudge file when the note is trashed (files are tiny, low priority) (goes to the Trash with the note, PR #18)
+- [x] Merge PR #1 into main (main is far behind: ~70 commits / 85 files) (merged)
 
 ## Open source (2026-12-07, PR djolex999/muninn#2, merged d09f795)
 - [x] Apache-2.0 (LICENSE, NOTICE, CONTRIBUTING), contact email, internal files removed from the repo (handoff.md, tasks/jobs, .klin/, meet.py, old plans/research). Checked before merge: scripts/check.sh OK, cargo test 826 passed, 15 ignored
-- [ ] The repo no longer tracks handoff.md or .klin/log.csv (CLAUDE.md klin section removed too): /done has nothing to write there; keep session state out of the public repo
+- Note: The repo no longer tracks handoff.md or .klin/log.csv (CLAUDE.md klin section removed too): /done has nothing to write there; keep session state out of the public repo
 - [ ] Credibility plan after the license: tap crate + posts (see memory: muninn-open-source-goal)
 
 ## Huginn answers in any call + catch asks (2026-12-17, PR djolex999/muninn#13)
 - [x] Answers and Asks toggles (per call, off by default, next to Auto): lanes in live/ask.rs, prompts in huginn.rs, commands huginn_toggles / set_huginn_toggles, UI in HuginnChat.tsx; Opus review fixes applied; 855 tests, clippy, tsc pass
-- [ ] Walk it on a real call from the signed bundle (toggles off = today; question -> answer in ~20 s; "can you send me X" -> one Ask line -> after-call suggestions; Interview title unchanged)
-- [ ] Tune ASK_PHRASES and the two prompts on real calls; has_ask misses the curly apostrophe in "I’ll"
-- [ ] Merge PR #13
+- [x] Walk it on a real call from the signed bundle (toggles off = today; question -> answer in ~20 s; "can you send me X" -> one Ask line -> after-call suggestions; Interview title unchanged) (moved to Now)
+- [ ] Tune ASK_PHRASES and the two prompts on real calls (the curly apostrophe in "I’ll" is fixed, PR #18)
+- [x] Merge PR #13 (merged with PR #18)
 - [ ] Later: fast/slow model split (Haiku or Sonnet fast, Opus slow) and a "read on the person" lane (spec non-goal)
 
 ## Huginn knowledge, speed and hotkey (2026-12-17, PR djolex999/muninn#14, stacked on #13)
 - [x] Facts setting + box, brief note summaries, past-notes search limited to the brief's notes and the invited people's meetings (nothing without a calendar event), event trigger on each new line from them, streamed answers, cached system prompt, cost weighting, Cmd+Alt+Shift+K "Answer that"; Opus review fixes applied; 869 tests, clippy, tsc pass
-- [ ] Real call from the signed bundle for #13 and #14 (checklist in handoff.md); log timings: question said, line landed, call sent, answer shown
-- [ ] Merge #13, then retarget #14 to main and merge it
+- [x] Real call from the signed bundle for #13 and #14 (checklist in handoff.md); log timings: question said, line landed, call sent, answer shown (moved to Now)
+- [x] Merge #13, then retarget #14 to main and merge it (merged with PR #18)
 - [x] Remember the Answers/Asks toggles across calls (claude/huginn-polish)
 - [x] Wrap-up ~5 min before the calendar event ends, once per call, kept as leads (claude/huginn-polish, Opus-reviewed, fixes in)
 - [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
 - [x] Per-person memory: one line per invited person in the live context (PR #16, Opus-reviewed, fixes in)
-- [ ] Real-call test from the signed bundle built from claude/huginn-people (src-tauri/target/debug/bundle/macos/Muninn.app, not installed); read `live Huginn timing:` lines, check prompt-cache hit
-- [ ] Merge order: #13, retarget #14 to main, #15, #16 (each retargeted to main as the one below merges)
+- [x] Real-call test from the signed bundle built from claude/huginn-people (src-tauri/target/debug/bundle/macos/Muninn.app, not installed); read `live Huginn timing:` lines, check prompt-cache hit (moved to Now)
+- [x] Merge order: #13, retarget #14 to main, #15, #16 (each retargeted to main as the one below merges) (merged with PR #18)
 - [ ] Next upgrades after the real-call test: fast model lane (after the model eval), talk-share whisper (needs a toggle), after-call one click to Reminders
 - [ ] Eval which Claude model Huginn and summaries should use (Sonnet default; Opus/Haiku via the new Settings picker), later, on real calls; no model change before that
 - [ ] Windows only: `gather` can wait up to 30 s on an ICS feed download about every 5 minutes (calendar_windows fetch_events inside the live context); use the stale copy and refresh in the background, or keep the brief per recording
 - [ ] Verify the Teams (raise hand) and Firefox (web console) clash with Cmd/Ctrl+Shift+K that made me move the hotkey to Cmd+Alt+Shift+K; make it configurable like live_shortcut if it still clashes
-- [ ] Before the Windows release: `without_self` needs the full name to match; `user_name` is often one word ("Djole"), so an Outlook ICS feed still keeps you among the invited
+- [x] Before the Windows release: `without_self` needs the full name to match; `user_name` is often one word ("Djole"), so an Outlook ICS feed still keeps you among the invited (a one-word name now drops your full name too, PR #18)
 - [x] Opus 5.6 re-review of #13 to #16: interview questions lost in the gap, "Answer that" could stay silent, failed people lookup cached, wrap-up blocked answers, typed question wiped, double answer after a failed ask (all fixed on claude/huginn-people)
 
 ## Memory, q5 model, quit fix (2026-12-22, branch claude/elastic-mccarthy-5a0a06)
 - [x] Calendar reads drain their EventKit objects (small leak); large-v3-turbo switched to q5 (peak 2.1-2.2 GB to 0.9-1.1 GB); quit during processing keeps the note (PR #17); signed build installed
-- [ ] Recover the 2026-12-21 20:47 call: set language to Serbian, tray "Make a note from a recording…", `~/Meetings/raw/2026-12-21_2047_me.wav`
-- [ ] First real call on this build: note written, Serbian text holds up with q5; also try the tray item and a Quit during processing
-- [ ] Merge PR #17 (no CI checks ran on it); claude/elastic-mccarthy-5a0a06 is pushed without a PR and sits on claude/huginn-people
-- [ ] Some transcript segments span minutes across silences (up to 400 s, both models): check whether the Me/Them order in notes suffers
+- [x] Recover the 2026-12-21 20:47 call: set language to Serbian, tray "Make a note from a recording…", `~/Meetings/raw/2026-12-21_2047_me.wav` (done 2026-12-22, again after the echo filter)
+- [x] First real call on this build: note written, Serbian text holds up with q5; also try the tray item and a Quit during processing (the tray item and Serbian text with q5 worked on the 2026-12-21 note; the rest moved to Now)
+- [x] Merge PR #17 (no CI checks ran on it); claude/elastic-mccarthy-5a0a06 is pushed without a PR and sits on claude/huginn-people (merged with PR #18)
+- [x] Some transcript segments span minutes across silences (up to 400 s, both models): check whether the Me/Them order in notes suffers (lines end at pauses of 1 s or more since PR #11 and #19; on the 2026-12-21 note no time goes backwards)
 - [ ] Empty ~/.Trash copy of ggml-large-v3-turbo.bin once the new build has proven itself
