@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri_plugin_dialog::DialogExt;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
-use crate::capture::session::{self, RecordingResult, SessionKind, StopMode};
+use crate::capture::session::{self, Active, RecordingResult, SessionKind, StopMode};
 use crate::consent;
 use crate::error::AppError;
 use crate::notepad::{NoteLine, NotepadChanged};
@@ -668,8 +669,8 @@ fn stop_for_exit(app: &AppHandle) {
                     notify(
                         app,
                         &format!(
-                            "Muninn quit while recording “{}”. The audio is saved at {}; the note was not made.",
-                            result.title, result.me_path
+                            "Muninn quit while recording “{}”. The audio is saved; the note is made the next time you open Muninn.",
+                            result.title
                         ),
                     );
                 }
@@ -684,6 +685,131 @@ fn stop_for_exit(app: &AppHandle) {
                 return;
             }
         }
+    }
+}
+
+/// Queues the notes the last session did not finish, and says so.
+pub fn resume_pending(app: &AppHandle) {
+    let (queued, dropped) = app.state::<AppState>().pipeline.resume();
+    for title in queued {
+        notify(app, &format!("Finishing the note for “{title}”, interrupted last time."));
+    }
+    for title in dropped {
+        notify(
+            app,
+            &format!("Gave up on the note for “{title}”. To try again, right-click the Muninn icon: Make a note from a recording."),
+        );
+    }
+}
+
+/// The tray's "Make a note from a recording…": for audio that never got one.
+pub fn pick_recording(app: &AppHandle) {
+    let mut dialog = app.dialog().file().set_title("Pick a recording (_me.wav)").add_filter("Recording", &["wav"]);
+    if let Some(home) = crate::paths::home_dir() {
+        dialog = dialog.set_directory(home.join("Meetings/raw"));
+    }
+    let app = app.clone();
+    dialog.pick_file(move |picked| {
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+            return;
+        };
+        let outcome = match pipeline::recording_pair(&path) {
+            Some((me, them)) => app
+                .state::<AppState>()
+                .pipeline
+                .reprocess(me, them, SHORTCUT_TITLE.to_owned())
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            None => Err("pick a file named like 2026-01-31_0900_me.wav".to_owned()),
+        };
+        notify(&app, &match outcome {
+            Ok(()) => "Making the note from that recording.".to_owned(),
+            Err(e) => format!("Could not make a note: {e}"),
+        });
+    });
+}
+
+/// How long the last-moment stop may hold up the exit.
+const LAST_STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// `RunEvent::Exit`: the app is leaving and nothing can hold it. A macOS Apple-event Quit (also
+/// logout and shutdown) comes straight here, without `ExitRequested`. A recording is still closed
+/// and queued, and an unfinished job is left on disk for the next launch.
+pub fn on_exit(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let active = state.recording.lock().ok().and_then(|mut g| g.take());
+    let was_recording = active.is_some();
+    if let Some(active) = active {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let app = app.clone();
+        // Off the main thread, so a stop that waits for it cannot hang the quit.
+        let spawned = std::thread::Builder::new().name("exit-stop".to_owned()).spawn(move || {
+            keep_at_exit(&app, active);
+            let _ = done_tx.send(());
+        });
+        match spawned {
+            Ok(_) => {
+                let _ = done_rx.recv_timeout(LAST_STOP_WAIT);
+            }
+            Err(e) => eprintln!("quit: could not stop the recording: {e}"),
+        }
+    }
+    let working = state.pipeline.quitting();
+    if working {
+        notify(app, "Muninn quit while making a note. It is made the next time you open Muninn.");
+    }
+    if working || was_recording {
+        // The notification is sent from a task that needs a moment.
+        std::thread::sleep(Duration::from_millis(500));
+        // `exit()` would destroy ONNX Runtime's and ggml's globals under the running job and abort
+        // (2026-12-21). `_exit` leaves without running them.
+        // SAFETY: no arguments to get wrong; it never returns.
+        unsafe { _exit(0) }
+    }
+}
+
+extern "C" {
+    fn _exit(code: i32) -> !;
+}
+
+/// Closes the files of the running recording and queues its note (which the journal keeps).
+/// An in-person recording is only closed: its consent has not been checked, so no note.
+fn keep_at_exit(app: &AppHandle, active: Active) {
+    let kind = active.kind();
+    let session_id = active.id();
+    let comment_target = active.comment_target().map(Path::to_path_buf);
+    let state = app.state::<AppState>();
+    let live = state.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(live) = &live {
+        live.signal();
+    }
+    let result = match active.finish(StopMode::Keep) {
+        Ok(result) => result,
+        Err(e) => return eprintln!("quit: {e}"),
+    };
+    let job_kind = match (kind, comment_target) {
+        (SessionKind::Meeting, _) => JobKind::Meeting,
+        (SessionKind::Idea, _) => JobKind::Idea,
+        (SessionKind::Clip, Some(note_path)) => JobKind::Comment { note_path },
+        _ => return,
+    };
+    let me_path = PathBuf::from(&result.me_path);
+    if kind == SessionKind::Meeting {
+        state.pipeline.set_invited(me_path.clone(), take_invited(session_id));
+        state.pipeline.set_nudges(me_path.clone(), state.live_ask.nudge_leads());
+    }
+    match DateTime::parse_from_rfc3339(&result.started_at) {
+        Ok(started) => {
+            let them = PathBuf::from(&result.them_path);
+            if let Err(e) =
+                state.pipeline.enqueue(job_kind, result.title, started, result.duration_ms, me_path, them)
+            {
+                eprintln!("quit: {e}");
+            }
+        }
+        Err(e) => eprintln!("quit: bad start time {}: {e}", result.started_at),
     }
 }
 

@@ -39,6 +39,7 @@ mod notify;
 mod people;
 mod map;
 mod paths;
+mod pending;
 mod pipeline;
 mod prompt;
 mod queries;
@@ -235,6 +236,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(commands::dock_policy(show_in_dock));
             tray::setup(app.handle())?;
+            // After `manage`: a resumed job reads the settings from the state.
+            controller::resume_pending(app.handle());
             index::reindex_in_background(app.handle());
             entities::start(app.handle());
             // A shortcut that cannot be registered (taken, malformed) must not stop the app.
@@ -264,6 +267,10 @@ pub fn run() {
             // A quit while recording stops and keeps the recording first.
             if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
                 controller::on_exit_requested(app, api);
+            }
+            // The only event an Apple-event Quit gives.
+            if let tauri::RunEvent::Exit = event {
+                controller::on_exit(app);
             }
             // A click on a pinned Dock icon (macOS "reopen") opens the meetings list.
             #[cfg(target_os = "macos")]

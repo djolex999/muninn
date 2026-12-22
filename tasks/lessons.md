@@ -127,3 +127,7 @@ Applies when: starting work from tasks/todo.md or handoff.md.
 Starting diarization at job start so it overlaps Whisper looked like a free win, but `DIARIZE_THREADS = 6` was sized for an idle CPU (Whisper is done by then), a detached thread outlives cancelled jobs, and the f32 track is held twice. Add stage timing first, then change.
 Applies when: parallelising pipeline stages in `pipeline.rs` or `voices.rs`.
 
+
+## L34: A macOS Apple-event Quit never reaches `ExitRequested`; only `RunEvent::Exit` (2026-12-22)
+tao has no `applicationShouldTerminate`, so `terminate:` (Dock/AppleScript Quit, logout, shutdown) goes to `applicationWillTerminate` and then `exit()`, which destroys ONNX Runtime's and ggml's globals under a running job and aborts (the 2026-12-21 call lost its note). Anything that must survive a quit lives on disk (`pending.rs`), and `controller::on_exit` leaves with `_exit` while a job runs. Test: a second bundle with its own identifier, a seeded `pending/*.json`, then `osascript ... to quit` during voice split.
+Applies when: quit handling or background work in Muninn. Revisit if: tao adds `applicationShouldTerminate`.
