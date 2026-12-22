@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri_plugin_dialog::DialogExt;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
-use crate::capture::session::{self, RecordingResult, SessionKind, StopMode};
+use crate::capture::session::{self, Active, RecordingResult, SessionKind, StopMode};
 use crate::consent;
 use crate::error::AppError;
 use crate::notepad::{NoteLine, NotepadChanged};
@@ -210,6 +211,17 @@ async fn start_kind(
         warning: active.mic_warning().map(str::to_owned),
     };
     let id = active.id();
+    // On disk while it records, so a quit or a crash cannot lose the note. In-person waits for
+    // the consent check (`consent::ensure_checked`).
+    let job_kind = match kind {
+        SessionKind::Meeting => Some(JobKind::Meeting),
+        SessionKind::Idea => Some(JobKind::Idea),
+        SessionKind::Clip => active.comment_target().map(|n| JobKind::Comment { note_path: n.to_path_buf() }),
+        SessionKind::InPerson => None,
+    };
+    if let Some(job_kind) = job_kind {
+        state.pipeline.expect(job_kind, title.clone(), active.me_path());
+    }
     let live_inputs = (kind == SessionKind::Meeting && settings.live_transcript)
         .then(|| (active.me_path().to_path_buf(), active.clock()));
     *state.recording.lock().map_err(lock_err)? = Some(active);
@@ -237,7 +249,7 @@ async fn start_kind(
     tray::set_recording(app, true);
     crate::windows::apply_on_top(app);
     notify(app, "Recording");
-    emit_changed(app, true, Some(kind), Some(title), Some(info.mic_device.clone()));
+    emit_changed(app, true, Some(kind), Some(title.clone()), Some(info.mic_device.clone()));
     crate::notice::copy_on_start(app, &settings, kind);
     if kind == SessionKind::Meeting {
         // Off the start path: EventKit may take a moment, the recording must not wait for it.
@@ -247,7 +259,7 @@ async fn start_kind(
         spawn_clip_timer(app.clone(), id);
     }
     if kind == SessionKind::InPerson {
-        consent::begin(app, id);
+        consent::begin(app, id, title);
     }
     Ok(info)
 }
@@ -364,6 +376,9 @@ async fn stop_session(
     let kind = active.kind();
     let session_id = active.id();
     let comment_target = active.comment_target().map(Path::to_path_buf);
+    if mode == StopMode::Discard {
+        state.pipeline.forget(active.me_path());
+    }
     if kind.records_system_audio() {
         if let Err(e) = shortcut::unregister_moment(app) {
             eprintln!("moment shortcut not unregistered: {e}");
@@ -681,8 +696,8 @@ fn stop_for_exit(app: &AppHandle) {
                     notify(
                         app,
                         &format!(
-                            "Muninn quit while recording “{}”. The audio is saved at {}; the note was not made.",
-                            result.title, result.me_path
+                            "Muninn quit while recording “{}”. The audio is saved; the note is made the next time you open Muninn.",
+                            result.title
                         ),
                     );
                 }
@@ -697,6 +712,141 @@ fn stop_for_exit(app: &AppHandle) {
                 return;
             }
         }
+    }
+}
+
+/// Queues the notes the last session did not finish, and says so.
+pub fn resume_pending(app: &AppHandle) {
+    let (queued, dropped) = app.state::<AppState>().pipeline.resume();
+    for title in queued {
+        notify(app, &format!("Finishing the note for “{title}”, interrupted last time."));
+    }
+    for title in dropped {
+        notify(
+            app,
+            &format!("Gave up on the note for “{title}”. To try again, right-click the Muninn icon: Make a note from a recording."),
+        );
+    }
+}
+
+/// The tray's "Make a note from a recording…": for audio that never got one.
+pub fn pick_recording(app: &AppHandle) {
+    let mut dialog = app.dialog().file().set_title("Pick a recording (_me.wav)").add_filter("Recording", &["wav"]);
+    if let Some(home) = crate::paths::home_dir() {
+        dialog = dialog.set_directory(home.join("Meetings/raw"));
+    }
+    let app = app.clone();
+    dialog.pick_file(move |picked| {
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+            return;
+        };
+        let recording_now = app
+            .state::<AppState>()
+            .recording
+            .lock()
+            .map_or(true, |g| g.as_ref().is_some_and(|a| pipeline::recording_pair(&path).is_some_and(|p| p.0 == a.me_path())));
+        let outcome = match pipeline::recording_pair(&path) {
+            Some(_) if recording_now => Err("that recording is still running".to_owned()),
+            Some((me, them)) => app
+                .state::<AppState>()
+                .pipeline
+                .reprocess(me, them, SHORTCUT_TITLE.to_owned())
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            None => Err("pick the _me.wav of a meeting, with its _them.wav beside it".to_owned()),
+        };
+        notify(&app, &match outcome {
+            Ok(()) => "Making the note from that recording.".to_owned(),
+            Err(e) => format!("Could not make a note: {e}"),
+        });
+    });
+}
+
+/// How long the last-moment stop may hold up the exit.
+const LAST_STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// `RunEvent::Exit`: the app is leaving and nothing can hold it. A macOS Apple-event Quit (also
+/// logout and shutdown) comes straight here, without `ExitRequested`. A recording is still closed
+/// and queued, and an unfinished job is left on disk for the next launch.
+pub fn on_exit(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let active = state.recording.lock().ok().and_then(|mut g| g.take());
+    let was_recording = active.is_some();
+    if let Some(active) = active {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let app = app.clone();
+        // Off the main thread, so a stop that waits for it cannot hang the quit.
+        let spawned = std::thread::Builder::new().name("exit-stop".to_owned()).spawn(move || {
+            keep_at_exit(&app, active);
+            let _ = done_tx.send(());
+        });
+        match spawned {
+            Ok(_) => {
+                let _ = done_rx.recv_timeout(LAST_STOP_WAIT);
+            }
+            Err(e) => eprintln!("quit: could not stop the recording: {e}"),
+        }
+    }
+    let working = state.pipeline.quitting();
+    // A Start or Stop still in flight: its recording is in the journal already. Waiting for it
+    // here could deadlock (it needs the main thread).
+    let stopping = state.busy.is_set();
+    if working || stopping {
+        notify(app, "Muninn quit while making a note. It is made the next time you open Muninn.");
+    }
+    if working || stopping || was_recording {
+        // The notification is sent from a task that needs a moment.
+        std::thread::sleep(Duration::from_millis(500));
+        // `exit()` would destroy ONNX Runtime's and ggml's globals under the running job and abort
+        // (2026-12-21). `_exit` leaves without running them.
+        // SAFETY: no arguments to get wrong; it never returns.
+        unsafe { _exit(0) }
+    }
+}
+
+extern "C" {
+    fn _exit(code: i32) -> !;
+}
+
+/// Closes the files of the running recording and queues its note (which the journal keeps).
+/// An in-person recording is only closed: with a yes heard it is in the journal already, and
+/// without one there is no note.
+fn keep_at_exit(app: &AppHandle, active: Active) {
+    let kind = active.kind();
+    let session_id = active.id();
+    let comment_target = active.comment_target().map(Path::to_path_buf);
+    let state = app.state::<AppState>();
+    let live = state.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(live) = &live {
+        live.signal();
+    }
+    let result = match active.finish(StopMode::Keep) {
+        Ok(result) => result,
+        Err(e) => return eprintln!("quit: {e}"),
+    };
+    let job_kind = match (kind, comment_target) {
+        (SessionKind::Meeting, _) => JobKind::Meeting,
+        (SessionKind::Idea, _) => JobKind::Idea,
+        (SessionKind::Clip, Some(note_path)) => JobKind::Comment { note_path },
+        _ => return,
+    };
+    let me_path = PathBuf::from(&result.me_path);
+    if kind == SessionKind::Meeting {
+        state.pipeline.set_invited(me_path.clone(), take_invited(session_id));
+        state.pipeline.set_nudges(me_path.clone(), state.live_ask.nudge_leads());
+    }
+    match DateTime::parse_from_rfc3339(&result.started_at) {
+        Ok(started) => {
+            let them = PathBuf::from(&result.them_path);
+            if let Err(e) =
+                state.pipeline.enqueue(job_kind, result.title, started, result.duration_ms, me_path, them)
+            {
+                eprintln!("quit: {e}");
+            }
+        }
+        Err(e) => eprintln!("quit: bad start time {}: {e}", result.started_at),
     }
 }
 

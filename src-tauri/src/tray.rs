@@ -13,6 +13,7 @@ const TRAY_ID: &str = "main";
 const MENU_MEETINGS: &str = "menu-meetings";
 const MENU_SETTINGS: &str = "menu-settings";
 const MENU_QUIT: &str = "menu-quit";
+const MENU_RECOVER: &str = "menu-recover";
 
 fn open_window_or_log(app: &AppHandle, which: AppWindow) {
     if let Err(e) = windows::open(app, which) {
@@ -53,6 +54,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .text(MENU_MEETINGS, "Meetings")
         .text(MENU_SETTINGS, "Settings…")
+        .text(MENU_RECOVER, "Make a note from a recording…")
         .separator()
         .text(MENU_QUIT, "Quit Muninn")
         .build()?;
@@ -65,6 +67,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_MEETINGS => open_window_or_log(app, AppWindow::Meetings),
             MENU_SETTINGS => open_window_or_log(app, AppWindow::Settings),
+            MENU_RECOVER => crate::controller::pick_recording(app),
             MENU_QUIT => app.exit(0),
             _ => {}
         })

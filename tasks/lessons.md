@@ -151,3 +151,7 @@ Applies when: a live feature reads calendar or other external data once per reco
 ## L39: a live-context source that reuses an existing query inherits that query's scope (2026-12-17)
 `person_in` matches an action's owner by first name across every note, and Outlook ICS feeds keep you as an attendee, so the first person line leaked another client's action and, for your own name, matched every meeting. Cut each new source down to the call's own meetings (`scoped_to_meetings`), drop your own name from `invited` (`without_self`), and compute it once per recording.
 Applies when: adding any source to the live context in `live/ask.rs`. Revisit if: the people index gets a per-meeting scope of its own.
+
+## L40: A macOS Apple-event Quit never reaches `ExitRequested`; only `RunEvent::Exit` (2026-12-22)
+tao has no `applicationShouldTerminate`, so `terminate:` (Dock/AppleScript Quit, logout, shutdown) goes to `applicationWillTerminate` and then `exit()`, which destroys ONNX Runtime's and ggml's globals under a running job and aborts (the 2026-12-21 call lost its note). Anything that must survive a quit lives on disk (`pending.rs`), and `controller::on_exit` leaves with `_exit` while a job runs. Test: a second bundle with its own identifier, a seeded `pending/*.json`, then `osascript ... to quit` during voice split.
+Applies when: quit handling or background work in Muninn. Revisit if: tao adds `applicationShouldTerminate`.
