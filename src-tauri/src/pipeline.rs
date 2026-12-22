@@ -134,6 +134,8 @@ fn transcribe_tracks(
 ) -> Result<Vec<Segment>, AppError> {
     let n = tracks.len() as u32;
     let mut per_track = Vec::new();
+    let path_of = |wanted: Speaker| tracks.iter().find(|(s, _)| *s == wanted).map(|(_, p)| *p);
+    let both = path_of(Speaker::Me).zip(path_of(Speaker::Others));
     for (i, (speaker, path)) in tracks.into_iter().enumerate() {
         let base = i as u32 * 100 / n;
         let mut last = u8::MAX;
@@ -148,7 +150,11 @@ fn transcribe_tracks(
             }
         };
         report(0);
-        per_track.push(transcribe(speaker, path, &mut report)?);
+        let segments = transcribe(speaker, path, &mut report)?;
+        per_track.push(match both {
+            Some((me, them)) if speaker == Speaker::Me => crate::echo::drop_echo(segments, me, them),
+            _ => segments,
+        });
     }
     Ok(transcribe::merge(transcribe::drop_bleed(per_track)))
 }

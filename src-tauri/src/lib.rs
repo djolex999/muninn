@@ -21,6 +21,7 @@ mod consent;
 mod controller;
 mod detect;
 mod ekavian;
+mod echo;
 mod entities;
 mod error;
 mod index;
