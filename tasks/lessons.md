@@ -155,3 +155,12 @@ Applies when: adding any source to the live context in `live/ask.rs`. Revisit if
 ## L40: A macOS Apple-event Quit never reaches `ExitRequested`; only `RunEvent::Exit` (2026-12-22)
 tao has no `applicationShouldTerminate`, so `terminate:` (Dock/AppleScript Quit, logout, shutdown) goes to `applicationWillTerminate` and then `exit()`, which destroys ONNX Runtime's and ggml's globals under a running job and aborts (the 2026-12-21 call lost its note). Anything that must survive a quit lives on disk (`pending.rs`), and `controller::on_exit` leaves with `_exit` while a job runs. Test: a second bundle with its own identifier, a seeded `pending/*.json`, then `osascript ... to quit` during voice split.
 Applies when: quit handling or background work in Muninn. Revisit if: tao adds `applicationShouldTerminate`.
+
+## L41: a Rust thread with no run loop never frees Objective-C autoreleased objects (2026-12-22)
+The detector and brief threads read EventKit every 60 s; each read left about 2.3 KB behind even with no events. Wrap each call in `objc2::rc::autoreleasepool`, and measure with `footprint -p` in a loop before and after.
+Applies when: calling Apple frameworks from a long-lived background thread.
+
+## L42: before swapping /Applications/Muninn.app, check its branch and that it is idle (2026-12-22)
+The installed app came from `claude/huginn-people`, not `main`, and an install at 21:36 on 2026-12-21 most likely quit the app while it was writing a note (timestamps match, not proven). Check that no recording is being processed (no open wav or model in `lsof`), build on the installed branch, and keep the old app as a backup.
+Applies when: installing a build, from any session.
+

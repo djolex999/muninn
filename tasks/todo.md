@@ -137,3 +137,11 @@
 - [ ] Verify the Teams (raise hand) and Firefox (web console) clash with Cmd/Ctrl+Shift+K that made me move the hotkey to Cmd+Alt+Shift+K; make it configurable like live_shortcut if it still clashes
 - [ ] Before the Windows release: `without_self` needs the full name to match; `user_name` is often one word ("Djole"), so an Outlook ICS feed still keeps you among the invited
 - [x] Opus 5.6 re-review of #13 to #16: interview questions lost in the gap, "Answer that" could stay silent, failed people lookup cached, wrap-up blocked answers, typed question wiped, double answer after a failed ask (all fixed on claude/huginn-people)
+
+## Memory, q5 model, quit fix (2026-12-22, branch claude/elastic-mccarthy-5a0a06)
+- [x] Calendar reads drain their EventKit objects (small leak); large-v3-turbo switched to q5 (peak 2.1-2.2 GB to 0.9-1.1 GB); quit during processing keeps the note (PR #17); signed build installed
+- [ ] Recover the 2026-12-21 20:47 call: set language to Serbian, tray "Make a note from a recording…", `~/Meetings/raw/2026-12-21_2047_me.wav`
+- [ ] First real call on this build: note written, Serbian text holds up with q5; also try the tray item and a Quit during processing
+- [ ] Merge PR #17 (no CI checks ran on it); claude/elastic-mccarthy-5a0a06 is pushed without a PR and sits on claude/huginn-people
+- [ ] Some transcript segments span minutes across silences (up to 400 s, both models): check whether the Me/Them order in notes suffers
+- [ ] Empty ~/.Trash copy of ggml-large-v3-turbo.bin once the new build has proven itself
