@@ -473,7 +473,7 @@ fn gather(app: &AppHandle, wants_catch_up: bool, minutes: u32) -> Result<LiveCon
         None => (Vec::new(), false),
     };
     let brief = match crate::controller::peek_event(session_id) {
-        Some(event_id) if settings.pre_meeting_brief => crate::brief::brief_for(app, Some(event_id)).unwrap_or_else(|e| {
+        Some(event_id) if settings.pre_meeting_brief => crate::brief::brief_for_live(app, &event_id, &settings.user_name).unwrap_or_else(|e| {
             eprintln!("live Huginn: brief not read: {e}");
             None
         }),
@@ -524,7 +524,7 @@ fn brief_knowledge(app: &AppHandle, brief: &crate::brief::Brief) -> String {
 
 /// Drops your own name from the invited list: some calendar feeds (Outlook ICS) keep you as an
 /// attendee, and "you" matches every meeting you were ever in. Needs `user_name` to be set.
-fn without_self(invited: Vec<String>, user_name: &str) -> Vec<String> {
+pub(crate) fn without_self(invited: Vec<String>, user_name: &str) -> Vec<String> {
     let me = crate::index::person_key(user_name);
     if me.is_empty() {
         return invited;

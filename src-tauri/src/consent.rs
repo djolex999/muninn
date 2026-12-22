@@ -355,6 +355,115 @@ pub fn remove_recording_files(me_path: &Path, them_path: &Path) {
     }
 }
 
+// ---------- audio nobody agreed to yet, across a quit or a crash ----------
+
+/// `<app data>/awaiting-consent`: one file per in-person recording that has no yes yet, holding the
+/// path of its `_me.wav`. Written at the start, removed at the yes or when the audio is deleted.
+/// Whatever is still here at the next launch belongs to a recording nobody agreed to.
+fn awaiting_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|d| d.join("awaiting-consent"))
+}
+
+fn marker(dir: &Path, me_path: &Path) -> Option<PathBuf> {
+    let stem = me_path.file_name()?.to_str()?.strip_suffix("_me.wav")?;
+    Some(dir.join(stem))
+}
+
+fn mark_in(dir: &Path, me_path: &Path) -> std::io::Result<()> {
+    let file = marker(dir, me_path).ok_or_else(|| std::io::Error::other("not a recording name"))?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(file, me_path.to_string_lossy().as_bytes())
+}
+
+fn unmark_in(dir: &Path, me_path: &Path) {
+    if let Some(Err(e)) = marker(dir, me_path).map(std::fs::remove_file) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("consent marker not removed: {e}");
+        }
+    }
+}
+
+/// The recording has a yes, or its name now belongs to another kind of recording.
+pub fn unmark(app: &AppHandle, me_path: &Path) {
+    if let Some(dir) = awaiting_dir(app) {
+        unmark_in(&dir, me_path);
+    }
+}
+
+/// `remove_recording_files`, and the marker once the audio is really gone (else the next launch
+/// tries again).
+pub fn discard_audio(app: &AppHandle, me_path: &Path, them_path: &Path) {
+    remove_recording_files(me_path, them_path);
+    if !me_path.exists() {
+        unmark(app, me_path);
+    }
+}
+
+/// The recordings in `dir` still waiting for a yes. `heard`: the note job is on disk, so there was
+/// one and only the marker is stale; it is dropped.
+fn unheard_in(dir: &Path, heard: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut waiting = Vec::new();
+    for file in std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()) {
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let me_path = PathBuf::from(text);
+        // Only a path this app wrote: the marker is named after the recording.
+        if marker(dir, &me_path).as_deref() != Some(file.as_path()) {
+            continue;
+        }
+        if heard(&me_path) {
+            unmark_in(dir, &me_path);
+        } else {
+            waiting.push(me_path);
+        }
+    }
+    waiting
+}
+
+/// Deletes the audio of `waiting` and its markers; returns how many recordings were deleted.
+/// `growing`: another running copy of the app is recording it.
+fn delete_unheard(dir: &Path, waiting: &[PathBuf], growing: impl Fn(&Path) -> bool) -> usize {
+    let mut deleted = 0;
+    for me_path in waiting {
+        if me_path.exists() {
+            if growing(me_path) {
+                continue;
+            }
+            remove_recording_files(me_path, me_path);
+            if me_path.exists() {
+                continue;
+            }
+            deleted += 1;
+        }
+        unmark_in(dir, me_path);
+    }
+    deleted
+}
+
+/// Whether the file is still being written (the recorder updates its header every 2 s).
+fn still_growing(path: &Path) -> bool {
+    let changed = || std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let before = changed();
+    std::thread::sleep(Duration::from_secs(5));
+    before != changed()
+}
+
+/// At launch, before the unfinished jobs are resumed: a resumed job that ends takes its record with
+/// it, so who had a yes is read first. Only the deleting waits on a thread.
+pub fn sweep_unconsented(app: &AppHandle) {
+    let Some(dir) = awaiting_dir(app).filter(|d| d.is_dir()) else { return };
+    let waiting = unheard_in(&dir, |me| app.state::<AppState>().pipeline.is_kept(me));
+    if waiting.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let deleted = delete_unheard(&dir, &waiting, still_growing);
+        if deleted > 0 {
+            notify(&app, "Muninn closed before a yes was heard. That in-person recording was deleted.");
+        }
+    });
+}
+
 // ---------- runtime ----------
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -378,7 +487,11 @@ fn set_state(app: &AppHandle, id: u32, state: ConsentState) -> bool {
 
 /// Starts the consent bookkeeping for a new in-person recording and the thread that runs the
 /// check at 20 s (or at "Check now").
-pub fn begin(app: &AppHandle, id: u32, title: String) {
+pub fn begin(app: &AppHandle, id: u32, title: String, me_path: &Path) {
+    let marked = awaiting_dir(app).map_or(Ok(()), |dir| mark_in(&dir, me_path));
+    if let Err(e) = marked {
+        eprintln!("consent marker not written, a crash before the yes would keep the audio: {e}");
+    }
     *lock(&app.state::<AppState>().in_person) = InPersonRun {
         id,
         title,
@@ -421,7 +534,9 @@ pub fn ensure_checked(app: &AppHandle, id: u32, me_path: &Path) -> ConsentState 
             (run.title.clone(), run.mail_after)
         };
         if let Some(kind) = job_kind(&result, mail_after) {
+            // In this order: with both on disk the sweep keeps the audio.
             state.pipeline.expect(kind, title, me_path);
+            unmark(app, me_path);
         }
     }
     result
@@ -879,5 +994,29 @@ mod tests {
             assert!(r.refuse_at_quit(7).is_some(), "{state:?}");
             assert_eq!(r.id, 0, "a check still running must store nothing: {state:?}");
         }
+    }
+
+    #[test]
+    fn audio_still_waiting_for_a_yes_is_deleted_at_the_next_launch_and_nothing_else() {
+        let dir = temp_dir("awaiting");
+        let marks = dir.join("awaiting-consent");
+        let rec = |stem: &str| {
+            let p = dir.join(format!("{stem}_me.wav"));
+            std::fs::write(&p, b"audio").unwrap();
+            p
+        };
+        let (silent, heard, running, meeting) = (rec("silent"), rec("heard"), rec("running"), rec("meeting"));
+        std::fs::write(consent_clip_path(&silent), b"clip").unwrap();
+        for p in [&silent, &heard, &running] {
+            mark_in(&marks, p).unwrap();
+        }
+        // A marker that points at another file is not ours to follow.
+        std::fs::write(marks.join("odd"), meeting.to_string_lossy().as_bytes()).unwrap();
+        let waiting = unheard_in(&marks, |p| p == heard);
+        assert_eq!(delete_unheard(&marks, &waiting, |p| p == running), 1);
+        assert!(!silent.exists() && !consent_clip_path(&silent).exists());
+        assert!(heard.exists() && running.exists() && meeting.exists());
+        assert!(!marks.join("silent").exists() && !marks.join("heard").exists() && marks.join("running").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

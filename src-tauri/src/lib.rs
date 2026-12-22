@@ -244,6 +244,7 @@ pub fn run() {
             app.set_activation_policy(commands::dock_policy(show_in_dock));
             tray::setup(app.handle())?;
             // After `manage`: a resumed job reads the settings from the state.
+            consent::sweep_unconsented(app.handle());
             controller::resume_pending(app.handle());
             index::reindex_in_background(app.handle());
             entities::start(app.handle());

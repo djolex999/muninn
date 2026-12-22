@@ -219,12 +219,32 @@ pub fn section_lines(summary_md: &str, section: crate::labels::Section) -> Vec<S
 /// of those notes, plus any open action whose text mentions an attendee's first name; at most 8,
 /// in the order given. Questions: the open questions of the newest related note, at most 5.
 pub fn build_brief(event: &CalEvent, notes: &[BriefNote], open: &[Commitment]) -> Brief {
+    build_brief_by(event, notes, open, false)
+}
+
+/// `build_brief` for what live Huginn reads during the call. A first name alone could be another
+/// client's Marko, so people count only by full name, and only when the note lists them; a first
+/// name in the event title, in a note's text or in an action's text relates nothing.
+fn build_live_brief(event: &CalEvent, notes: &[BriefNote], open: &[Commitment]) -> Brief {
+    build_brief_by(event, notes, open, true)
+}
+
+fn build_brief_by(event: &CalEvent, notes: &[BriefNote], open: &[Commitment], full_names_only: bool) -> Brief {
+    let mut full_names: HashSet<String> = HashSet::new();
+    if full_names_only {
+        full_names.extend(event.attendees.iter().map(|a| crate::people::person_key(a)).filter(|k| k.contains(' ')));
+    }
     let event_words = title_words(&event.title);
     let mut names: Vec<String> = Vec::new();
     for name in event.attendees.iter().filter_map(|a| first_name(a)) {
         if !names.contains(&name) {
             names.push(name);
         }
+    }
+    let mut event_words = event_words;
+    if full_names_only {
+        event_words.retain(|w| !names.iter().any(|name| is_name_word(w, name)));
+        names.clear();
     }
 
     let mut related: Vec<&BriefNote> = notes
@@ -233,8 +253,9 @@ pub fn build_brief(event: &CalEvent, notes: &[BriefNote], open: &[Commitment]) -
             let by_title = title_words(&n.title)
                 .iter()
                 .any(|nw| event_words.iter().any(|ew| same_word(nw, ew)));
-            if by_title || names.is_empty() {
-                return by_title;
+            let by_full_name = n.people.iter().any(|p| full_names.contains(&crate::people::person_key(p)));
+            if by_title || by_full_name || names.is_empty() {
+                return by_title || by_full_name;
             }
             let by_people = n
                 .people
@@ -414,10 +435,18 @@ fn load_notes(conn: &Connection) -> Result<Vec<BriefNote>, AppError> {
 
 /// The brief for one event from the index.
 fn brief_from_index(conn: &Connection, event: &CalEvent) -> Result<Brief, AppError> {
+    read_brief(conn, event, build_brief)
+}
+
+fn read_brief(
+    conn: &Connection,
+    event: &CalEvent,
+    build: impl Fn(&CalEvent, &[BriefNote], &[Commitment]) -> Brief,
+) -> Result<Brief, AppError> {
     let today = queries::belgrade_today();
     let mut open = queries::list_commitments_in(conn, CommitmentTab::IOwe, today)?;
     open.extend(queries::list_commitments_in(conn, CommitmentTab::TheyOwe, today)?);
-    Ok(build_brief(event, &load_notes(conn)?, &open))
+    Ok(build(event, &load_notes(conn)?, &open))
 }
 
 fn now_ts() -> i64 {
@@ -602,7 +631,7 @@ pub async fn get_brief(app: AppHandle, event_id: Option<String>) -> Result<Optio
 }
 
 /// The brief for one event, or for the next call when `event_id` is `None` (blocking: EventKit
-/// and the index). Also read by live Huginn during a call.
+/// and the index).
 pub fn brief_for(app: &AppHandle, event_id: Option<String>) -> Result<Option<Brief>, AppError> {
     {
         let now = now_ts();
@@ -620,6 +649,16 @@ pub fn brief_for(app: &AppHandle, event_id: Option<String>) -> Result<Option<Bri
             None => Ok(None),
         }
     }
+}
+
+/// The brief live Huginn reads during a call (`build_live_brief`). Your own name is dropped first:
+/// some feeds list you as an attendee, and you were in every meeting.
+pub fn brief_for_live(app: &AppHandle, event_id: &str, user_name: &str) -> Result<Option<Brief>, AppError> {
+    let now = now_ts();
+    let event = calendar::fetch_events(now - BY_ID_BEHIND_SECS, now + BY_ID_AHEAD_SECS)?.into_iter().find(|e| e.id == event_id);
+    let Some(mut event) = event else { return Ok(None) };
+    event.attendees = crate::live::ask::without_self(event.attendees, user_name);
+    read_brief(&queries::open_index(app)?, &event, build_live_brief).map(Some)
 }
 
 #[cfg(test)]
@@ -928,5 +967,25 @@ consent_at: null\naudio_deleted: false\nurl: null\n---\n\n## Sažetak\n\nPričal
         assert_eq!(b.commitments.len(), 1);
         assert_eq!(b.questions, ["Ko plaća domen?"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_call_gets_past_notes_by_title_or_full_name_never_by_first_name() {
+        let mut e = event("e", "Marko, ponuda", 0);
+        e.attendees = vec!["Marko Ilić".to_owned(), "Ana".to_owned()];
+        let mut met = note("met", "Dogovor", 1);
+        met.people = vec!["Marko Ilić".to_owned()];
+        let mut other = note("other", "Marko sastanak", 2);
+        other.people = vec!["Marko".to_owned(), "Ana".to_owned()];
+        other.text = "Marko plaća 400 evra".to_owned();
+        let titled = note("titled", "Ponuda za sajt", 3);
+        let notes = [met, other, titled];
+        let open = [action("other", 1, "Marko šalje ugovor"), action("met", 2, "poslati cenu")];
+        let paths = |b: &Brief| b.notes.iter().map(|n| n.path.clone()).collect::<Vec<_>>();
+        let live = build_live_brief(&e, &notes, &open);
+        assert_eq!(paths(&live), ["met", "titled"]);
+        assert_eq!(live.commitments.len(), 1);
+        assert_eq!(live.commitments[0].note_path, "met");
+        assert_eq!(paths(&build_brief(&e, &notes, &open)).len(), 3, "the brief you read yourself is unchanged");
     }
 }
