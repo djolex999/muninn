@@ -1071,7 +1071,7 @@ pub fn cancel_download(state: State<'_, AppState>) {
     models::cancel(&state.download);
 }
 
-/// Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt.
+/// Rehashes the models on disk (slow for the Whisper one). Errors if a file is corrupt.
 #[tauri::command]
 #[specta::specta]
 pub async fn verify_models(app: AppHandle) -> Result<(), AppError> {

@@ -83,7 +83,7 @@ export const commands = {
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
 	cancelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_download", undefined, options),
-	/**  Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt. */
+	/**  Rehashes the models on disk (slow for the Whisper one). Errors if a file is corrupt. */
 	verifyModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("verify_models", undefined, options),
 	/**  The latest pipeline update, so a re-created popover can show the current job. */
 	pipelineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PipelineUpdate | null>("pipeline_status", undefined, options),

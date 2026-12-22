@@ -293,7 +293,7 @@ export function Popover() {
           )}
           <ModelCard
             models={models}
-            text="Transcription model not downloaded (1.6 GB). Recording works without it."
+            text="Transcription model not downloaded (574 MB). Recording works without it."
           />
           {settings?.separate_voices && (
             <VoiceModelsCard
