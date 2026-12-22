@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 
 /** "system" follows macOS; the other two force a palette (see tokens.css). */
@@ -23,6 +24,10 @@ export function applyTheme(theme: Theme): void {
   const root = document.documentElement;
   if (theme === "system") root.removeAttribute("data-theme");
   else root.setAttribute("data-theme", theme);
+  // The native title bar (Meetings, Settings) does not read CSS; `null` follows the system.
+  void getCurrentWindow()
+    .setTheme(theme === "system" ? null : theme)
+    .catch((e: unknown) => console.warn("window theme not set", e));
 }
 
 /** Apply the saved theme now and follow changes made in other windows. Call once per window. */

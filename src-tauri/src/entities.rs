@@ -574,7 +574,7 @@ pub async fn map_unmerge(app: AppHandle, from: String) -> Result<(), AppError> {
 /// Whether a person (`key`) is the user (`me`, keyed). A one-word Settings name ("Djole") also
 /// matches full names that start with it ("Djole Marković"); a full Settings name matches only
 /// itself, so another person with the same first name stays on the map (review E3).
-fn is_me_in(me: &str, key: &str) -> bool {
+pub(crate) fn is_me_in(me: &str, key: &str) -> bool {
     if me.is_empty() {
         return false;
     }

@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Popover window permissions",
   "windows": ["popover", "meetings", "settings", "notepad", "prompt", "huginn", "onboarding"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-set-theme"]
 }

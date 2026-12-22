@@ -1079,7 +1079,7 @@ pub fn nudge_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
 
 /// `<dir>/<id>.json` for an id of the contract's shape; the id is hand-editable, anything else
 /// gets `None` so it can never name a file outside `dir`.
-fn nudge_file(dir: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn nudge_file(dir: &Path, id: &str) -> Option<PathBuf> {
     let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     ok.then(|| dir.join(format!("{id}.json")))
 }

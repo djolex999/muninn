@@ -434,7 +434,24 @@ fn move_to_trash(path: &Path) -> Result<(), AppError> {
 #[specta::specta]
 pub async fn trash_note(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), AppError> {
     let dir = notes_dir(&state)?;
-    blocking(move || trash_note_in(&dir, Path::new(&path))).await?;
+    let nudges = crate::huginn::nudge_dir(&app)?;
+    blocking(move || {
+        // Read the id first: the note is gone afterwards.
+        let leads = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| notes::parse_note_loose(&text).ok())
+            .and_then(|note| crate::huginn::nudge_file(&nudges, &note.meta.id));
+        trash_note_in(&dir, Path::new(&path))?;
+        // The call's saved Huginn leads go to the Trash with it, so "Put Back" can restore both.
+        // A failure here must not report the trashed note as still there.
+        if let Some(file) = leads.filter(|f| f.exists()) {
+            if let Err(e) = move_to_trash(&file) {
+                eprintln!("huginn nudges not trashed: {e}");
+            }
+        }
+        Ok(())
+    })
+    .await?;
     crate::index::reindex_in_background(&app);
     Ok(())
 }

@@ -529,7 +529,7 @@ fn without_self(invited: Vec<String>, user_name: &str) -> Vec<String> {
     if me.is_empty() {
         return invited;
     }
-    invited.into_iter().filter(|n| crate::index::person_key(n) != me).collect()
+    invited.into_iter().filter(|n| !crate::entities::is_me_in(&me, &crate::index::person_key(n))).collect()
 }
 
 /// A person's view cut down to what belongs to this person's own meetings: an open action or
@@ -830,7 +830,8 @@ const ASK_PHRASES: &[&str] = &[
 /// Whether `text` asks for something: any phrase in `ASK_PHRASES` appears anywhere in it as
 /// whole words (non-alphanumeric or the text edge on both sides).
 pub fn has_ask(text: &str) -> bool {
-    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    // Transcripts write "I’ll" with a curly apostrophe; the phrases use a straight one.
+    let chars: Vec<char> = text.to_lowercase().replace('\u{2019}', "'").chars().collect();
     ASK_PHRASES.iter().any(|phrase| {
         let p: Vec<char> = phrase.chars().collect();
         !p.is_empty()
@@ -1814,5 +1815,12 @@ mod tests {
         assert!(ask.snapshot("claude-sonnet-5-5").cost_usd.abs() < f64::EPSILON);
         ask.record_chat(ask.generation(), t(ChatRole::User, "q"), t(ChatRole::Huginn, "a"), 1_000, 100);
         assert_eq!(ask.chat_history().len(), 2);
+    }
+
+    #[test]
+    fn a_curly_apostrophe_still_asks_and_a_one_word_name_drops_your_full_name() {
+        assert!(has_ask("I\u{2019}ll send it tonight"));
+        let invited = vec!["Djole Marković".to_owned(), "Nevena Petrović".to_owned()];
+        assert_eq!(without_self(invited, "Djole"), ["Nevena Petrović"]);
     }
 }
