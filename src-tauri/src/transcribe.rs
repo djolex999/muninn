@@ -255,8 +255,88 @@ pub fn transcribe_track(
     let raw = outcome.map_err(|_| AppError::Transcribe {
         message: "transcription worker panicked".into(),
     })??;
+    // The pieces by the whole segment they came from, kept for after the filters.
+    let cuts: Cuts = raw
+        .iter()
+        .filter(|r| !r.pieces.is_empty())
+        .map(|r| ((r.seg.start_s.to_bits(), r.seg.end_s.to_bits()), (r.seg.text.clone(), r.pieces.clone())))
+        .collect();
     let segments = drop_split_loops(drop_repeats(drop_hallucinations(keep_speech(raw))));
-    Ok(ekavianize_segments(segments, lang))
+    Ok(ekavianize_segments(cut_at_pauses(segments, &cuts), lang))
+}
+
+/// Seconds of speech Whisper listens to when it detects the language (its own window is 30 s).
+const DETECT_SPEECH_S: f64 = 30.0;
+
+/// Serbian, Croatian and Bosnian are one language to Whisper's detector and to Muninn: all three
+/// get the Serbian note words. Anything else (English, or a language Muninn has no words for)
+/// gets English, the only other set.
+fn language_from_probs(probs: &[(&str, f32)]) -> Language {
+    let share = |codes: &[&str]| -> f32 { probs.iter().filter(|(c, _)| codes.contains(c)).map(|(_, p)| p).sum() };
+    if share(&["sr", "hr", "bs"]) > share(&["en"]) {
+        Language::Sr
+    } else {
+        Language::En
+    }
+}
+
+/// What `Language::Auto` means for this call: Whisper's language detection on the first 30 s of
+/// speech on `wav`. `None` when the track has no speech. Run once per job, on the others' track
+/// when there is one, so the note's words, ekavian rewriting and summary follow the real language.
+pub fn detect_language(model: &Path, vad: &Path, wav: &Path) -> Result<Option<Language>, AppError> {
+    let audio = read_track(wav)?;
+    if is_silent(&audio) {
+        return Ok(None);
+    }
+    let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
+        message: format!("VAD path is not valid UTF-8: {}", vad.display()),
+    })?;
+    let mut vad = load_vad(vad_path)?;
+    let (mut speech, _) = speech_only(&mut vad, &audio)?;
+    drop(audio);
+    speech.truncate((DETECT_SPEECH_S * SAMPLE_RATE) as usize);
+    if speech.is_empty() {
+        return Ok(None);
+    }
+    let ctx = load_context(model)?;
+    let mut state = new_state(&ctx)?;
+    let failed = |e: whisper_rs::WhisperError| AppError::Transcribe {
+        message: format!("language detection failed: {e}"),
+    };
+    state.pcm_to_mel(&speech, 4).map_err(failed)?;
+    let (_, probs) = state.lang_detect(0, 4).map_err(failed)?;
+    let named: Vec<(&str, f32)> = probs
+        .iter()
+        .enumerate()
+        .filter_map(|(id, p)| whisper_rs::get_lang_str(id as i32).map(|code| (code, *p)))
+        .collect();
+    Ok(Some(language_from_probs(&named)))
+}
+
+/// A whole segment's (start, end) bits → its text and its pieces (start, end, text).
+type Cuts = std::collections::HashMap<(u64, u64), (String, Vec<(f64, f64, String)>)>;
+
+/// Swaps in the pieces of every segment the filters left exactly as Whisper wrote it; a segment
+/// a filter changed stays whole. The repeat filter then runs once more over the pieces.
+fn cut_at_pauses(
+    segments: Vec<Segment>,
+    cuts: &Cuts,
+) -> Vec<Segment> {
+    let mut cut_any = false;
+    let out: Vec<Segment> = segments
+        .into_iter()
+        .flat_map(|seg| match cuts.get(&(seg.start_s.to_bits(), seg.end_s.to_bits())) {
+            Some((text, pieces)) if *text == seg.text => {
+                cut_any = true;
+                pieces
+                    .iter()
+                    .map(|(start_s, end_s, text)| Segment { start_s: *start_s, end_s: *end_s, text: text.clone(), ..seg.clone() })
+                    .collect()
+            }
+            _ => vec![seg],
+        })
+        .collect();
+    if cut_any { drop_repeats(out) } else { out }
 }
 
 /// Normalises ijekavian words to ekavian in every segment unless the call is English.
@@ -573,7 +653,7 @@ fn run_whisper(
     let ctx = load_context(model)?;
     let mut state = new_state(&ctx)?;
     let mut vad = load_vad(vad_path)?;
-    decode_raw(&mut state, &mut vad, audio, speaker, lang, prompt, pct, abort)
+    decode_raw(&mut state, &mut vad, audio, speaker, lang, prompt, pct, abort, true)
 }
 
 /// Loads a Whisper model (Metal).
@@ -612,7 +692,7 @@ pub(crate) fn decode_into(
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
 ) -> Result<Vec<Segment>, AppError> {
-    decode_raw(state, vad, audio, speaker, lang, prompt, pct, abort).map(keep_speech)
+    decode_raw(state, vad, audio, speaker, lang, prompt, pct, abort, false).map(keep_speech)
 }
 
 /// Languages Auto may settle on (Whisper reports Serbian as hr or bs now and then).
@@ -627,6 +707,7 @@ fn run_full(
     prompt: &str,
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
+    split_gaps: bool,
 ) -> Result<(), AppError> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_no_context(true); // meet.py condition_on_previous_text=False
@@ -638,6 +719,7 @@ fn run_full(
     params.set_print_realtime(false);
     params.set_print_special(false);
     params.set_print_timestamps(false);
+    params.set_token_timestamps(split_gaps);
 
     let pct = Arc::clone(pct);
     params.set_progress_callback_safe(move |p: i32| pct.store(p, Ordering::Relaxed));
@@ -664,6 +746,7 @@ fn decode_raw(
     prompt: &str,
     pct: &Arc<AtomicI32>,
     abort: &Arc<AtomicBool>,
+    split_gaps: bool,
 ) -> Result<Vec<RawSegment>, AppError> {
     let (speech, spans) = speech_only(vad, audio)?;
     if speech.is_empty() {
@@ -671,12 +754,12 @@ fn decode_raw(
     }
 
     let mut code = lang.code();
-    run_full(state, &speech, code, prompt, pct, abort)?;
+    run_full(state, &speech, code, prompt, pct, abort, split_gaps)?;
     // Auto means Serbian or English only. On a short or noisy window Whisper guesses Polish,
     // Russian and so on: decode that window again as Serbian instead of keeping the guess.
     if code.is_none() && !detected_is_sr_or_en(state) {
         code = Some("sr");
-        run_full(state, &speech, code, prompt, pct, abort)?;
+        run_full(state, &speech, code, prompt, pct, abort, split_gaps)?;
     }
 
     let mut segments = Vec::new();
@@ -691,6 +774,21 @@ fn decode_raw(
             })?
             .trim()
             .to_string();
+        let no_speech = seg.no_speech_probability();
+        let pieces = if split_gaps {
+            let tokens: Vec<Tok> = (0..seg.n_tokens())
+                .filter_map(|t| seg.get_token(t))
+                .filter_map(|tok| {
+                    let data = tok.token_data();
+                    let text = tok.to_str_lossy().ok()?.into_owned();
+                    Some(Tok { text, t0: data.t0 as f64 / 100.0, t1: data.t1 as f64 / 100.0 })
+                })
+                .collect();
+            split_at_gaps(&tokens, &spans)
+        } else {
+            Vec::new()
+        };
+        let pieces = if pieces.len() >= 2 { pieces } else { Vec::new() };
         segments.push(RawSegment {
             seg: Segment {
                 start_s: to_original(seg.start_timestamp() as f64 / 100.0, &spans),
@@ -699,10 +797,59 @@ fn decode_raw(
                 text,
                 voice: None,
             },
-            no_speech: seg.no_speech_probability(),
+            no_speech,
+            pieces,
         });
     }
     Ok(segments)
+}
+
+/// A pause between two speech stretches at least this long (original audio) ends a line: the
+/// splice hides it from Whisper, so one segment would otherwise run across another person's turn.
+const SPLIT_GAP_S: f64 = 1.0;
+
+/// One Whisper token with its times in the spliced audio, in seconds.
+struct Tok {
+    text: String,
+    t0: f64,
+    t1: f64,
+}
+
+/// Whisper's own markers (`[_BEG_]`, `[_TT_150]`, `<|en|>`), never words.
+fn is_special_token(text: &str) -> bool {
+    text.starts_with("[_") || text.starts_with("<|")
+}
+
+/// Cuts one segment's tokens into (start, end, text) lines, in original-audio seconds, wherever
+/// two neighbouring tokens sit in stretches at least `SPLIT_GAP_S` apart in the original audio.
+/// One line back means nothing was cut and the caller keeps the segment as Whisper wrote it.
+fn split_at_gaps(tokens: &[Tok], spans: &[Span]) -> Vec<(f64, f64, String)> {
+    let stretch_of = |t: f64| spans.iter().rposition(|s| s.at_s <= t).unwrap_or(0);
+    let mut lines: Vec<(f64, f64, String)> = Vec::new();
+    let mut current: Option<(usize, f64, f64, String)> = None; // (stretch, start, end, text)
+    for tok in tokens.iter().filter(|t| !is_special_token(&t.text)) {
+        let at = stretch_of(tok.t0);
+        let (start, end) = (to_original(tok.t0, spans), to_original(tok.t1, spans));
+        current = match current.take() {
+            Some((prev, from, to, mut text)) => {
+                let gap = spans.get(at).zip(spans.get(prev)).map_or(0.0, |(n, p)| n.orig_s - (p.orig_s + p.len_s));
+                if at != prev && gap >= SPLIT_GAP_S {
+                    lines.push((from, to, text));
+                    Some((at, start, end, tok.text.clone()))
+                } else {
+                    text.push_str(&tok.text);
+                    Some((at, from, end, text))
+                }
+            }
+            None => Some((at, start, end, tok.text.clone())),
+        };
+    }
+    lines.extend(current.map(|(_, from, to, text)| (from, to, text)));
+    lines
+        .into_iter()
+        .map(|(from, to, text)| (from, to, text.trim().to_owned()))
+        .filter(|(_, _, text)| !text.is_empty())
+        .collect()
 }
 
 /// Silence put between two speech stretches in the audio Whisper sees (whisper.cpp uses the same).
@@ -776,6 +923,9 @@ fn to_original(t: f64, spans: &[Span]) -> f64 {
 struct RawSegment {
     seg: Segment,
     no_speech: f32,
+    /// The segment cut at real pauses (`split_at_gaps`), or empty when it was not cut. The filters
+    /// run on `seg` whole; `transcribe_track` swaps the pieces in afterwards.
+    pieces: Vec<(f64, f64, String)>,
 }
 
 /// Drops empty segments and those Whisper itself rates as probably not speech.
@@ -1185,6 +1335,69 @@ mod tests {
         assert!(speech.is_empty() && spans.is_empty());
         let (speech, spans) = splice(&vec![0.0; 16_000], &[(3.0, 4.0)]);
         assert!(speech.is_empty() && spans.is_empty(), "a stretch past the audio is skipped");
+    }
+
+    #[test]
+    fn detected_language_picks_serbian_for_the_whole_family_and_english_otherwise() {
+        assert_eq!(language_from_probs(&[("en", 0.2), ("sr", 0.4), ("hr", 0.3)]), Language::Sr);
+        assert_eq!(language_from_probs(&[("en", 0.6), ("sr", 0.3), ("hr", 0.05)]), Language::En);
+        assert_eq!(language_from_probs(&[("de", 0.9), ("en", 0.05)]), Language::En);
+        assert_eq!(language_from_probs(&[]), Language::En);
+    }
+
+    #[test]
+    fn a_segment_across_a_real_pause_is_cut_at_the_pause() {
+        // Two stretches: 0-3 s of the original, then 10-13 s (a 7 s pause), spliced 0.1 s apart.
+        let spans = [Span { at_s: 0.0, orig_s: 0.0, len_s: 3.0 }, Span { at_s: 3.1, orig_s: 10.0, len_s: 3.0 }];
+        let tok = |text: &str, t0: f64, t1: f64| Tok { text: text.to_owned(), t0, t1 };
+        let tokens = [
+            tok("[_BEG_]", 0.0, 0.0),
+            tok(" Hello", 0.2, 0.6),
+            tok(" there.", 0.6, 1.0),
+            tok(" Yes", 3.2, 3.5),
+            tok(" sure.", 3.5, 4.0),
+        ];
+        let lines = split_at_gaps(&tokens, &spans);
+        let texts: Vec<&str> = lines.iter().map(|l| l.2.as_str()).collect();
+        assert_eq!(texts, vec!["Hello there.", "Yes sure."]);
+        assert!(lines[0].1 <= 3.0 && lines[1].0 >= 10.0, "{lines:?}");
+        // A pause under SPLIT_GAP_S keeps one line.
+        let close = [Span { at_s: 0.0, orig_s: 0.0, len_s: 3.0 }, Span { at_s: 3.1, orig_s: 3.5, len_s: 3.0 }];
+        assert_eq!(split_at_gaps(&tokens, &close).len(), 1);
+    }
+
+    /// `MUNINN_THEM_WAV=<wav> cargo test --release real_wav_language -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_wav_language_is_detected() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let wav = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("set MUNINN_THEM_WAV"));
+        let (model, vad) = crate::pipeline::locate_models(&models).expect("models");
+        println!("detected: {:?}", detect_language(&model, &vad, &wav).expect("detect"));
+    }
+
+    /// The post-Stop pass on one track, written to `MUNINN_OUT` (nothing else is touched):
+    /// `MUNINN_THEM_WAV=<wav> MUNINN_OUT=<file> cargo test --release real_track_full_pass -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_track_full_pass_writes_transcript() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let wav = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("set MUNINN_THEM_WAV"));
+        let out = std::env::var("MUNINN_OUT").expect("set MUNINN_OUT");
+        let (model, vad) = crate::pipeline::locate_models(&models).expect("models");
+        let lang = match std::env::var("MUNINN_LANG").as_deref() {
+            Ok("en") => Language::En,
+            Ok("sr") => Language::Sr,
+            _ => detect_language(&model, &vad, &wav).expect("detect").unwrap_or(Language::Auto),
+        };
+        println!("language: {lang:?}");
+        let cancel = AtomicBool::new(false);
+        let segs = transcribe_track(&model, &vad, &wav, Speaker::Others, lang, &[], |_| {}, &cancel).expect("transcribe");
+        let merged = merge(vec![segs]);
+        println!("{} lines", merged.len());
+        std::fs::write(out, render_transcript_in(&merged, Labels::En)).expect("write");
     }
 
     #[test]
