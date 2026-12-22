@@ -53,6 +53,10 @@ export const commands = {
 	mapGraph: (options?: InvokeOptions) => __TAURI_INVOKE<Graph_Serialize>("map_graph", undefined, options),
 	/**  "Read new notes now" on the map: one run of the background job; returns how many were read. */
 	mapReadNow: (options?: InvokeOptions) => __TAURI_INVOKE<number>("map_read_now", undefined, options),
+	mapMerge: (from: string, label: string, into: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("map_merge", { from, label, into }, options),
+	mapUnmerge: (from: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("map_unmerge", { from }, options),
+	/**  Decisions and open items of one node of the whole map. Read-only. */
+	mapNodeDetail: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<NodeDetail_Serialize>("map_node_detail", { paths }, options),
 	/**
 	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
 	 *  that records now.
@@ -590,6 +594,8 @@ export type GraphNode_Deserialize = {
 	date_iso: string,
 	/**  A meeting's note path. */
 	path?: string | null,
+	/**  Names the user merged into this one ("Same as…"). */
+	merged: MergedName[],
 };
 
 export type GraphNode_Serialize = {
@@ -602,6 +608,8 @@ export type GraphNode_Serialize = {
 	date_iso: string,
 	/**  A meeting's note path. */
 	path: string | null,
+	/**  Names the user merged into this one ("Same as…"). */
+	merged: MergedName[],
 };
 
 export type Graph_Deserialize = {
@@ -812,6 +820,12 @@ export type MapCenter = {
 
 export type MapCenterKind = "Person" | "Project";
 
+export type MapDecision = {
+	text: string,
+	note_path: string,
+	note_title: string,
+};
+
 export type MapMeeting = {
 	path: string,
 	title: string,
@@ -877,6 +891,11 @@ export type MapView_Serialize = {
 	more_open: number,
 };
 
+export type MergedName = {
+	id: string,
+	label: string,
+};
+
 export type ModelsStatus = {
 	turbo_present: boolean,
 	vad_present: boolean,
@@ -922,6 +941,22 @@ export type MomentSaved_Serialize = {
 	/**  The dumped audio in the raw folder. */
 	wav_path: string,
 	seconds: number,
+};
+
+export type NodeDetail = NodeDetail_Serialize | NodeDetail_Deserialize;
+
+export type NodeDetail_Deserialize = {
+	decisions: MapDecision[],
+	open: MapOpenItem_Deserialize[],
+	more_decisions: number,
+	more_open: number,
+};
+
+export type NodeDetail_Serialize = {
+	decisions: MapDecision[],
+	open: MapOpenItem_Serialize[],
+	more_decisions: number,
+	more_open: number,
 };
 
 export type NodeKind = "Meeting" | "Person" | "Company" | "Project" | "Topic";

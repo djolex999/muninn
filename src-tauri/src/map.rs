@@ -11,7 +11,8 @@ use specta::Type;
 use crate::actions::Owner;
 use crate::error::AppError;
 use crate::people::{mentions, person_key};
-use crate::queries::{load_rows, open_order};
+use crate::labels::Section;
+use crate::queries::{load_rows, open_order, Row};
 
 /// Meetings drawn around the center; the rest is counted.
 pub const MAP_MEETINGS: usize = 6;
@@ -273,38 +274,12 @@ pub fn map_for_in(conn: &Connection, center: &MapCenter, today: NaiveDate) -> Re
     actions.sort_by_key(open_order);
     let action_items: Vec<MapOpenItem> = actions
         .into_iter()
-        .map(|r| {
-            let text = match r.owner {
-                Owner::Me => format!("Ja: {}", r.c.text),
-                Owner::Oni => format!("Oni: {}", r.c.text),
-                Owner::Other => r.c.text.clone(),
-                Owner::Person(name) => format!("{name}: {}", r.c.text),
-            };
-            MapOpenItem {
-                kind: MapOpenKind::Action,
-                text,
-                note_path: r.c.note_path,
-                note_title: r.c.note_title,
-                line_no: Some(r.c.line_no),
-                action_text: Some(r.c.text.clone()),
-                due_iso: r.c.due_iso,
-                overdue_days: r.c.overdue_days,
-            }
-        })
+        .map(action_item)
         .collect();
     let mut questions = Vec::new();
     for n in notes.iter().take(QUESTION_NOTES) {
         for q in crate::brief::open_questions(&summary_of(conn, &n.path)?) {
-            questions.push(MapOpenItem {
-                kind: MapOpenKind::Question,
-                text: q,
-                note_path: n.path.clone(),
-                note_title: n.title.clone(),
-                line_no: None,
-                action_text: None,
-                due_iso: None,
-                overdue_days: None,
-            });
+            questions.push(question_item(q, &n.path, &n.title));
         }
     }
     let total = action_items.len() + questions.len();
@@ -336,6 +311,93 @@ pub fn map_for_in(conn: &Connection, center: &MapCenter, today: NaiveDate) -> Re
         more_meetings: count(notes.len().saturating_sub(MAP_MEETINGS)),
         more_open,
     })
+}
+
+fn action_item(r: Row) -> MapOpenItem {
+    let text = match r.owner {
+        Owner::Me => format!("Ja: {}", r.c.text),
+        Owner::Oni => format!("Oni: {}", r.c.text),
+        Owner::Other => r.c.text.clone(),
+        Owner::Person(name) => format!("{name}: {}", r.c.text),
+    };
+    MapOpenItem {
+        kind: MapOpenKind::Action,
+        text,
+        note_path: r.c.note_path,
+        note_title: r.c.note_title,
+        line_no: Some(r.c.line_no),
+        action_text: Some(r.c.text.clone()),
+        due_iso: r.c.due_iso,
+        overdue_days: r.c.overdue_days,
+    }
+}
+
+fn question_item(text: String, path: &str, title: &str) -> MapOpenItem {
+    MapOpenItem {
+        kind: MapOpenKind::Question,
+        text,
+        note_path: path.to_owned(),
+        note_title: title.to_owned(),
+        line_no: None,
+        action_text: None,
+        due_iso: None,
+        overdue_days: None,
+    }
+}
+
+/// Decisions and open items listed for one node of the whole map.
+const DETAIL_ITEMS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct MapDecision {
+    pub text: String,
+    pub note_path: String,
+    pub note_title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct NodeDetail {
+    pub decisions: Vec<MapDecision>,
+    pub open: Vec<MapOpenItem>,
+    pub more_decisions: u32,
+    pub more_open: u32,
+}
+
+/// What was decided and what is still open in the meetings a node of the whole map came up in,
+/// newest first. `paths` only filters index rows; nothing outside the index is read.
+pub fn node_detail_in(conn: &Connection, paths: &[String], today: NaiveDate) -> Result<NodeDetail, AppError> {
+    let notes: Vec<NoteRef> = all_notes(conn)?.into_iter().filter(|n| paths.contains(&n.path)).collect();
+    let mut decisions = Vec::new();
+    let mut questions = Vec::new();
+    for n in &notes {
+        let summary = summary_of(conn, &n.path)?;
+        for text in crate::brief::section_lines(&summary, Section::Decisions) {
+            decisions.push(MapDecision { text, note_path: n.path.clone(), note_title: n.title.clone() });
+        }
+        for q in crate::brief::open_questions(&summary) {
+            questions.push(question_item(q, &n.path, &n.title));
+        }
+    }
+    let mut actions: Vec<Row> = load_rows(conn, today)?.into_iter().filter(|r| !r.c.done && paths.contains(&r.c.note_path)).collect();
+    actions.sort_by_key(open_order);
+    let mut open: Vec<MapOpenItem> = actions.into_iter().map(action_item).collect();
+    open.extend(questions);
+    let more_open = count(open.len().saturating_sub(DETAIL_ITEMS));
+    let more_decisions = count(decisions.len().saturating_sub(DETAIL_ITEMS));
+    open.truncate(DETAIL_ITEMS);
+    decisions.truncate(DETAIL_ITEMS);
+    Ok(NodeDetail { decisions, open, more_decisions, more_open })
+}
+
+/// Decisions and open items of one node of the whole map. Read-only.
+#[tauri::command]
+#[specta::specta]
+pub async fn map_node_detail(app: tauri::AppHandle, paths: Vec<String>) -> Result<NodeDetail, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        node_detail_in(&crate::queries::open_index(&app)?, &paths, crate::queries::belgrade_today())
+    })
+    .await
+    .map_err(|e| AppError::Internal { message: e.to_string() })?
 }
 
 /// People and projects for the Map search (`limit` 20). Read-only.
@@ -552,5 +614,31 @@ mod tests {
         assert_eq!(view.open[0].text, "Oni: Pošalji deck");
         let ana = map_for_in(&conn, &person("Ana"), today()).unwrap();
         assert_eq!(ana.project.as_deref(), Some("Game Jam"));
+    }
+
+    #[test]
+    fn node_detail_gathers_decisions_and_open_items_of_its_meetings() {
+        let dir = temp_dir("map-detail");
+        write(
+            &dir,
+            "a.md",
+            &note(
+                "2026-11-20T18:00:00+01:00",
+                "A",
+                "[]",
+                "",
+                "null",
+                "## Odluke\n- Idemo na Paddle\n\n## Akcije\n- [ ] Ja: Pošalji cenovnik\n- [x] Oni: Potpiši\n\n## Otvorena pitanja\n- Ko vodi demo?\n",
+            ),
+        );
+        write(&dir, "b.md", &note("2026-11-21T18:00:00+01:00", "B", "[]", "", "null", "## Odluke\nNema.\n"));
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        let paths: Vec<String> = all_notes(&conn).unwrap().into_iter().map(|n| n.path).collect();
+        let d = node_detail_in(&conn, &paths, today()).unwrap();
+        assert_eq!(d.decisions.len(), 1);
+        assert_eq!(d.decisions[0].text, "Idemo na Paddle");
+        assert_eq!(d.open.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["Ja: Pošalji cenovnik", "Ko vodi demo?"]);
+        assert!(node_detail_in(&conn, &[], today()).unwrap().open.is_empty());
     }
 }

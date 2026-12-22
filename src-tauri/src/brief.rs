@@ -182,15 +182,20 @@ fn mentions_name(text_words: &[String], name: &str) -> bool {
     text_words.iter().any(|w| is_name_word(w, name))
 }
 
-/// The lines of `## Otvorena pitanja` (list markers and `<!--L:n-->` links removed), without the
-/// "Nema." placeholder.
+/// The lines of `## Otvorena pitanja`, without the "Nema." placeholder.
 pub fn open_questions(summary_md: &str) -> Vec<String> {
+    section_lines(summary_md, crate::labels::Section::OpenQuestions)
+}
+
+/// The lines of one summary section (list markers and `<!--L:n-->` links removed), either label
+/// set, without the "Nema." / "None." placeholder.
+pub fn section_lines(summary_md: &str, section: crate::labels::Section) -> Vec<String> {
     let mut in_section = false;
     let mut out = Vec::new();
     for line in summary_md.lines() {
         let line = line.trim();
         if line.starts_with("## ") {
-            in_section = crate::labels::section_of_line(line) == Some(crate::labels::Section::OpenQuestions);
+            in_section = crate::labels::section_of_line(line) == Some(section);
             continue;
         }
         if !in_section {
@@ -198,7 +203,8 @@ pub fn open_questions(summary_md: &str) -> Vec<String> {
         }
         let mut text = crate::actions::strip_line_comment(line).trim();
         text = text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")).unwrap_or(text).trim();
-        if text.is_empty() || text.trim_end_matches('.').eq_ignore_ascii_case("nema") {
+        let bare = text.trim_end_matches('.');
+        if text.is_empty() || bare.eq_ignore_ascii_case("nema") || bare.eq_ignore_ascii_case("none") {
             continue;
         }
         out.push(text.to_owned());
