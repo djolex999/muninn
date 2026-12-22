@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { commands, events, type ChatTurn, type LiveChat } from "../bindings";
+import { commands, events, type ChatTurn, type LiveChat, type LiveToggles } from "../bindings";
 import { formatClock, useEvent, useRecordingNow } from "../notepad/hooks";
 import { LiveTranscript } from "../notepad/LiveTranscript";
 import { ReferencePanel } from "./ReferencePanel";
@@ -22,6 +22,20 @@ function readFlag(key: string): boolean {
   }
 }
 
+/** A remembered switch that starts off (Answers, Asks): only an explicit "1" counts as on. */
+function readOff(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+const LANE_KEYS: Record<keyof LiveToggles, string> = {
+  answer_questions: "huginn.answers",
+  catch_asks: "huginn.asks",
+};
+
 function writeFlag(key: string, on: boolean) {
   try {
     window.localStorage.setItem(key, on ? "1" : "0");
@@ -39,9 +53,11 @@ export function HuginnChat() {
   const [showTranscript, setShowTranscript] = useState(() => readFlag(SHOW_KEY));
   const [showReference, setShowReference] = useState(false);
   const [auto, setAuto] = useState(() => readFlag(AUTO_KEY));
+  const [toggles, setToggles] = useState<LiveToggles>({ answer_questions: false, catch_asks: false });
   const rec = useRecordingNow();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [pending, setPending] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cost, setCost] = useState(0);
   const [draft, setDraft] = useState("");
@@ -51,6 +67,7 @@ export function HuginnChat() {
   const apply = (st: LiveChat) => {
     setTurns(st.turns);
     setPending(st.pending ?? null);
+    setStreaming(st.streaming ?? null);
     setError(st.error ?? null);
     setCost(st.cost_usd ?? 0);
   };
@@ -64,6 +81,12 @@ export function HuginnChat() {
       },
       (e: unknown) => setError(describeError(e)),
     );
+    void commands.huginnToggles().then(
+      (t) => {
+        if (!cancelled) setToggles(t);
+      },
+      (e: unknown) => setError(describeError(e)),
+    );
     return () => {
       cancelled = true;
     };
@@ -73,7 +96,7 @@ export function HuginnChat() {
 
   useEffect(() => {
     box.current?.scrollTo({ top: box.current.scrollHeight });
-  }, [turns, pending, error]);
+  }, [turns, pending, streaming, error]);
 
   useEffect(() => {
     input.current?.focus();
@@ -116,6 +139,44 @@ export function HuginnChat() {
     writeFlag(AUTO_KEY, next);
   };
 
+  // Rust starts a look on each new line from them, so it must know whether Auto is on. A new
+  // recording starts with Auto unknown there (quiet), so tell it again; Auto off also switches
+  // both lanes off.
+  useEffect(() => {
+    if (!recording) return;
+    let cancelled = false;
+    void commands
+      .setHuginnAuto(auto)
+      .then(() =>
+        commands.setHuginnToggles(
+          // Auto on: the lanes come back as you left them; Auto off: both off (what you chose stays remembered).
+          auto
+            ? { answer_questions: readOff(LANE_KEYS.answer_questions), catch_asks: readOff(LANE_KEYS.catch_asks) }
+            : { answer_questions: false, catch_asks: false },
+        ),
+      )
+      .then(
+        (t) => {
+          if (!cancelled) setToggles(t);
+        },
+        (e: unknown) => setError(describeError(e)),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [recording, auto]);
+
+  const flip = (key: keyof LiveToggles) => {
+    const next = !toggles[key];
+    commands.setHuginnToggles({ ...toggles, [key]: next }).then(
+      (t) => {
+        setToggles(t);
+        writeFlag(LANE_KEYS[key], next);
+      },
+      (e: unknown) => setError(describeError(e)),
+    );
+  };
+
   // Huginn looks on his own while this window is open during a meeting. What he says arrives
   // as the `liveChat` event; a failed look shows its error once and the next tick tries again.
   useEffect(() => {
@@ -139,6 +200,26 @@ export function HuginnChat() {
             onClick={toggleAuto}
           >
             {auto ? "Auto on" : "Auto off"}
+          </button>
+        )}
+        {recording && auto && (
+          <button
+            className="hg-toggle"
+            aria-pressed={toggles.answer_questions}
+            title="Huginn answers when they ask you something, from your brief, notes and reference"
+            onClick={() => flip("answer_questions")}
+          >
+            {toggles.answer_questions ? "Answers on" : "Answers off"}
+          </button>
+        )}
+        {recording && auto && (
+          <button
+            className="hg-toggle"
+            aria-pressed={toggles.catch_asks}
+            title="Huginn notes requests and promises aimed at you, and offers them as commitments after the call"
+            onClick={() => flip("catch_asks")}
+          >
+            {toggles.catch_asks ? "Asks on" : "Asks off"}
           </button>
         )}
         {recording && (
@@ -189,6 +270,14 @@ export function HuginnChat() {
               </p>
             </div>
           </>
+        )}
+        {streaming !== null && (
+          <div className="hg-turn hg-turn--huginn hg-turn--own">
+            <p className="hg-bubble" aria-live="polite">
+              {streaming}
+            </p>
+            <span className="hg-time">On his own · writing…</span>
+          </div>
         )}
         {error !== null && <p className="hg-error">{error}</p>}
       </div>

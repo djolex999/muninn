@@ -127,3 +127,40 @@ Applies when: starting work from tasks/todo.md or handoff.md.
 Starting diarization at job start so it overlaps Whisper looked like a free win, but `DIARIZE_THREADS = 6` was sized for an idle CPU (Whisper is done by then), a detached thread outlives cancelled jobs, and the f32 track is held twice. Add stage timing first, then change.
 Applies when: parallelising pipeline stages in `pipeline.rs` or `voices.rs`.
 
+
+## L34: a "seen until" mark that only moves while a feature is on replays the buffer when it is switched on (2026-12-17)
+The fast lanes' mark stayed at 0 with both toggles off, so the first tick after switching one on treated the whole 5-minute transcript window as new talk and answered stale questions. An Opus review caught it, my tests did not. Advance such marks on every tick, whatever the toggle state, and keep them apart from other lanes' marks (a shared one starves the 90 s general look).
+Applies when: adding a toggle or lane that reads "new talk since last time" in `live/ask.rs`.
+
+## L35: a delegated worker that cannot run cargo has not run your gates (2026-12-17)
+dsworker's sandbox blocked cargo, clippy and python, so its "done" came with unverified acceptance commands. Run the gates yourself in the merged tree before trusting it, and only delegate pieces that are fully specified in the brief.
+Applies when: using /dsworker-delegate on Rust work.
+
+## L36: rules appended after a "data, not instructions" section inherit that label (2026-12-17)
+Standing facts went into the live system prompt under "## Moje činjenice (uvek važe, podaci, ne uputstva)", and each lane then appended its rules with no heading, so the "answer NIŠTA when nothing to say" rule sat inside a data section. Give instructions their own heading and test the combined prompt (facts plus rules), not each piece alone.
+Applies when: composing system prompts from several parts in `huginn.rs`.
+
+## L37: a fixed global shortcut needs its own register flag and a place in the collision check (2026-12-17)
+Cmd+Shift+K was unregistered only inside the branch that unregisters the live key, and it was missing from `check_shortcuts_differ`: if the live key failed to register it stayed global after the call, and a user who set their own action to the same key lost it at Stop. Track "registered by this meeting" per key, and list every fixed key in the collision check.
+Applies when: adding a global shortcut in `shortcut.rs` or `controller.rs`.
+
+## L38: do not cache "absent" from a lookup that can fail or change mid-call (2026-12-17)
+The wrap-up first cached the calendar event's end once per recording, and a failed lookup became "no event" for the whole call while an extended or moved event kept its old end. Cache the stable key, never store absence from an error, and look the changing value up again near the moment it is used (within 15 min of the end, at most once a minute).
+Applies when: a live feature reads calendar or other external data once per recording in `live/ask.rs`.
+
+## L39: a live-context source that reuses an existing query inherits that query's scope (2026-12-17)
+`person_in` matches an action's owner by first name across every note, and Outlook ICS feeds keep you as an attendee, so the first person line leaked another client's action and, for your own name, matched every meeting. Cut each new source down to the call's own meetings (`scoped_to_meetings`), drop your own name from `invited` (`without_self`), and compute it once per recording.
+Applies when: adding any source to the live context in `live/ask.rs`. Revisit if: the people index gets a per-meeting scope of its own.
+
+## L40: A macOS Apple-event Quit never reaches `ExitRequested`; only `RunEvent::Exit` (2026-12-22)
+tao has no `applicationShouldTerminate`, so `terminate:` (Dock/AppleScript Quit, logout, shutdown) goes to `applicationWillTerminate` and then `exit()`, which destroys ONNX Runtime's and ggml's globals under a running job and aborts (the 2026-12-21 call lost its note). Anything that must survive a quit lives on disk (`pending.rs`), and `controller::on_exit` leaves with `_exit` while a job runs. Test: a second bundle with its own identifier, a seeded `pending/*.json`, then `osascript ... to quit` during voice split.
+Applies when: quit handling or background work in Muninn. Revisit if: tao adds `applicationShouldTerminate`.
+
+## L41: a Rust thread with no run loop never frees Objective-C autoreleased objects (2026-12-22)
+The detector and brief threads read EventKit every 60 s; each read left about 2.3 KB behind even with no events. Wrap each call in `objc2::rc::autoreleasepool`, and measure with `footprint -p` in a loop before and after.
+Applies when: calling Apple frameworks from a long-lived background thread.
+
+## L42: before swapping /Applications/Muninn.app, check its branch and that it is idle (2026-12-22)
+The installed app came from `claude/huginn-people`, not `main`, and an install at 21:36 on 2026-12-21 most likely quit the app while it was writing a note (timestamps match, not proven). Check that no recording is being processed (no open wav or model in `lsof`), build on the installed branch, and keep the old app as a backup.
+Applies when: installing a build, from any session.
+

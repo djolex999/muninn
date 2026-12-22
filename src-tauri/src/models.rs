@@ -25,11 +25,13 @@ pub struct ModelSpec {
     pub sha256: &'static str,
 }
 
+/// Quantized (q5): about 1.1 GB less peak memory than the full file, about 95% the same words on
+/// one Serbian and one English call (measured 2026-12-22).
 pub const TURBO: ModelSpec = ModelSpec {
-    name: "ggml-large-v3-turbo.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
-    size: 1_624_555_275,
-    sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    name: "ggml-large-v3-turbo-q5_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+    size: 574_041_195,
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
 };
 
 pub const VAD: ModelSpec = ModelSpec {
@@ -134,7 +136,7 @@ pub fn models_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
     Ok(base.join("models"))
 }
 
-/// Present means: the final file exists and its size matches. No rehash (1.6 GB) on every start.
+/// Present means: the final file exists and its size matches. No rehash (large files) on every start.
 pub fn is_present(dir: &Path, spec: &ModelSpec) -> bool {
     fs::metadata(dir.join(spec.name)).is_ok_and(|m| m.is_file() && m.len() == spec.size)
 }
@@ -261,7 +263,7 @@ async fn stream_to_part(
 fn build_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        // No total timeout (1.6 GB on a slow line), but a stalled connection fails.
+        // No total timeout (574 MB on a slow line), but a stalled connection fails.
         .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| AppError::Download {

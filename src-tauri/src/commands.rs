@@ -844,11 +844,34 @@ pub async fn huginn_nudge(app: AppHandle) -> Result<bool, AppError> {
     crate::live::ask::nudge(app).await
 }
 
+/// The Answer questions / Catch asks switches of this recording.
+#[tauri::command]
+#[specta::specta]
+pub fn huginn_toggles(state: State<'_, AppState>) -> crate::live::ask::LiveToggles {
+    state.live_ask.toggles()
+}
+
+/// Sets both switches for this recording; returns what is now set.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_toggles(state: State<'_, AppState>, toggles: crate::live::ask::LiveToggles) -> crate::live::ask::LiveToggles {
+    state.live_ask.set_toggles(toggles);
+    state.live_ask.toggles()
+}
+
+/// The Huginn window tells Rust whether Auto is on, so a new line from the other side only starts
+/// a look while it is.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_auto(state: State<'_, AppState>, on: bool) {
+    state.live_ask.set_auto(on);
+}
+
 /// The chat so far (a window opened mid-call restores it).
 #[tauri::command]
 #[specta::specta]
 pub fn huginn_chat_state(state: State<'_, AppState>) -> crate::live::ask::LiveChat {
-    state.live_ask.chat_state(&state.settings_snapshot().claude_model, None, None)
+    state.live_ask.chat_state_now(&state.settings_snapshot().claude_model)
 }
 
 /// Stop and delete both files.
@@ -898,6 +921,21 @@ pub fn set_huginn_reference(app: AppHandle, state: State<'_, AppState>, text: St
     if !kept.trim().is_empty() {
         state.live_ask.touch_reference();
     }
+    Ok(kept)
+}
+
+/// Saves the standing facts about the user typed in the Huginn window, cut to the cap. Returns
+/// what was kept.
+#[tauri::command]
+#[specta::specta]
+pub fn set_huginn_facts(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<String, AppError> {
+    let kept: String = text.chars().take(crate::settings::HUGINN_FACTS_MAX_CHARS).collect();
+    let new = {
+        let mut s = state.settings.lock().map_err(lock_err)?;
+        s.huginn_facts = kept.clone();
+        s.clone()
+    };
+    new.save(&app)?;
     Ok(kept)
 }
 
@@ -1033,7 +1071,7 @@ pub fn cancel_download(state: State<'_, AppState>) {
     models::cancel(&state.download);
 }
 
-/// Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt.
+/// Rehashes the models on disk (slow for the Whisper one). Errors if a file is corrupt.
 #[tauri::command]
 #[specta::specta]
 pub async fn verify_models(app: AppHandle) -> Result<(), AppError> {

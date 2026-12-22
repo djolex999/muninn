@@ -67,6 +67,40 @@ pub fn pick_mic(wanted: Option<&str>) -> Result<(cpal::Device, Option<String>), 
     }
 }
 
+/// Virtual inputs deliver silence, so a "working" fallback onto one is worse than an error.
+/// shortcut: matched by name (cpal does not expose the transport), extend when a new one shows up.
+fn is_virtual_input(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["teams audio", "zoom", "blackhole", "loopback", "aggregate", "soundflower", "virtual"]
+        .iter()
+        .any(|v| n.contains(v))
+}
+
+/// Real input devices except the one named `skip`, for falling back when it will not start.
+pub fn other_inputs(skip: &str) -> Vec<cpal::Device> {
+    cpal::default_host()
+        .input_devices()
+        .map(|it| {
+            it.filter(|d| {
+                let name = device_name(d);
+                name != skip && !is_virtual_input(&name)
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod virtual_tests {
+    use super::is_virtual_input;
+
+    #[test]
+    fn teams_is_virtual_builtin_is_not() {
+        assert!(is_virtual_input("Microsoft Teams Audio"));
+        assert!(!is_virtual_input("MacBook Pro Microphone"));
+    }
+}
+
 fn missing_mic_warning(name: &str) -> String {
     format!("Microphone \"{name}\" is not connected, recording from the default microphone")
 }
@@ -109,6 +143,18 @@ fn mic_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, AppE
 /// Device sample rate the stream will deliver.
 pub fn mic_rate(device: &cpal::Device) -> Result<u32, AppError> {
     mic_config(device).map(|c| c.sample_rate())
+}
+
+/// 'stop' (1937010544): macOS itself cannot run the mic (coreaudiod wedged; ffmpeg hangs on it
+/// too), nothing the app can fix. Say what does.
+fn mic_start_error(e: cpal::Error) -> AppError {
+    let text = e.to_string();
+    if text.contains("1937010544") {
+        return AppError::capture(
+            "The microphone will not start: macOS audio is stuck. Run `sudo killall coreaudiod` in Terminal (or restart the Mac), then try again.",
+        );
+    }
+    AppError::capture(text)
 }
 
 pub fn open_mic(
@@ -168,6 +214,6 @@ pub fn open_mic(
             None,
         )
         .map_err(AppError::capture)?;
-    stream.play().map_err(AppError::capture)?;
+    stream.play().map_err(mic_start_error)?;
     Ok(stream)
 }

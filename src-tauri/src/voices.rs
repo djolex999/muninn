@@ -261,6 +261,86 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     dot / (na * nb)
 }
 
+/// A fingerprint per voice number.
+type Fingerprints = std::collections::BTreeMap<u8, Vec<f32>>;
+
+/// A voice with less than this share of the call's speech may be folded into a near-identical
+/// one (`merge_small_voices`); a bigger one is a person.
+pub const PHANTOM_MAX_SHARE: f64 = 0.10;
+/// Lowest fingerprint cosine for that fold. A literal on purpose: it was measured within one call,
+/// not across calls, so retuning `MATCH_THRESHOLD` must not move it.
+/// Measured 2026-12-09 at `CLUSTER_THRESHOLD` 0.55 with `real_wav_within_call_cosines` (nearest
+/// other voice of the smallest voice): 12-08 call, one speaker split in two: 69.5 s (3.0%) at
+/// 0.884; 11-23 19:57 call, 5 real people: the 17.0 s (0.9%) person at 0.807, and no pair of
+/// voices above 0.807. 0.85 sits between the two (0.034 above, 0.043 below) on two calls only:
+/// retune with that test before lowering it.
+pub const PHANTOM_MIN_COSINE: f32 = 0.85;
+
+/// Folds a small voice into the voice whose fingerprint is nearest when they are probably one
+/// person split in two (diarization over-splits short backchannels): share under
+/// `PHANTOM_MAX_SHARE` and cosine at least `PHANTOM_MIN_COSINE`. Smallest first. A voice with no
+/// fingerprint stays. Survivors are renumbered 1..n in their old order, in the spans and in the
+/// fingerprints, so a note never shows "Person 1, Person 3".
+pub fn merge_small_voices(
+    spans: &[VoiceSpan],
+    fps: &Fingerprints,
+) -> (Vec<VoiceSpan>, Fingerprints) {
+    let mut spans = spans.to_vec();
+    let mut fps = fps.clone();
+    loop {
+        let mut secs: std::collections::BTreeMap<u8, f64> = Default::default();
+        for s in &spans {
+            *secs.entry(s.voice).or_default() += s.end_s - s.start_s;
+        }
+        let total: f64 = secs.values().sum();
+        let mut by_size: Vec<(u8, f64)> = secs.iter().map(|(v, s)| (*v, *s)).collect();
+        by_size.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let merge = by_size.iter().find_map(|&(small, s)| {
+            if s / total >= PHANTOM_MAX_SHARE {
+                return None;
+            }
+            let fp = fps.get(&small)?;
+            let (best, cos) = secs
+                .keys()
+                .filter(|v| **v != small)
+                .filter_map(|v| fps.get(v).map(|other| (*v, cosine(fp, other))))
+                .max_by(|a, b| a.1.total_cmp(&b.1))?;
+            (cos >= PHANTOM_MIN_COSINE).then_some((small, best))
+        });
+        let Some((small, into)) = merge else { break };
+        for s in spans.iter_mut().filter(|s| s.voice == small) {
+            s.voice = into;
+        }
+        fps.remove(&small);
+    }
+    let order: Vec<u8> = spans.iter().map(|s| s.voice).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let renumber = |old: u8| order.iter().position(|v| *v == old).map_or(old, |i| i as u8 + 1);
+    for s in &mut spans {
+        s.voice = renumber(s.voice);
+    }
+    let fps = fps.into_iter().map(|(v, fp)| (renumber(v), fp)).collect();
+    (spans, fps)
+}
+
+/// The pipeline's entry for the above: fingerprints every voice of `spans`, folds phantom voices
+/// and returns the spans and the fingerprints of what is left. Without a fingerprint (model
+/// missing, unreadable WAV) the spans come back as they were and the fingerprints are `None`.
+pub fn merge_phantom_voices(
+    wav_16k_mono: &Path,
+    models_dir: &Path,
+    spans: Option<Vec<VoiceSpan>>,
+) -> (Option<Vec<VoiceSpan>>, Option<Fingerprints>) {
+    let Some(spans) = spans else { return (None, None) };
+    let mut voices: Vec<u8> = spans.iter().map(|s| s.voice).collect();
+    voices.sort_unstable();
+    voices.dedup();
+    let Some(fps) = fingerprints(wav_16k_mono, models_dir, &spans, &voices) else {
+        return (Some(spans), None);
+    };
+    let (spans, fps) = merge_small_voices(&spans, &fps);
+    (Some(spans), Some(fps))
+}
+
 /// One fingerprint per voice in `voices` (the ones `apply` kept): a wespeaker embedding per
 /// selected span (`fingerprint_spans`), averaged and normalized. A voice without a usable span is
 /// left out. `None` when the model is missing, the WAV is unreadable or no voice got one. Blocking
@@ -329,6 +409,41 @@ mod tests {
         }
     }
 
+    /// Within one call: seconds per voice and the cosine between every pair of voice fingerprints.
+    /// `MUNINN_DIARIZE_WAV=<them.wav> cargo test --release real_wav_within_call -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded WAV"]
+    fn real_wav_within_call_cosines() {
+        let wav = std::path::PathBuf::from(std::env::var("MUNINN_DIARIZE_WAV").expect("set MUNINN_DIARIZE_WAV"));
+        let models = dirs_models();
+        let spans = super::diarize(&wav, &models).expect("diarize");
+        let mut secs: std::collections::BTreeMap<u8, f64> = Default::default();
+        for s in &spans {
+            *secs.entry(s.voice).or_default() += s.end_s - s.start_s;
+        }
+        let total: f64 = secs.values().sum();
+        let voices: Vec<u8> = secs.keys().copied().collect();
+        let fps = super::fingerprints(&wav, &models, &spans, &voices).expect("fingerprints");
+        for (v, s) in &secs {
+            println!("voice {v}: {s:.1}s ({:.1}%)", s / total * 100.0);
+        }
+        for a in &voices {
+            let row: Vec<String> = voices
+                .iter()
+                .map(|b| match (fps.get(a), fps.get(b)) {
+                    (Some(x), Some(y)) => format!("{:.3}", super::cosine(x, y)),
+                    _ => "  -  ".to_owned(),
+                })
+                .collect();
+            println!("cos {a}: {}", row.join(" "));
+        }
+        let (merged, _) = super::merge_small_voices(&spans, &fps);
+        let mut left: Vec<u8> = merged.iter().map(|s| s.voice).collect();
+        left.sort_unstable();
+        left.dedup();
+        println!("after merge: {} voices {left:?}", left.len());
+    }
+
     fn dirs_models() -> std::path::PathBuf {
         crate::paths::app_support_dir().unwrap().join("com.growthqlab.muninn/models")
     }
@@ -337,6 +452,39 @@ mod tests {
 
     fn span(start_s: f64, end_s: f64, voice: u8) -> VoiceSpan {
         VoiceSpan { start_s, end_s, voice }
+    }
+
+    fn fps_of(rows: &[(u8, [f32; 2])]) -> std::collections::BTreeMap<u8, Vec<f32>> {
+        rows.iter().map(|(v, x)| (*v, x.to_vec())).collect()
+    }
+
+    #[test]
+    fn a_small_voice_near_another_is_folded_and_ids_close_the_gap() {
+        // 1: 90 s, 2: 5 s (looks like 1), 3: 40 s. 2 goes into 1; 3 becomes 2.
+        let spans = [span(0.0, 90.0, 1), span(90.0, 95.0, 2), span(95.0, 135.0, 3)];
+        let fps = fps_of(&[(1, [1.0, 0.0]), (2, [0.99, 0.1]), (3, [0.0, 1.0])]);
+        let (out, fps) = merge_small_voices(&spans, &fps);
+        let ids: Vec<u8> = out.iter().map(|s| s.voice).collect();
+        assert_eq!(ids, vec![1, 1, 2]);
+        assert_eq!(fps.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(fps[&2], vec![0.0, 1.0]); // old voice 3's vector moved with its number
+    }
+
+    #[test]
+    fn a_small_voice_that_sounds_different_stays() {
+        let spans = [span(0.0, 90.0, 1), span(90.0, 95.0, 2)];
+        let fps = fps_of(&[(1, [1.0, 0.0]), (2, [0.8, 0.6])]); // cosine 0.8, under the bar
+        assert_eq!(merge_small_voices(&spans, &fps).0, spans.to_vec());
+    }
+
+    #[test]
+    fn a_big_voice_is_never_folded_and_a_voice_without_a_fingerprint_stays() {
+        let big = [span(0.0, 60.0, 1), span(60.0, 100.0, 2)];
+        let same = fps_of(&[(1, [1.0, 0.0]), (2, [1.0, 0.0])]);
+        assert_eq!(merge_small_voices(&big, &same).0, big.to_vec()); // 2 holds 40% of the speech
+        let small = [span(0.0, 90.0, 1), span(90.0, 95.0, 2)];
+        let missing = fps_of(&[(1, [1.0, 0.0])]);
+        assert_eq!(merge_small_voices(&small, &missing).0, small.to_vec());
     }
 
     fn line(start_s: f64, end_s: f64, speaker: Speaker) -> Segment {

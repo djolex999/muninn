@@ -227,6 +227,7 @@ export function Popover() {
               device={r.micDevice}
               peak={r.levels.me_peak}
               idleMs={r.levels.me_idle_ms}
+              elapsedMs={r.levels.elapsed_ms}
             />
             <Meter
               label="Others"
@@ -293,7 +294,7 @@ export function Popover() {
           )}
           <ModelCard
             models={models}
-            text="Transcription model not downloaded (1.6 GB). Recording works without it."
+            text="Transcription model not downloaded (574 MB). Recording works without it."
           />
           {settings?.separate_voices && (
             <VoiceModelsCard

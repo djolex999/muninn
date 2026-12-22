@@ -124,7 +124,7 @@ export function Processing({
           {update.them_path}
         </p>
         {stage.stage === "ModelMissing" && (
-          <ModelCard models={models} text="Download the transcription model (1.6 GB), then process again." />
+          <ModelCard models={models} text="Download the transcription model (574 MB), then process again." />
         )}
         {error && <p className="popover__error">{error}</p>}
         {details}

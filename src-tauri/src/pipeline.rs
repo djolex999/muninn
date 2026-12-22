@@ -25,6 +25,7 @@ use crate::models;
 use crate::notepad;
 use crate::notes::{self, NoteMeta, ParsedNoteLine};
 use crate::notify::notify;
+use crate::pending;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::keychain;
@@ -36,7 +37,7 @@ use crate::voices;
 const MIN_TRACK_BYTES: u64 = 1024;
 
 /// What a saved moment knows about where it came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MomentCtx {
     pub title: String,
     pub url: Option<String>,
@@ -48,7 +49,7 @@ pub struct MomentCtx {
     pub seconds: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobKind {
     Meeting,
     /// A mic-only idea: `me_path` is the only track.
@@ -62,7 +63,7 @@ pub enum JobKind {
     InPerson { consent_at: String, mail_after: bool },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: u32,
     pub kind: JobKind,
@@ -396,6 +397,25 @@ pub(crate) fn locate_models(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         .then(|| (dir.join(models::TURBO.name), dir.join(models::VAD.name)))
 }
 
+/// `<stamp>_them.wav` beside `<stamp>_me.wav`.
+fn them_beside(me_path: &Path) -> Option<PathBuf> {
+    let stem = me_path.file_name()?.to_str()?.strip_suffix("_me.wav")?;
+    Some(me_path.with_file_name(format!("{stem}_them.wav")))
+}
+
+/// Both tracks of the meeting a picked raw WAV belongs to (`_me` or `_them`), for "Make a note
+/// from a recording". `None` for any other file, and for a recording with no `_them.wav`: that is
+/// an idea, a voice comment or an in-person one, and an in-person recording must never become a
+/// note without its consent check.
+pub fn recording_pair(picked: &Path) -> Option<(PathBuf, PathBuf)> {
+    started_from_raw_name(picked)?;
+    let name = picked.file_name()?.to_str()?;
+    let stem = name.strip_suffix("_me.wav").or_else(|| name.strip_suffix("_them.wav"))?;
+    let me = picked.with_file_name(format!("{stem}_me.wav"));
+    let them = them_beside(&me)?;
+    them.is_file().then_some((me, them))
+}
+
 /// Parses `YYYY-MM-DD_HHMM` (optionally `SS` and `_n`) from a raw file name like
 /// `2026-11-19_0905_me.wav`, as Belgrade time.
 fn started_from_raw_name(path: &Path) -> Option<DateTime<FixedOffset>> {
@@ -452,10 +472,13 @@ struct Shared {
     /// Huginn's live nudges per `me_path`, set at Stop and taken once the note is written (kept
     /// until then so a `reprocess` of a failed job still has them).
     nudges: Mutex<HashMap<PathBuf, Vec<huginn::NudgeNote>>>,
+    /// Where unfinished jobs are kept across restarts (`pending.rs`), locked for every read-then-
+    /// write of a file in it. `None`: no app data folder.
+    pending: Option<Mutex<PathBuf>>,
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(pending_dir: Option<PathBuf>) -> Self {
         Self {
             cancel: AtomicBool::new(false),
             busy: AtomicBool::new(false),
@@ -466,7 +489,12 @@ impl Shared {
             nudges: Mutex::new(HashMap::new()),
             replacements: Mutex::new(HashMap::new()),
             notices: Mutex::new(HashMap::new()),
+            pending: pending_dir.map(Mutex::new),
         }
+    }
+
+    fn journal(&self) -> Option<std::sync::MutexGuard<'_, PathBuf>> {
+        self.pending.as_ref().map(|m| m.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 }
 
@@ -497,14 +525,29 @@ pub struct Pipeline {
 /// models are never loaded at once).
 fn work_loop(
     rx: mpsc::Receiver<Job>,
-    busy: &AtomicBool,
+    shared: &Shared,
     mut run: impl FnMut(&Job),
     mut failed: impl FnMut(&Job, String),
 ) {
     for job in rx {
-        busy.store(true, Ordering::SeqCst);
+        shared.busy.store(true, Ordering::SeqCst);
+        // The record is this job's only while it carries its id: the same recording queued again
+        // overwrites it, and then it belongs to the later job.
+        let own = |dir: &Path| pending::load(dir, &job.me_path).filter(|r| r.job.id == job.id);
+        if let Some(dir) = shared.journal() {
+            if let Some(mut record) = own(&dir) {
+                record.starts += 1;
+                pending::save(&dir, &record);
+            }
+        }
         let outcome = catch_unwind(AssertUnwindSafe(|| run(&job)));
-        busy.store(false, Ordering::SeqCst);
+        // However it ended (note, failure, cancel, panic), it is not run again by itself.
+        if let Some(dir) = shared.journal() {
+            if own(&dir).is_some() {
+                pending::remove(&dir, &job.me_path);
+            }
+        }
+        shared.busy.store(false, Ordering::SeqCst);
         if let Err(payload) = outcome {
             let detail = payload
                 .downcast_ref::<&str>()
@@ -519,14 +562,20 @@ fn work_loop(
 impl Pipeline {
     pub fn start(app: AppHandle) -> Result<Self, AppError> {
         let (tx, rx) = mpsc::channel::<Job>();
-        let shared = Arc::new(Shared::new());
+        let pending_dir = app
+            .path()
+            .app_data_dir()
+            .inspect_err(|e| eprintln!("unfinished jobs will not survive a quit: {e}"))
+            .ok()
+            .map(|d| d.join("pending"));
+        let shared = Arc::new(Shared::new(pending_dir));
         let worker_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("pipeline".to_owned())
             .spawn(move || {
                 work_loop(
                     rx,
-                    &worker_shared.busy,
+                    &worker_shared,
                     |job| {
                         worker_shared.cancel.store(false, Ordering::SeqCst);
                         process(&app, &worker_shared, job);
@@ -572,6 +621,21 @@ impl Pipeline {
         me_path: PathBuf,
         them_path: PathBuf,
     ) -> Result<u32, AppError> {
+        self.queue(kind, title, started, duration_ms, me_path, them_path, 0)
+    }
+
+    /// `enqueue` for a job that earlier sessions already started `starts` times.
+    #[allow(clippy::too_many_arguments)]
+    fn queue(
+        &self,
+        kind: JobKind,
+        title: String,
+        started: DateTime<FixedOffset>,
+        duration_ms: u32,
+        me_path: PathBuf,
+        them_path: PathBuf,
+        starts: u32,
+    ) -> Result<u32, AppError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut kinds) = self.shared.kinds.lock() {
             kinds.insert(me_path.clone(), kind.clone());
@@ -586,23 +650,129 @@ impl Pipeline {
         } else {
             Vec::new()
         };
+        let job = Job {
+            id,
+            kind,
+            title,
+            started,
+            duration_ms,
+            me_path,
+            them_path,
+            invited,
+            template: None,
+            labels: None,
+        };
+        // On disk before the worker can see it.
+        if let Some(dir) = self.shared.journal() {
+            let me = &job.me_path;
+            let record = pending::Record {
+                replaces: self.shared.replacements.lock().ok().and_then(|r| r.get(me).cloned()),
+                nudges: self.shared.nudges.lock().ok().and_then(|n| n.get(me).cloned()).unwrap_or_default(),
+                starts,
+                job: job.clone(),
+            };
+            pending::save(&dir, &record);
+        }
         self.tx
-            .send(Job {
-                id,
-                kind,
-                title,
-                started,
-                duration_ms,
-                me_path,
-                them_path,
-                invited,
-                template: None,
-                labels: None,
-            })
+            .send(job)
             .map_err(|_| AppError::Internal {
                 message: "pipeline worker is gone".to_owned(),
             })?;
         Ok(id)
+    }
+
+    /// Puts the note of a recording that is still running on disk, so that a quit or a crash before
+    /// (or during) Stop cannot lose it. `enqueue` overwrites it; `forget` drops it.
+    pub fn expect(&self, kind: JobKind, title: String, me_path: &Path) {
+        let (Some(started), Some(them_path)) = (started_from_raw_name(me_path), them_beside(me_path)) else {
+            eprintln!("pending job not saved: {} is not a recording name", me_path.display());
+            return;
+        };
+        let job = Job {
+            id: 0,
+            kind,
+            title,
+            started,
+            duration_ms: 0,
+            me_path: me_path.to_owned(),
+            them_path,
+            invited: Vec::new(),
+            template: None,
+            labels: None,
+        };
+        if let Some(dir) = self.shared.journal() {
+            pending::save(&dir, &pending::Record { job, replaces: None, nudges: Vec::new(), starts: 0 });
+        }
+    }
+
+    /// The recording is being thrown away: nothing is to be made of it.
+    pub fn forget(&self, me_path: &Path) {
+        if let Some(dir) = self.shared.journal() {
+            pending::remove(&dir, me_path);
+        }
+    }
+
+    /// Queues again every job the last session did not finish. Returns the titles queued and the
+    /// ones given up on (started `MAX_STARTS` times without ending, or the audio is gone).
+    pub fn resume(&self) -> (Vec<String>, Vec<String>) {
+        let (mut queued, mut dropped) = (Vec::new(), Vec::new());
+        let Some(records) = self.shared.journal().map(|dir| pending::load_all(&dir)) else {
+            return (queued, dropped);
+        };
+        for record in records {
+            let pending::Record { job, replaces, nudges, starts } = record;
+            // No audio: a start that failed, or a recording thrown away as the app went.
+            let gone = !job.me_path.is_file();
+            if gone || starts >= pending::MAX_STARTS {
+                self.forget(&job.me_path);
+                if !gone {
+                    dropped.push(job.title);
+                }
+                continue;
+            }
+            // 0: written while still recording (`expect`), so the header is what there is.
+            let duration_ms = match job.duration_ms {
+                0 => wav_duration_ms(&job.me_path).unwrap_or(0),
+                ms => ms,
+            };
+            if let Some(old) = replaces {
+                if let Ok(mut map) = self.shared.replacements.lock() {
+                    map.insert(job.me_path.clone(), old);
+                }
+            }
+            self.set_invited(job.me_path.clone(), job.invited);
+            self.set_nudges(job.me_path.clone(), nudges);
+            let title = job.title.clone();
+            let outcome = self.queue(
+                job.kind,
+                job.title,
+                job.started,
+                duration_ms,
+                job.me_path,
+                job.them_path,
+                starts,
+            );
+            match outcome {
+                Ok(_) => queued.push(title),
+                Err(e) => eprintln!("pending job not queued: {e}"),
+            }
+        }
+        (queued, dropped)
+    }
+
+    /// The app is quitting on purpose: the running job's start must not count against it. Returns
+    /// true while a job runs, so the caller can leave without running static destructors.
+    pub fn quitting(&self) -> bool {
+        if !self.is_busy() {
+            return false;
+        }
+        if let Some(dir) = self.shared.journal() {
+            for mut record in pending::load_all(&dir).into_iter().filter(|r| r.starts > 0) {
+                record.starts -= 1;
+                pending::save(&dir, &record);
+            }
+        }
+        true
     }
 
     /// Runs the two saved WAVs again (after a failure, a cancel or a missing model), as the same
@@ -766,9 +936,24 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
 
     // The saved settings as they are when the job starts (defaults only if state is missing).
-    let settings = app
+    let mut settings = app
         .try_state::<AppState>()
         .map_or_else(Settings::default, |s| s.settings_snapshot());
+    // `Auto` is resolved once, here, so the note's words, ekavian rewriting, frontmatter and
+    // summary all follow the detected language. The others' track decides when there is one. A
+    // failed or empty detection keeps `Auto` (Serbian words, as before).
+    if settings.language == transcribe::Language::Auto {
+        let wav = if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
+            &job.them_path
+        } else {
+            &job.me_path
+        };
+        match transcribe::detect_language(&model, &vad, wav) {
+            Ok(Some(found)) => settings.language = found,
+            Ok(None) => {}
+            Err(e) => eprintln!("language detection: {e}"),
+        }
+    }
     let lang = settings.language;
     // Voice separation (M15) is for the Oni track of a meeting only: not a moment (the dump
     // path), not in-person. Any failure inside leaves the lines as "Oni".
@@ -790,14 +975,16 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         if separate_voices && speaker == Speaker::Others && !segments.is_empty() {
             let t = std::time::Instant::now();
             let spans = voices::diarize(wav, &models_dir);
-            let diarize_s = t.elapsed().as_secs_f32();
+            // One speaker split in two by diarization is folded back before the lines are labelled.
+            let (spans, mut fps) = voices::merge_phantom_voices(wav, &models_dir, spans);
             voices::apply(&mut segments, spans.as_deref());
             let kept = voices::voices_in(&segments);
-            if let Some(spans) = spans.as_deref().filter(|_| !kept.is_empty()) {
-                let t = std::time::Instant::now();
-                let fps = voices::fingerprints(wav, &models_dir, spans, &kept);
+            if let Some(fps) = fps.as_mut() {
+                fps.retain(|voice, _| kept.contains(voice));
+            }
+            if spans.is_some() && !kept.is_empty() {
                 eprintln!(
-                    "voices: {} of {} voices fingerprinted in {:.1}s (diarization {diarize_s:.1}s)",
+                    "voices: {} of {} voices fingerprinted (diarization and fingerprints {:.1}s)",
                     fps.as_ref().map_or(0, std::collections::BTreeMap::len),
                     kept.len(),
                     t.elapsed().as_secs_f32()
@@ -1601,7 +1788,7 @@ mod tests {
 
     fn test_pipeline() -> (Pipeline, mpsc::Receiver<Job>) {
         let (tx, rx) = mpsc::channel();
-        (Pipeline { tx, shared: Arc::new(Shared::new()) }, rx)
+        (Pipeline { tx, shared: Arc::new(Shared::new(None)) }, rx)
     }
 
     // M24: the invite's names travel with the recording, only for a meeting, and survive a reprocess.
@@ -1702,7 +1889,7 @@ mod tests {
         let mut failed = Vec::new();
         work_loop(
             rx,
-            &AtomicBool::new(false),
+            &Shared::new(None),
             |job| {
                 assert!(job.title != "boom", "simulated crash in the job");
                 ran.push(job.title.clone());
@@ -1726,11 +1913,12 @@ mod tests {
                 .unwrap();
         }
         drop(pipeline);
-        let busy = AtomicBool::new(false);
+        let shared = Shared::new(None);
+        let busy = &shared.busy;
         let mut seen = Vec::new();
         work_loop(
             rx,
-            &busy,
+            &shared,
             |job| {
                 seen.push(busy.load(Ordering::SeqCst));
                 assert!(job.title != "boom", "simulated crash");
@@ -2108,5 +2296,190 @@ mod tests {
         for (ms, min) in [(0, 1), (1, 1), (60_000, 1), (60_001, 2), (90_000, 2), (180_000, 3)] {
             assert_eq!(minutes_up(ms), min, "{ms}");
         }
+    }
+
+    fn pipeline_over(pending: &Path) -> (Pipeline, mpsc::Receiver<Job>) {
+        let (tx, rx) = mpsc::channel();
+        let shared = Arc::new(Shared::new(Some(pending.to_owned())));
+        (Pipeline { tx, shared }, rx)
+    }
+
+    // 2026-12-21: a quit during voice split lost the note, because the queue lived in memory only.
+    #[test]
+    fn a_job_the_app_quit_on_is_queued_again_at_the_next_launch() {
+        let dir = temp_dir("pending-resume");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        let them = dir.join("2026-12-21_2047_them.wav");
+        write_wav(&me, 16_000);
+        let started = started_from_raw_name(&me).unwrap();
+        let nudges = vec![huginn::NudgeNote { text: "n".to_owned(), at_ms: 5 }];
+
+        // First session: queued and picked up by the worker, which never gets to the end.
+        let (first, rx) = pipeline_over(&pending_dir);
+        first.set_invited(me.clone(), vec!["Marko".to_owned()]);
+        first.set_nudges(me.clone(), nudges.clone());
+        first.enqueue(JobKind::Meeting, "Call".to_owned(), started, 1000, me.clone(), them).unwrap();
+        let job = rx.recv().unwrap();
+        let mut record = pending::load(&pending_dir, &me).unwrap();
+        record.starts = 1;
+        pending::save(&pending_dir, &record);
+        first.shared.busy.store(true, Ordering::SeqCst);
+        assert!(first.quitting());
+        assert_eq!(pending::load(&pending_dir, &me).unwrap().starts, 0, "a clean quit counted");
+
+        // Second session.
+        let (second, rx) = pipeline_over(&pending_dir);
+        assert_eq!(second.resume(), (vec!["Call".to_owned()], Vec::new()));
+        let again = rx.recv().unwrap();
+        assert_eq!(pending::load(&pending_dir, &me).unwrap().starts, 0);
+        assert_eq!((again.kind, again.started, again.duration_ms), (job.kind, started, 1000));
+        assert_eq!((again.me_path, again.them_path, again.invited), (job.me_path, job.them_path, job.invited));
+        assert_eq!(second.shared.nudges.lock().unwrap().get(&me), Some(&nudges));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_finished_job_leaves_nothing_and_one_that_keeps_dying_is_given_up() {
+        let dir = temp_dir("pending-done");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        write_wav(&me, 16_000);
+        let started = started_from_raw_name(&me).unwrap();
+
+        for panics in [false, true] {
+            let (pipeline, rx) = pipeline_over(&pending_dir);
+            pipeline.enqueue(JobKind::Idea, "I".to_owned(), started, 1000, me.clone(), me.clone()).unwrap();
+            let shared = Arc::clone(&pipeline.shared);
+            drop(pipeline);
+            let mut starts_while_running = None;
+            work_loop(
+                rx,
+                &shared,
+                |job| {
+                    starts_while_running = pending::load(&pending_dir, &job.me_path).map(|r| r.starts);
+                    assert!(!panics, "boom");
+                },
+                |_, _| {},
+            );
+            assert_eq!(starts_while_running, Some(1));
+            assert!(pending::load(&pending_dir, &me).is_none(), "panics={panics}");
+        }
+
+        let (pipeline, rx) = pipeline_over(&pending_dir);
+        pipeline.enqueue(JobKind::Idea, "I".to_owned(), started, 1000, me.clone(), me.clone()).unwrap();
+        let mut record = pending::load(&pending_dir, &me).unwrap();
+        record.starts = pending::MAX_STARTS;
+        pending::save(&pending_dir, &record);
+        rx.recv().unwrap();
+        assert_eq!(pipeline.resume(), (Vec::new(), vec!["I".to_owned()]));
+        assert!(rx.try_recv().is_err());
+        assert!(pending::load(&pending_dir, &me).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reprocess_that_was_cut_off_still_replaces_the_old_note() {
+        let dir = temp_dir("pending-replace");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-11-19_0900_me.wav");
+        write_wav(&me, 16_000);
+        let old = dir.join("old.md");
+        let (first, _rx) = pipeline_over(&pending_dir);
+        first.replace_note(old.clone(), me.clone(), me.clone(), "T".to_owned(), JobKind::Meeting).unwrap();
+        let (second, _rx) = pipeline_over(&pending_dir);
+        second.resume();
+        assert_eq!(second.shared.replacements.lock().unwrap().get(&me), Some(&old));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A quit before or during Stop: the record was written while recording.
+    #[test]
+    fn a_recording_the_app_quit_on_becomes_a_note_job() {
+        let dir = temp_dir("pending-expect");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        let thrown = dir.join("2026-12-21_2100_me.wav");
+        write_wav(&me, 32_000);
+        write_wav(&thrown, 16);
+        let (first, _rx) = pipeline_over(&pending_dir);
+        first.expect(JobKind::Meeting, "Call".to_owned(), &me);
+        first.expect(JobKind::Idea, "Gone".to_owned(), &thrown);
+        first.forget(&thrown);
+        // A start that failed leaves no audio: dropped without a word.
+        first.expect(JobKind::Idea, "Never".to_owned(), &dir.join("2026-12-21_2200_me.wav"));
+
+        let (second, rx) = pipeline_over(&pending_dir);
+        assert_eq!(second.resume(), (vec!["Call".to_owned()], Vec::new()));
+        let job = rx.try_recv().unwrap();
+        assert_eq!((job.duration_ms, job.them_path), (2000, dir.join("2026-12-21_2047_them.wav")));
+        assert_eq!(job.started, started_from_raw_name(&me).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_job_that_ends_leaves_the_record_of_a_later_job_of_the_same_recording() {
+        let dir = temp_dir("pending-twice");
+        let pending_dir = dir.join("pending");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        write_wav(&me, 16);
+        let started = started_from_raw_name(&me).unwrap();
+        let (pipeline, rx) = pipeline_over(&pending_dir);
+        for _ in 0..2 {
+            pipeline.enqueue(JobKind::Idea, "I".to_owned(), started, 1, me.clone(), me.clone()).unwrap();
+        }
+        let first = rx.recv().unwrap();
+        let (tx, only_first) = mpsc::channel();
+        tx.send(first).unwrap();
+        drop(tx);
+        work_loop(only_first, &pipeline.shared, |_| {}, |_, _| {});
+        assert!(pending::load(&pending_dir, &me).is_some(), "the second job lost its record");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_me_track_can_be_made_into_a_note() {
+        let dir = temp_dir("recovery-pair");
+        let me = dir.join("2026-12-21_2047_me.wav");
+        // Mic only (in-person, idea, clip): never a meeting note.
+        write_wav(&me, 16);
+        assert_eq!(recording_pair(&me), None);
+        write_wav(&dir.join("2026-12-21_2047_them.wav"), 16);
+        assert_eq!(recording_pair(&me), Some((me.clone(), dir.join("2026-12-21_2047_them.wav"))));
+        // The other track, picked by mistake, means the same recording.
+        assert_eq!(recording_pair(&dir.join("2026-12-21_2047_them.wav")).map(|p| p.0), Some(me));
+        assert_eq!(recording_pair(&dir.join("2026-12-21_2047_moment.wav")), None);
+        assert_eq!(recording_pair(&dir.join("song_me.wav")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The post-Stop chain (language detection, both tracks, voices, merge) on a real recording,
+    /// transcript only, written to `MUNINN_OUT`; no summary, no note, nothing else touched:
+    /// `MUNINN_ME_WAV=.. MUNINN_THEM_WAV=.. MUNINN_OUT=.. cargo test --release real_chain -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded call"]
+    fn real_chain_writes_transcript() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models_dir = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let (model, vad) = locate_models(&models_dir).expect("models");
+        let me = std::path::PathBuf::from(std::env::var("MUNINN_ME_WAV").expect("MUNINN_ME_WAV"));
+        let them = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("MUNINN_THEM_WAV"));
+        let out = std::env::var("MUNINN_OUT").expect("MUNINN_OUT");
+        let lang = transcribe::detect_language(&model, &vad, &them).expect("detect").unwrap_or(transcribe::Language::Auto);
+        println!("language: {lang:?}");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let run = |wav: &Path, speaker: Speaker| {
+            let mut segs = transcribe::transcribe_track(&model, &vad, wav, speaker, lang, &[], |_| {}, &cancel).expect("transcribe");
+            if speaker == Speaker::Others {
+                voices::apply(&mut segs, voices::diarize(wav, &models_dir).as_deref());
+            }
+            segs
+        };
+        let tracks = vec![run(&me, Speaker::Me), run(&them, Speaker::Others)];
+        let segments = transcribe::merge(transcribe::drop_bleed(tracks));
+        let labels = labels::Labels::for_language(lang.label());
+        let people = voices::people(&segments, labels);
+        println!("{} lines; people {people:?}", segments.len());
+        std::fs::write(out, transcribe::render_transcript_in(&segments, labels)).expect("write");
     }
 }

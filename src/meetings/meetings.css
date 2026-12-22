@@ -1352,6 +1352,16 @@ text.mt-map__muted,
   stroke-width: 2.5;
 }
 
+.mt-graph__node:focus {
+  outline: none;
+}
+
+.mt-graph__node:focus-visible circle,
+.mt-graph__node:focus-visible rect {
+  stroke: var(--ink);
+  stroke-width: 2.5px;
+}
+
 .mt-graph__dim {
   opacity: 0.18;
 }
@@ -1459,6 +1469,32 @@ text.mt-map__muted,
 
 .mt-graph__hint {
   margin: 0;
+  font-size: 12px;
+}
+
+.mt-graph__line {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mt-graph__line:hover {
+  background: var(--fill);
+}
+
+.mt-graph__merge {
+  width: 100%;
+  font: inherit;
   font-size: 12px;
 }
 

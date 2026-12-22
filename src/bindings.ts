@@ -53,6 +53,10 @@ export const commands = {
 	mapGraph: (options?: InvokeOptions) => __TAURI_INVOKE<Graph_Serialize>("map_graph", undefined, options),
 	/**  "Read new notes now" on the map: one run of the background job; returns how many were read. */
 	mapReadNow: (options?: InvokeOptions) => __TAURI_INVOKE<number>("map_read_now", undefined, options),
+	mapMerge: (from: string, label: string, into: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("map_merge", { from, label, into }, options),
+	mapUnmerge: (from: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("map_unmerge", { from }, options),
+	/**  Decisions and open items of one node of the whole map. Read-only. */
+	mapNodeDetail: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<NodeDetail_Serialize>("map_node_detail", { paths }, options),
 	/**
 	 *  Turns the live transcript on or off: saves the setting and starts or stops it for the meeting
 	 *  that records now.
@@ -70,11 +74,20 @@ export const commands = {
 	huginnChatState: (options?: InvokeOptions) => __TAURI_INVOKE<LiveChat_Serialize>("huginn_chat_state", undefined, options),
 	/**  Huginn looks at the call on his own (Auto in the Huginn window); true when he said something. */
 	huginnNudge: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("huginn_nudge", undefined, options),
+	/**  The Answer questions / Catch asks switches of this recording. */
+	huginnToggles: (options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("huginn_toggles", undefined, options),
+	/**  Sets both switches for this recording; returns what is now set. */
+	setHuginnToggles: (toggles: LiveToggles, options?: InvokeOptions) => __TAURI_INVOKE<LiveToggles>("set_huginn_toggles", { toggles }, options),
+	/**
+	 *  The Huginn window tells Rust whether Auto is on, so a new line from the other side only starts
+	 *  a look while it is.
+	 */
+	setHuginnAuto: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("set_huginn_auto", { on }, options),
 	modelsStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ModelsStatus>("models_status", undefined, options),
 	/**  Downloads the VAD and Whisper models (progress arrives as `DownloadProgress` events). */
 	downloadModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_models", undefined, options),
 	cancelDownload: (options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_download", undefined, options),
-	/**  Rehashes the models on disk (slow for the 1.6 GB one). Errors if a file is corrupt. */
+	/**  Rehashes the models on disk (slow for the Whisper one). Errors if a file is corrupt. */
 	verifyModels: (options?: InvokeOptions) => __TAURI_INVOKE<null>("verify_models", undefined, options),
 	/**  The latest pipeline update, so a re-created popover can show the current job. */
 	pipelineStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PipelineUpdate | null>("pipeline_status", undefined, options),
@@ -136,6 +149,11 @@ export const commands = {
 	 *  Saves the reference text pasted in the Huginn window (M30), cut to the cap. Returns what was kept.
 	 */
 	setHuginnReference: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_huginn_reference", { text }, options),
+	/**
+	 *  Saves the standing facts about the user typed in the Huginn window, cut to the cap. Returns
+	 *  what was kept.
+	 */
+	setHuginnFacts: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_huginn_facts", { text }, options),
 	listInputDevices: (options?: InvokeOptions) => __TAURI_INVOKE<InputDevice[]>("list_input_devices", undefined, options),
 	/**
 	 *  Native folder picker for the notes folder. `None` when the user cancels. The dialog blocks,
@@ -576,6 +594,8 @@ export type GraphNode_Deserialize = {
 	date_iso: string,
 	/**  A meeting's note path. */
 	path?: string | null,
+	/**  Names the user merged into this one ("Same as…"). */
+	merged: MergedName[],
 };
 
 export type GraphNode_Serialize = {
@@ -588,6 +608,8 @@ export type GraphNode_Serialize = {
 	date_iso: string,
 	/**  A meeting's note path. */
 	path: string | null,
+	/**  Names the user merged into this one ("Same as…"). */
+	merged: MergedName[],
 };
 
 export type Graph_Deserialize = {
@@ -659,6 +681,11 @@ export type LiveChat_Deserialize = {
 	/**  The message being answered now (shown greyed until the answer lands). */
 	pending?: string | null,
 	error?: string | null,
+	/**
+	 *  What Huginn has written so far of an answer still being streamed (replaced by the turn
+	 *  when it lands, or dropped when he ends up staying quiet).
+	 */
+	streaming?: string | null,
 	/**  All of Huginn this recording (cards and chat), estimated. */
 	cost_usd: number | null,
 };
@@ -669,6 +696,11 @@ export type LiveChat_Serialize = {
 	/**  The message being answered now (shown greyed until the answer lands). */
 	pending: string | null,
 	error: string | null,
+	/**
+	 *  What Huginn has written so far of an answer still being streamed (replaced by the turn
+	 *  when it lands, or dropped when he ends up staying quiet).
+	 */
+	streaming: string | null,
 	/**  All of Huginn this recording (cards and chat), estimated. */
 	cost_usd: number | null,
 };
@@ -772,6 +804,14 @@ export type LiveStatus = {
 	notices: string[],
 };
 
+/**  The Huginn window's two switches for the fast lanes, per recording (spec 2026-12-17). */
+export type LiveToggles = {
+	/**  Answer the other side's questions in any call (interviews always do). */
+	answer_questions: boolean,
+	/**  Note requests and promises aimed at the user as leads for after the call. */
+	catch_asks: boolean,
+};
+
 export type MapCenter = {
 	kind: MapCenterKind,
 	name: string,
@@ -779,6 +819,12 @@ export type MapCenter = {
 };
 
 export type MapCenterKind = "Person" | "Project";
+
+export type MapDecision = {
+	text: string,
+	note_path: string,
+	note_title: string,
+};
 
 export type MapMeeting = {
 	path: string,
@@ -845,6 +891,11 @@ export type MapView_Serialize = {
 	more_open: number,
 };
 
+export type MergedName = {
+	id: string,
+	label: string,
+};
+
 export type ModelsStatus = {
 	turbo_present: boolean,
 	vad_present: boolean,
@@ -890,6 +941,22 @@ export type MomentSaved_Serialize = {
 	/**  The dumped audio in the raw folder. */
 	wav_path: string,
 	seconds: number,
+};
+
+export type NodeDetail = NodeDetail_Serialize | NodeDetail_Deserialize;
+
+export type NodeDetail_Deserialize = {
+	decisions: MapDecision[],
+	open: MapOpenItem_Deserialize[],
+	more_decisions: number,
+	more_open: number,
+};
+
+export type NodeDetail_Serialize = {
+	decisions: MapDecision[],
+	open: MapOpenItem_Serialize[],
+	more_decisions: number,
+	more_open: number,
 };
 
 export type NodeKind = "Meeting" | "Person" | "Company" | "Project" | "Topic";
@@ -1364,6 +1431,11 @@ export type Settings_Deserialize = {
 	 *  `HUGINN_REFERENCE_MAX_CHARS`.
 	 */
 	huginn_reference?: string,
+	/**
+	 *  Standing facts about me, my products and prices, how I work. Huginn reads them with every
+	 *  live message, in every call. Capped at `HUGINN_FACTS_MAX_CHARS`.
+	 */
+	huginn_facts?: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript?: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */
@@ -1450,6 +1522,11 @@ export type Settings_Serialize = {
 	 *  `HUGINN_REFERENCE_MAX_CHARS`.
 	 */
 	huginn_reference: string,
+	/**
+	 *  Standing facts about me, my products and prices, how I work. Huginn reads them with every
+	 *  live message, in every call. Capped at `HUGINN_FACTS_MAX_CHARS`.
+	 */
+	huginn_facts: string,
 	/**  Live transcript in the notepad while a meeting records (spec 2026-11-24). */
 	live_transcript: boolean,
 	/**  Asks Huginn during a meeting recording (registered only while one runs). */

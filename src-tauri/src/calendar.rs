@@ -6,7 +6,7 @@
 //! write-only access cannot read events). Without them the permission prompt never appears.
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::Bool;
 use objc2::AnyThread;
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStatus, EKEventStore};
@@ -65,6 +65,12 @@ pub fn fetch_events(from_ts: i64, to_ts: i64) -> Result<Vec<CalEvent>, AppError>
     if authorization() != CalAuth::Authorized {
         return Ok(Vec::new());
     }
+    // The detector and brief threads never exit and have no run loop: without a pool of our own
+    // every EventKit object of every read stays in memory (measured 2.3 KB per empty read).
+    autoreleasepool(|_| read_events(from_ts, to_ts))
+}
+
+fn read_events(from_ts: i64, to_ts: i64) -> Result<Vec<CalEvent>, AppError> {
     STORE.with(|store| {
         // SAFETY: valid NSDate arguments; the predicate comes from this store; the returned
         // events are read only (getters), never saved or removed.

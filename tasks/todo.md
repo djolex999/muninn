@@ -113,3 +113,35 @@
 - [x] Apache-2.0 (LICENSE, NOTICE, CONTRIBUTING), contact email, internal files removed from the repo (handoff.md, tasks/jobs, .klin/, meet.py, old plans/research). Checked before merge: scripts/check.sh OK, cargo test 826 passed, 15 ignored
 - [ ] The repo no longer tracks handoff.md or .klin/log.csv (CLAUDE.md klin section removed too): /done has nothing to write there; keep session state out of the public repo
 - [ ] Credibility plan after the license: tap crate + posts (see memory: muninn-open-source-goal)
+
+## Huginn answers in any call + catch asks (2026-12-17, PR djolex999/muninn#13)
+- [x] Answers and Asks toggles (per call, off by default, next to Auto): lanes in live/ask.rs, prompts in huginn.rs, commands huginn_toggles / set_huginn_toggles, UI in HuginnChat.tsx; Opus review fixes applied; 855 tests, clippy, tsc pass
+- [ ] Walk it on a real call from the signed bundle (toggles off = today; question -> answer in ~20 s; "can you send me X" -> one Ask line -> after-call suggestions; Interview title unchanged)
+- [ ] Tune ASK_PHRASES and the two prompts on real calls; has_ask misses the curly apostrophe in "I’ll"
+- [ ] Merge PR #13
+- [ ] Later: fast/slow model split (Haiku or Sonnet fast, Opus slow) and a "read on the person" lane (spec non-goal)
+
+## Huginn knowledge, speed and hotkey (2026-12-17, PR djolex999/muninn#14, stacked on #13)
+- [x] Facts setting + box, brief note summaries, past-notes search limited to the brief's notes and the invited people's meetings (nothing without a calendar event), event trigger on each new line from them, streamed answers, cached system prompt, cost weighting, Cmd+Alt+Shift+K "Answer that"; Opus review fixes applied; 869 tests, clippy, tsc pass
+- [ ] Real call from the signed bundle for #13 and #14 (checklist in handoff.md); log timings: question said, line landed, call sent, answer shown
+- [ ] Merge #13, then retarget #14 to main and merge it
+- [x] Remember the Answers/Asks toggles across calls (claude/huginn-polish)
+- [x] Wrap-up ~5 min before the calendar event ends, once per call, kept as leads (claude/huginn-polish, Opus-reviewed, fixes in)
+- [ ] one_on_one is `invited.len() == 1`: with no calendar event every ask is marked "Maybe for you"
+- [x] Per-person memory: one line per invited person in the live context (PR #16, Opus-reviewed, fixes in)
+- [ ] Real-call test from the signed bundle built from claude/huginn-people (src-tauri/target/debug/bundle/macos/Muninn.app, not installed); read `live Huginn timing:` lines, check prompt-cache hit
+- [ ] Merge order: #13, retarget #14 to main, #15, #16 (each retargeted to main as the one below merges)
+- [ ] Next upgrades after the real-call test: fast model lane (after the model eval), talk-share whisper (needs a toggle), after-call one click to Reminders
+- [ ] Eval which Claude model Huginn and summaries should use (Sonnet default; Opus/Haiku via the new Settings picker), later, on real calls; no model change before that
+- [ ] Windows only: `gather` can wait up to 30 s on an ICS feed download about every 5 minutes (calendar_windows fetch_events inside the live context); use the stale copy and refresh in the background, or keep the brief per recording
+- [ ] Verify the Teams (raise hand) and Firefox (web console) clash with Cmd/Ctrl+Shift+K that made me move the hotkey to Cmd+Alt+Shift+K; make it configurable like live_shortcut if it still clashes
+- [ ] Before the Windows release: `without_self` needs the full name to match; `user_name` is often one word ("Djole"), so an Outlook ICS feed still keeps you among the invited
+- [x] Opus 5.6 re-review of #13 to #16: interview questions lost in the gap, "Answer that" could stay silent, failed people lookup cached, wrap-up blocked answers, typed question wiped, double answer after a failed ask (all fixed on claude/huginn-people)
+
+## Memory, q5 model, quit fix (2026-12-22, branch claude/elastic-mccarthy-5a0a06)
+- [x] Calendar reads drain their EventKit objects (small leak); large-v3-turbo switched to q5 (peak 2.1-2.2 GB to 0.9-1.1 GB); quit during processing keeps the note (PR #17); signed build installed
+- [ ] Recover the 2026-12-21 20:47 call: set language to Serbian, tray "Make a note from a recording…", `~/Meetings/raw/2026-12-21_2047_me.wav`
+- [ ] First real call on this build: note written, Serbian text holds up with q5; also try the tray item and a Quit during processing
+- [ ] Merge PR #17 (no CI checks ran on it); claude/elastic-mccarthy-5a0a06 is pushed without a PR and sits on claude/huginn-people
+- [ ] Some transcript segments span minutes across silences (up to 400 s, both models): check whether the Me/Them order in notes suffers
+- [ ] Empty ~/.Trash copy of ggml-large-v3-turbo.bin once the new build has proven itself

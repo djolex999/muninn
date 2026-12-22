@@ -39,6 +39,7 @@ mod notify;
 mod people;
 mod map;
 mod paths;
+mod pending;
 mod pipeline;
 mod prompt;
 mod queries;
@@ -85,6 +86,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             map::map_for,
             entities::map_graph,
             entities::map_read_now,
+            entities::map_merge,
+            entities::map_unmerge,
+            map::map_node_detail,
             commands::set_live_transcript,
             commands::huginn_live,
             commands::current_brief,
@@ -92,6 +96,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::huginn_chat,
             commands::huginn_chat_state,
             commands::huginn_nudge,
+            commands::huginn_toggles,
+            commands::set_huginn_toggles,
+            commands::set_huginn_auto,
             commands::models_status,
             commands::download_models,
             commands::cancel_download,
@@ -118,6 +125,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::vocabulary_status,
             commands::update_settings,
             commands::set_huginn_reference,
+            commands::set_huginn_facts,
             commands::list_input_devices,
             commands::pick_folder,
             commands::voice_rename_info,
@@ -235,6 +243,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(commands::dock_policy(show_in_dock));
             tray::setup(app.handle())?;
+            // After `manage`: a resumed job reads the settings from the state.
+            controller::resume_pending(app.handle());
             index::reindex_in_background(app.handle());
             entities::start(app.handle());
             // A shortcut that cannot be registered (taken, malformed) must not stop the app.
@@ -264,6 +274,10 @@ pub fn run() {
             // A quit while recording stops and keeps the recording first.
             if let tauri::RunEvent::ExitRequested { ref api, .. } = event {
                 controller::on_exit_requested(app, api);
+            }
+            // The only event an Apple-event Quit gives.
+            if let tauri::RunEvent::Exit = event {
+                controller::on_exit(app);
             }
             // A click on a pinned Dock icon (macOS "reopen") opens the meetings list.
             #[cfg(target_os = "macos")]
