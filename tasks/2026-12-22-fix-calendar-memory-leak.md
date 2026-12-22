@@ -59,3 +59,12 @@ fast-forwarded to it and the changes reapplied, then built with
 Old app moved to `~/Applications-backup/Muninn-20261222.app`; new one in `/Applications/Muninn.app`,
 `codesign --verify --deep --strict` OK, started and stayed up (25 MB footprint, no crash report).
 Not tried: a recording and transcription in the new build.
+
+## Second install (2026-12-22, ~04:24)
+Merged `claude/recursing-noether-aedb26` (PR #17, quit fix) into this branch; conflict only in
+`tasks/lessons.md` (its lesson renumbered to L40). `scripts/check.sh` OK, `cargo test --release` 889
+passed. Built, signed and installed; previous app at `~/Applications-backup/Muninn-20261222-2.app`.
+Started, no crash report. Not tried: a recording, the new tray item, a quit during processing.
+
+While building, the Mac was out of memory (swap 22 of 23.5 GB): `ollama` held 8.2 GB and a
+virtual machine 6.9 GB; Muninn was not among the large processes.
