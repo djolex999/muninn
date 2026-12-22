@@ -96,6 +96,16 @@ pub fn remove(conn: &Connection, path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// A queued note was renamed: its row follows (attempts and age stay). Nothing when it is not queued.
+pub fn move_path(conn: &Connection, old: &str, new: &str, title: &str) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE OR REPLACE vir_queue SET path = ?2, title = ?3 WHERE path = ?1",
+        params![old, new, title],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// Every queued item, oldest first. Retries only run on a trigger, so all of them are due.
 pub fn list_due(conn: &Connection) -> Result<Vec<QueueItem>, AppError> {
     let mut stmt = conn
@@ -197,6 +207,22 @@ mod tests {
         assert_eq!(count(&conn).unwrap(), 1);
         remove(&conn, "/n/missing.md").unwrap();
         assert_eq!(list_due(&conn).unwrap()[0].path, "/n/b.md");
+    }
+
+    #[test]
+    fn move_path_keeps_the_row_under_the_new_path() {
+        let conn = mem();
+        enqueue(&conn, "/n/a.md", "meeting", "A", "x", 1).unwrap();
+        move_path(&conn, "/n/missing.md", "/n/z.md", "Z").unwrap();
+        move_path(&conn, "/n/a.md", "/n/b.md", "B").unwrap();
+        let items = list_due(&conn).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].path.as_str(), items[0].title.as_str()), ("/n/b.md", "B"));
+        assert_eq!((items[0].attempts, items[0].queued_at), (1, 1));
+        // A row already waiting under the new path is replaced, not an error.
+        enqueue(&conn, "/n/c.md", "meeting", "C", "y", 2).unwrap();
+        move_path(&conn, "/n/b.md", "/n/c.md", "C").unwrap();
+        assert_eq!(count(&conn).unwrap(), 1);
     }
 
     #[test]

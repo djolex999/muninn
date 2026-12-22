@@ -146,6 +146,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             meetings::reveal_in_finder,
             meetings::trash_note,
             meetings::rename_note,
+            meetings::set_note_project,
+            meetings::list_projects,
             meetings::open_meetings,
             meetings::take_pending_note,
             queries::reindex_notes,

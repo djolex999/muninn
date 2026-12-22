@@ -377,6 +377,18 @@ pub fn move_file(conn: &Connection, old: &Path, new: &Path) -> Result<(), AppErr
     tx.commit().map_err(db_err)
 }
 
+/// Every project used in the notes, most used first, then by name.
+pub fn projects(conn: &Connection) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT project FROM notes WHERE project IS NOT NULL AND trim(project) <> ''
+             GROUP BY project ORDER BY count(*) DESC, project COLLATE NOCASE, project",
+        )
+        .map_err(db_err)?;
+    let rows = stmt.query_map([], |r| r.get(0)).map_err(db_err)?;
+    rows.collect::<Result<_, _>>().map_err(db_err)
+}
+
 /// Where the index lives: `index.sqlite` in the app data directory.
 pub fn db_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     use tauri::Manager;
@@ -453,6 +465,19 @@ consent: none\nconsent_at: null\naudio_deleted: false\nurl: null\n---\n\n# {titl
         assert_eq!(hit, "hello brave world");
         let none: Result<String, _> = conn.query_row("SELECT x FROM t WHERE t MATCH 'absent'", [], |r| r.get(0));
         assert!(none.is_err());
+    }
+
+    #[test]
+    fn projects_are_listed_once_most_used_first_without_blanks() {
+        let dir = temp_dir("projects");
+        for (i, p) in ["job", "null", "game-jam", "\"game-jam\"", "\"\"", "Alfa"].iter().enumerate() {
+            let text = note_text("2026-11-17T14:05:00+01:00", "T", "meeting", "X", "a");
+            assert!(text.contains("project: null\n"));
+            write(&dir, &format!("{i}.md"), &text.replacen("project: null", &format!("project: {p}"), 1));
+        }
+        let conn = open_in_memory().unwrap();
+        reindex(&conn, &dir).unwrap();
+        assert_eq!(projects(&conn).unwrap(), ["game-jam", "Alfa", "job"]);
     }
 
     fn sample(dir: &Path) {

@@ -17,6 +17,7 @@ import { engineLabel, formatLongDate, languageName } from "../shared/dates";
 import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../notepad/NoteDoc";
 import { macOr } from "../shared/platform";
 import { NOTES_KEY } from "../shared/useNotes";
+import { ProjectPicker } from "./ProjectPicker";
 import { isFollowUp, splitSections } from "./sections";
 
 const TRASH_NAME = macOr("Trash", "Recycle Bin");
@@ -788,6 +789,12 @@ function Header({
               {p}
             </span>
           ))}
+          <span className="mt-project__sep" aria-hidden="true"> · </span>
+          <ProjectPicker
+            path={note.raw_path}
+            project={note.project}
+            onSaved={() => client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] })}
+          />
         </div>
       </div>
       <div className="mt-note__actions">

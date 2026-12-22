@@ -17,6 +17,7 @@ use crate::error::AppError;
 use crate::notes::{self, Note, ParsedNoteLine};
 use crate::state::AppState;
 use crate::huginn::note_inside;
+use crate::vir_hook::NoteRef;
 use crate::windows::{self, AppWindow};
 
 /// The list never returns more than this many notes.
@@ -72,6 +73,7 @@ pub struct NoteView {
     pub people: Vec<String>,
     /// The `template` frontmatter value (M25), `None` for the general template.
     pub template: Option<String>,
+    pub project: Option<String>,
     pub summary_md: String,
     /// The lines from `## Moje beleške` (empty for notes without the section).
     pub my_notes: Vec<ParsedNoteLine>,
@@ -243,6 +245,7 @@ pub fn get_note_in(dir: &Path, path: &Path) -> Result<NoteView, AppError> {
         mode: note.meta.mode,
         people: note.meta.people,
         template: note.meta.template,
+        project: note.meta.project,
         summary_md: note.summary_md,
         my_notes: note.my_notes,
         transcript: parse_transcript(&note.transcript),
@@ -516,8 +519,81 @@ pub fn rename_note_in(dir: &Path, path: &Path, new_title: &str) -> Result<Rename
     Ok(Renamed { old: checked, new: target, written: true })
 }
 
+/// What Vir needs to know about the note at `path`. `None` for a note in the old meet.py format:
+/// `vir ingest` refuses those, so one would sit in the retry queue for ever.
+fn vir_ref(path: &Path) -> Result<Option<NoteRef>, AppError> {
+    let note = read_loose(path)?;
+    if note.meta.muninn != notes::CONTRACT_VERSION || note.meta.id.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(NoteRef {
+        path: path.to_string_lossy().into_owned(),
+        title: title_of(&note, path),
+        kind: note.meta.kind,
+    }))
+}
+
+/// Hands an edited note to Vir again. The edit is already saved, so a problem here is only logged.
+fn tell_vir(app: &AppHandle, path: &Path, moved_from: Option<&Path>) {
+    match vir_ref(path) {
+        Ok(Some(note)) => crate::vir_hook::after_change(app, note, moved_from),
+        Ok(None) => {}
+        Err(e) => eprintln!("vir: could not read the changed note: {e}"),
+    }
+}
+
+/// Sets the note's project, or clears it (`None` or blank): only the `project:` line changes, under
+/// the note-write lock. Returns the canonical path and whether anything was written.
+pub fn set_project_in(dir: &Path, path: &Path, project: Option<&str>) -> Result<(PathBuf, bool), AppError> {
+    let project = project.and_then(notes::clean_project);
+    let checked = note_inside(dir, path)?;
+    let _guard = notes::lock_note_writes();
+    let text = std::fs::read_to_string(&checked)
+        .map_err(|e| AppError::io(format!("{}: {e}", checked.display())))?;
+    if notes::parse_note_loose(&text)?.meta.project == project {
+        return Ok((checked, false));
+    }
+    notes::write_atomic(&checked, &notes::set_project_text(&text, project.as_deref())?)?;
+    Ok((checked, true))
+}
+
+/// Sets or clears a note's project (see `set_project_in`), refreshes its index row and hands the
+/// note to Vir again.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_note_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    project: Option<String>,
+) -> Result<(), AppError> {
+    let dir = notes_dir(&state)?;
+    let db = crate::index::db_path(&app)?;
+    blocking(move || {
+        let (checked, written) = set_project_in(&dir, Path::new(&path), project.as_deref())?;
+        if written {
+            // The note is already saved: a failed index update is repaired by a full reindex.
+            if let Err(e) = crate::index::open(&db).and_then(|c| crate::index::reindex_file(&c, &checked)) {
+                eprintln!("index: project not indexed, reindexing: {e}");
+                crate::index::reindex_in_background(&app);
+            }
+            tell_vir(&app, &checked, None);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The projects used in the user's notes, most used first.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_projects(app: AppHandle) -> Result<Vec<String>, AppError> {
+    let db = crate::index::db_path(&app)?;
+    blocking(move || crate::index::projects(&crate::index::open(&db)?)).await
+}
+
 /// Renames a note (see `rename_note_in`), refreshes the index for the old and new path right
-/// away, and returns the new path.
+/// away, hands the note to Vir again, and returns the new path.
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_note(
@@ -550,6 +626,14 @@ pub async fn rename_note(
     .await?;
     if !renamed.1 {
         crate::index::reindex_in_background(&app);
+    }
+    if renamed.0.written {
+        let (app, done) = (app.clone(), renamed.0.clone());
+        blocking(move || {
+            tell_vir(&app, &done.new, (done.old != done.new).then_some(done.old.as_path()));
+            Ok(())
+        })
+        .await?;
     }
     // Spelled like the path the list uses (not the canonical one), so the list finds it again.
     let new_name = renamed.0.new.file_name().ok_or_else(|| AppError::Internal {
@@ -683,6 +767,45 @@ mod tests {
 
         assert!(!bak.exists());
         assert_eq!(std::fs::read_to_string(notes::backup_path(&new).unwrap()).unwrap(), "older");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn set_project_writes_only_when_it_changes_and_stays_in_the_folder() {
+        let dir = temp_dir("project");
+        let (path, text) = rivian_in(&dir);
+        let read = || std::fs::read_to_string(&path).unwrap();
+
+        let (at, written) = set_project_in(&dir, &path, Some(" game-jam\n")).unwrap();
+        assert!(written);
+        assert_eq!(at, path.canonicalize().unwrap());
+        assert_eq!(read(), text.replacen("project: null", "project: \"game-jam\"", 1));
+        assert_eq!(get_note_in(&dir, &path).unwrap().project.as_deref(), Some("game-jam"));
+
+        assert!(!set_project_in(&dir, &path, Some("game-jam")).unwrap().1, "same project: nothing to do");
+        assert!(set_project_in(&dir, &path, Some("  ")).unwrap().1, "blank clears");
+        assert_eq!(read(), text);
+        assert!(!set_project_in(&dir, &path, None).unwrap().1);
+
+        let outside = temp_dir("project-outside");
+        let (other, other_text) = rivian_in(&outside);
+        assert!(set_project_in(&dir, &other, Some("x")).is_err());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), other_text);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn a_changed_note_is_described_for_vir_but_an_old_format_note_is_not() {
+        let dir = temp_dir("vir-ref");
+        let (path, _) = rivian_in(&dir);
+        let note = vir_ref(&path).unwrap().unwrap();
+        assert_eq!((note.kind.as_str(), note.title.as_str()), ("meeting", "Rivian prep"));
+        assert_eq!(note.path, path.to_string_lossy());
+        // `vir ingest` refuses a note without `muninn: 1`: it would sit in the queue for ever.
+        let old = dir.join("2026-01-01 1000 Staro.md");
+        std::fs::write(&old, old_note("Staro", "2026-01-01 10:00", "X", "a")).unwrap();
+        assert_eq!(vir_ref(&old).unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

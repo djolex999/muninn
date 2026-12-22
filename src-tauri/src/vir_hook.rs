@@ -427,6 +427,24 @@ pub fn after_note_with(
     }
 }
 
+/// The hook for a note the user edited (project, title): the same rules as for a new note. After a
+/// rename a retry that waits under the old path first moves to the new one, whatever the policy
+/// says now: that hand-over was already allowed, and the old file is gone.
+pub fn after_change_with(
+    policy: &Policy,
+    note: &NoteRef,
+    moved_from: Option<&str>,
+    conn: &Connection,
+    now: i64,
+    run: &dyn Fn(&NoteRef) -> Result<(), String>,
+    ask: &dyn Fn(&NoteRef),
+) -> HookOutcome {
+    if let Some(old) = moved_from {
+        log_store("move in queue", vir_store::move_path(conn, old, &note.path, &note.title));
+    }
+    after_note_with(policy, note, conn, now, run, ask)
+}
+
 /// Runs every queued item once, oldest first, in order. A successful one leaves the queue and
 /// counts as a sync; a failed one stays with one more attempt; a file that is gone is dropped.
 /// Returns `(sent, failed)`. Never recurses: one pass per trigger.
@@ -610,13 +628,22 @@ pub fn after_note(app: &AppHandle, path: &Path, kind: &str, title: &str) {
         kind: kind.to_owned(),
         title: title.to_owned(),
     };
-    spawn_named("vir-hook", move || hook(&app, &note));
+    spawn_named("vir-hook", move || hook(&app, &note, None));
 }
 
-fn hook(app: &AppHandle, note: &NoteRef) {
+/// Called after the user edited a finished note; `moved_from` is its old path after a rename.
+/// Returns at once; never fails, never panics.
+pub fn after_change(app: &AppHandle, note: NoteRef, moved_from: Option<&Path>) {
+    let app = app.clone();
+    let moved_from = moved_from.map(|p| p.to_string_lossy().into_owned());
+    spawn_named("vir-hook", move || hook(&app, &note, moved_from.as_deref()));
+}
+
+fn hook(app: &AppHandle, note: &NoteRef, moved_from: Option<&str>) {
     let policy = current_policy(app, Path::new(&note.path));
-    // Decided before the database is touched: a disabled Vir leaves no trace.
-    if decide(&policy, &note.kind) == Send::No {
+    // Decided before the database is touched: a disabled Vir leaves no trace. (A rename only
+    // updates a row that is already queued.)
+    if decide(&policy, &note.kind) == Send::No && moved_from.is_none() {
         return;
     }
     let state = app.state::<AppState>();
@@ -629,7 +656,7 @@ fn hook(app: &AppHandle, note: &NoteRef) {
             return;
         }
     };
-    after_note_with(&policy, note, &conn, now_ts(), &real_runner(app), &|n| ask(app, n));
+    after_change_with(&policy, note, moved_from, &conn, now_ts(), &real_runner(app), &|n| ask(app, n));
 }
 
 fn ask(app: &AppHandle, note: &NoteRef) {
@@ -1090,6 +1117,62 @@ mod tests {
         let out = after_note_with(&policy(Some(true), VirSend::Everything), &n, &conn, 1, &run, &|_| {});
         assert_eq!(out, HookOutcome::Queued);
         assert!(vir_store::status(&conn).unwrap().last_error.unwrap().contains("panicked"));
+    }
+
+    // ----- after_change_with -----
+
+    #[test]
+    fn a_changed_note_is_handed_over_again() {
+        let dir = temp_dir("vir-change");
+        let n = note(&dir, "a.md", "meeting");
+        let conn = store();
+        let sent = RefCell::new(0);
+        let run = |_: &NoteRef| {
+            *sent.borrow_mut() += 1;
+            Ok(())
+        };
+        let p = policy(Some(true), VirSend::Everything);
+        after_note_with(&p, &n, &conn, 1, &run, &|_| {});
+        assert_eq!(after_change_with(&p, &n, None, &conn, 2, &run, &|_| {}), HookOutcome::Sent);
+        assert_eq!(*sent.borrow(), 2);
+    }
+
+    #[test]
+    fn a_change_follows_the_same_privacy_rules_as_a_new_note() {
+        let dir = temp_dir("vir-change-rules");
+        let n = note(&dir, "a.md", "moment");
+        let conn = store();
+        let run = |_: &NoteRef| -> Result<(), String> { panic!("must not run") };
+        for p in [policy(Some(false), VirSend::Everything), policy(Some(true), VirSend::MeetingsOnly)] {
+            assert_eq!(after_change_with(&p, &n, None, &conn, 1, &run, &|_| {}), HookOutcome::Skipped);
+        }
+        let asked = Cell::new(false);
+        let p = policy(Some(true), VirSend::Ask);
+        assert_eq!(after_change_with(&p, &n, None, &conn, 1, &run, &|_| asked.set(true)), HookOutcome::Asked);
+        assert!(asked.get());
+        assert_eq!(vir_store::count(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_rename_takes_its_waiting_retry_along() {
+        let dir = temp_dir("vir-change-queue");
+        let old = dir.join("old.md").to_string_lossy().into_owned();
+        let n = note(&dir, "new.md", "meeting");
+        let conn = store();
+        let paths = || vir_store::list_due(&conn).unwrap().into_iter().map(|i| i.path).collect::<Vec<_>>();
+        vir_store::enqueue(&conn, &old, "meeting", "Old", "vir is busy", 1).unwrap();
+        // Vir switched off: nothing runs, but the approved retry is not lost.
+        let never = |_: &NoteRef| -> Result<(), String> { panic!("must not run") };
+        let off = policy(Some(false), VirSend::Everything);
+        assert_eq!(after_change_with(&off, &n, Some(&old), &conn, 2, &never, &|_| {}), HookOutcome::Skipped);
+        assert_eq!(paths(), [n.path.as_str()]);
+        // Failing again keeps one row; a success clears it.
+        let on = policy(Some(true), VirSend::Everything);
+        let fail = |_: &NoteRef| Err("busy".to_owned());
+        assert_eq!(after_change_with(&on, &n, Some(&old), &conn, 3, &fail, &|_| {}), HookOutcome::Queued);
+        assert_eq!(paths(), [n.path.as_str()]);
+        assert_eq!(after_change_with(&on, &n, None, &conn, 4, &|_| Ok(()), &|_| {}), HookOutcome::Sent);
+        assert!(paths().is_empty());
     }
 
     // ----- retry_queue -----

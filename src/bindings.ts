@@ -207,9 +207,16 @@ export const commands = {
 	trashNote: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("trash_note", { path }, options),
 	/**
 	 *  Renames a note (see `rename_note_in`), refreshes the index for the old and new path right
-	 *  away, and returns the new path.
+	 *  away, hands the note to Vir again, and returns the new path.
 	 */
 	renameNote: (path: string, newTitle: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_note", { path, newTitle }, options),
+	/**
+	 *  Sets or clears a note's project (see `set_project_in`), refreshes its index row and hands the
+	 *  note to Vir again.
+	 */
+	setNoteProject: (path: string, project: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_note_project", { path, project }, options),
+	/**  The projects used in the user's notes, most used first. */
+	listProjects: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_projects", undefined, options),
 	/**  Opens (or focuses) the Meetings window, on `path` when given. */
 	openMeetings: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_meetings", { path }, options),
 	/**  The note the popover asked for before the Meetings window existed (cleared on read). */
@@ -1065,6 +1072,7 @@ export type NoteView_Deserialize = {
 	people: string[],
 	/**  The `template` frontmatter value (M25), `None` for the general template. */
 	template?: string | null,
+	project?: string | null,
 	summary_md: string,
 	/**  The lines from `## Moje beleške` (empty for notes without the section). */
 	my_notes: ParsedNoteLine_Deserialize[],
@@ -1084,6 +1092,7 @@ export type NoteView_Serialize = {
 	people: string[],
 	/**  The `template` frontmatter value (M25), `None` for the general template. */
 	template: string | null,
+	project: string | null,
 	summary_md: string,
 	/**  The lines from `## Moje beleške` (empty for notes without the section). */
 	my_notes: ParsedNoteLine_Serialize[],
