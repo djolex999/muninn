@@ -20,11 +20,16 @@ function useClip(path: string, label: string) {
   // Counts the clips asked for: one that arrives after a stop, or after the next, is not played.
   const turn = useRef(0);
   const [playing, setPlaying] = useState(false);
+  // An open context holds the speaker, and that keeps the Mac awake: only while a clip plays.
+  const rest = () => {
+    source.current = null;
+    setPlaying(false);
+    void context.current?.suspend();
+  };
   const stop = () => {
     turn.current += 1;
     source.current?.stop();
-    source.current = null;
-    setPlaying(false);
+    rest();
   };
   const play = useMutation({
     mutationFn: async (n: number) => {
@@ -40,15 +45,13 @@ function useClip(path: string, label: string) {
       node.buffer = audio;
       node.connect(ctx.destination);
       node.onended = () => {
-        if (source.current === node) {
-          source.current = null;
-          setPlaying(false);
-        }
+        if (source.current === node) rest();
       };
       source.current = node;
       node.start();
       setPlaying(true);
     },
+    onError: stop,
   });
   useEffect(
     () => () => {
