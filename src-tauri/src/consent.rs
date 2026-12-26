@@ -24,7 +24,7 @@ use crate::notify::notify;
 use crate::pipeline::{self, JobKind};
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::transcribe::{self, fmt_ts, Segment, Speaker};
+use crate::transcribe::{self, fmt_ts, Language, Segment, Speaker};
 
 /// The check looks at this much of the recording.
 pub const CHECK_SECONDS: u32 = 20;
@@ -560,12 +560,23 @@ fn check(app: &AppHandle, me_path: &Path) -> ConsentState {
             message: "model missing".to_owned(),
         })?;
         cut_clip(me_path, &clip, CHECK_SECONDS)?;
+        // Whisper's own guess can turn a Serbian yes into English, and an unclear answer discards
+        // the recording. Serbian when the clip does not say.
+        let lang = match settings.language {
+            Language::Auto => transcribe::detect_language(model, vad, &[(&clip, Speaker::Room)])
+                .unwrap_or_else(|e| {
+                    eprintln!("consent language: {e}");
+                    None
+                })
+                .unwrap_or(Language::Sr),
+            lang => lang,
+        };
         transcribe::transcribe_track(
             model,
             vad,
             &clip,
             Speaker::Room,
-            settings.language,
+            lang,
             &settings.vocabulary,
             |_| {},
             &never_cancelled,

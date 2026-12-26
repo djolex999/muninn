@@ -266,16 +266,24 @@ pub fn transcribe_track(
 }
 
 /// Seconds of speech Whisper listens to when it detects the language (its own window is 30 s).
-const DETECT_SPEECH_S: f64 = 30.0;
+pub(crate) const DETECT_SPEECH_S: f64 = 30.0;
+
+/// Share of Serbian (with Croatian and Bosnian) from which a call is not English. Measured
+/// 2026-12-26 with `real_folder_language` on 19 calls, 30 s windows: at most 0.01 on the 6 English
+/// ones, at least 0.15 on the 13 Serbian ones (that one had English at 0.66).
+/// Live asks earlier. Right with 0.1 on 1, 3, 5 and 10 s of speech from the same calls: Serbian 71%,
+/// 88%, 99%, 100%, English 90%, 95%, 93%, 95%; no other limit from 0.05 to 0.3 did better overall.
+const SERBIAN_MIN_SHARE: f32 = 0.1;
 
 /// Serbian, Croatian and Bosnian are one language to Whisper's detector and to Muninn: all three
 /// get the Serbian note words. A top guess outside those and English also gets Serbian: a short or
 /// noisy opening often scores as Polish or Russian, and a Serbian call decoded as English is lost.
+/// So does any real trace of Serbian: a Serbian call can open with more English than Serbian.
 fn language_from_probs(probs: &[(&str, f32)]) -> Language {
     let share = |codes: &[&str]| -> f32 { probs.iter().filter(|(c, _)| codes.contains(c)).map(|(_, p)| p).sum() };
     let top = probs.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| *c);
     let third = top.is_some_and(|c| !["sr", "hr", "bs", "en"].contains(&c));
-    if third || share(&["sr", "hr", "bs"]) > share(&["en"]) {
+    if third || share(&["sr", "hr", "bs"]) >= SERBIAN_MIN_SHARE {
         Language::Sr
     } else {
         Language::En
@@ -283,12 +291,26 @@ fn language_from_probs(probs: &[(&str, f32)]) -> Language {
 }
 
 /// What `Language::Auto` means for this call: Whisper's language detection on the first 30 s of
-/// speech on `wav`. `None` when the track has no speech. Run once per job, on the others' track
-/// when there is one, so the note's words, ekavian rewriting and summary follow the real language.
-pub fn detect_language(model: &Path, vad: &Path, wav: &Path) -> Result<Option<Language>, AppError> {
-    let audio = read_track(wav)?;
+/// speech on the first of `tracks` that has any, `None` when none does. Run once per job, the
+/// others' track first, so the note's words, ekavian rewriting and summary follow the real language.
+pub fn detect_language(model: &Path, vad: &Path, tracks: &[(&Path, Speaker)]) -> Result<Option<Language>, AppError> {
+    for (wav, speaker) in tracks {
+        if let Some(lang) = track_language(model, vad, wav, *speaker)? {
+            return Ok(Some(lang));
+        }
+    }
+    Ok(None)
+}
+
+fn track_language(model: &Path, vad: &Path, wav: &Path, speaker: Speaker) -> Result<Option<Language>, AppError> {
+    let mut audio = read_track(wav)?;
     if is_silent(&audio) {
         return Ok(None);
+    }
+    // As `transcribe_track` hears it: a very quiet mic has no speech for the VAD otherwise.
+    if speaker == Speaker::Me {
+        boost_quiet(&mut audio);
+        gate_quiet(&mut audio);
     }
     let vad_path = vad.to_str().ok_or_else(|| AppError::Transcribe {
         message: format!("VAD path is not valid UTF-8: {}", vad.display()),
@@ -301,18 +323,27 @@ pub fn detect_language(model: &Path, vad: &Path, wav: &Path) -> Result<Option<La
         return Ok(None);
     }
     let ctx = load_context(model)?;
-    let mut state = new_state(&ctx)?;
+    language_of(&mut new_state(&ctx)?, &speech).map(Some)
+}
+
+/// The speech in `audio`, spliced together.
+pub(crate) fn speech_in(vad: &mut WhisperVadContext, audio: &[f32]) -> Result<Vec<f32>, AppError> {
+    speech_only(vad, audio).map(|(speech, _)| speech)
+}
+
+/// Serbian or English for up to `DETECT_SPEECH_S` of speech. The live decoder uses it too.
+pub(crate) fn language_of(state: &mut WhisperState, speech: &[f32]) -> Result<Language, AppError> {
     let failed = |e: whisper_rs::WhisperError| AppError::Transcribe {
         message: format!("language detection failed: {e}"),
     };
-    state.pcm_to_mel(&speech, 4).map_err(failed)?;
+    state.pcm_to_mel(speech, 4).map_err(failed)?;
     let (_, probs) = state.lang_detect(0, 4).map_err(failed)?;
     let named: Vec<(&str, f32)> = probs
         .iter()
         .enumerate()
         .filter_map(|(id, p)| whisper_rs::get_lang_str(id as i32).map(|code| (code, *p)))
         .collect();
-    Ok(Some(language_from_probs(&named)))
+    Ok(language_from_probs(&named))
 }
 
 /// A whole segment's (start, end) bits → its text and its pieces (start, end, text).
@@ -865,7 +896,7 @@ fn split_at_gaps(tokens: &[Tok], spans: &[Span]) -> Vec<(f64, f64, String)> {
 const SPEECH_GAP_S: f64 = 0.1;
 /// Each stretch but the last runs on this far past its end (whisper.cpp `samples_overlap`).
 const SPEECH_OVERLAP_S: f64 = 0.1;
-const SAMPLE_RATE: f64 = 16_000.0;
+pub(crate) const SAMPLE_RATE: f64 = 16_000.0;
 
 /// One speech stretch: where it starts in the audio Whisper sees, where it came from, how long.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1349,7 +1380,9 @@ mod tests {
     #[test]
     fn detected_language_picks_serbian_for_the_whole_family_and_english_otherwise() {
         assert_eq!(language_from_probs(&[("en", 0.2), ("sr", 0.4), ("hr", 0.3)]), Language::Sr);
-        assert_eq!(language_from_probs(&[("en", 0.6), ("sr", 0.3), ("hr", 0.05)]), Language::En);
+        assert_eq!(language_from_probs(&[("en", 0.98), ("sr", 0.01), ("hr", 0.0)]), Language::En);
+        // The opening of a Serbian call full of English words (2026-12-09).
+        assert_eq!(language_from_probs(&[("en", 0.66), ("sr", 0.1), ("hr", 0.05)]), Language::Sr);
         assert_eq!(language_from_probs(&[("pl", 0.8), ("en", 0.1), ("sr", 0.08)]), Language::Sr);
         assert_eq!(language_from_probs(&[]), Language::En);
     }
@@ -1399,7 +1432,60 @@ mod tests {
         let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
         let wav = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("set MUNINN_THEM_WAV"));
         let (model, vad) = crate::pipeline::locate_models(&models).expect("models");
-        println!("detected: {:?}", detect_language(&model, &vad, &wav).expect("detect"));
+        println!("detected: {:?}", detect_language(&model, &vad, &[(&wav, Speaker::Others)]).expect("detect"));
+    }
+
+    /// How reliable `Auto` is, on every recording of a folder: the opening as `detect_language`
+    /// hears it, then 30 s of speech from a quarter, half and three quarters into the call.
+    /// On calls of 8 min and more also the first 1, 3, 5 and 10 s of each, as live has at first.
+    /// Prints languages and shares only:
+    /// `MUNINN_WAV_DIR=~/Meetings/raw cargo test --release real_folder_language -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a folder of recorded calls"]
+    fn real_folder_language_by_window() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let models = home.join("Library/Application Support/com.growthqlab.muninn/models");
+        let dir = std::env::var("MUNINN_WAV_DIR").expect("set MUNINN_WAV_DIR");
+        let (model, vad) = crate::pipeline::locate_models(&models).expect("models");
+        let mut vad = load_vad(vad.to_str().unwrap()).expect("vad");
+        let ctx = load_context(&model).expect("model");
+        let mut state = new_state(&ctx).expect("state");
+        let minute = 60 * SAMPLE_RATE as usize;
+        let mut wavs: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
+        wavs.sort();
+        for wav in wavs {
+            let Ok(audio) = read_track(&wav) else { continue };
+            let name = wav.file_stem().unwrap().to_string_lossy().into_owned();
+            if audio.len() < minute || is_silent(&audio) {
+                continue;
+            }
+            for (at, from, len) in [("start", 0, 10), ("25%", audio.len() / 4, 3), ("50%", audio.len() / 2, 3), ("75%", audio.len() / 4 * 3, 3)] {
+                if at != "start" && audio.len() < 8 * minute {
+                    continue;
+                }
+                let part = &audio[from..(from + len * minute).min(audio.len())];
+                let (mut speech, _) = speech_only(&mut vad, part).expect("vad");
+                speech.truncate((DETECT_SPEECH_S * SAMPLE_RATE) as usize);
+                if speech.is_empty() {
+                    println!("RES|{name}|{at}|0|-|0|0|-");
+                    continue;
+                }
+                let short: &[f64] = if audio.len() < 8 * minute { &[] } else { &[1.0, 3.0, 5.0, 10.0] };
+                let mut lens: Vec<usize> = short.iter().map(|s| (s * SAMPLE_RATE) as usize).filter(|n| *n < speech.len()).collect();
+                lens.push(speech.len());
+                for n in lens {
+                    state.pcm_to_mel(&speech[..n], 4).expect("mel");
+                    let (_, probs) = state.lang_detect(0, 4).expect("detect");
+                    let named: Vec<(&str, f32)> = probs.iter().enumerate().filter_map(|(id, p)| whisper_rs::get_lang_str(id as i32).map(|c| (c, *p))).collect();
+                    let top = named.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                    let share = |codes: &[&str]| named.iter().filter(|(c, _)| codes.contains(c)).map(|(_, p)| p).sum::<f32>();
+                    println!(
+                        "RES|{name}|{at}|{:.0}|{}:{:.2}|{:.2}|{:.2}|{:?}",
+                        n as f64 / SAMPLE_RATE, top.0, top.1, share(&["sr", "hr", "bs"]), share(&["en"]), language_from_probs(&named)
+                    );
+                }
+            }
+        }
     }
 
     /// The post-Stop pass on one track, written to `MUNINN_OUT` (nothing else is touched):
@@ -1415,7 +1501,7 @@ mod tests {
         let lang = match std::env::var("MUNINN_LANG").as_deref() {
             Ok("en") => Language::En,
             Ok("sr") => Language::Sr,
-            _ => detect_language(&model, &vad, &wav).expect("detect").unwrap_or(Language::Auto),
+            _ => detect_language(&model, &vad, &[(&wav, Speaker::Others)]).expect("detect").unwrap_or(Language::Auto),
         };
         println!("language: {lang:?}");
         let cancel = AtomicBool::new(false);

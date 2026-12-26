@@ -1009,15 +1009,15 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
         .try_state::<AppState>()
         .map_or_else(Settings::default, |s| s.settings_snapshot());
     // `Auto` is resolved once, here, so the note's words, ekavian rewriting, frontmatter and
-    // summary all follow the detected language. The others' track decides when there is one. A
-    // failed or empty detection keeps `Auto` (Serbian words, as before).
+    // summary all follow the detected language. The others' track decides, the mic when nobody
+    // speaks there. A failed or empty detection keeps `Auto` (Serbian words, as before).
     if settings.language == transcribe::Language::Auto {
-        let wav = if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
-            &job.them_path
-        } else {
-            &job.me_path
-        };
-        match transcribe::detect_language(&model, &vad, wav) {
+        let me = if matches!(job.kind, JobKind::InPerson { .. }) { Speaker::Room } else { Speaker::Me };
+        let mut tracks = vec![(job.me_path.as_path(), me)];
+        if std::fs::metadata(&job.them_path).is_ok_and(|m| m.len() > MIN_TRACK_BYTES) {
+            tracks.insert(0, (job.them_path.as_path(), Speaker::Others));
+        }
+        match transcribe::detect_language(&model, &vad, &tracks) {
             Ok(Some(found)) => settings.language = found,
             Ok(None) => {}
             Err(e) => eprintln!("language detection: {e}"),
@@ -2542,7 +2542,7 @@ mod tests {
         let me = std::path::PathBuf::from(std::env::var("MUNINN_ME_WAV").expect("MUNINN_ME_WAV"));
         let them = std::path::PathBuf::from(std::env::var("MUNINN_THEM_WAV").expect("MUNINN_THEM_WAV"));
         let out = std::env::var("MUNINN_OUT").expect("MUNINN_OUT");
-        let lang = transcribe::detect_language(&model, &vad, &them).expect("detect").unwrap_or(transcribe::Language::Auto);
+        let lang = transcribe::detect_language(&model, &vad, &[(&them, Speaker::Others), (&me, Speaker::Me)]).expect("detect").unwrap_or(transcribe::Language::Auto);
         println!("language: {lang:?}");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let run = |wav: &Path, speaker: Speaker| {
