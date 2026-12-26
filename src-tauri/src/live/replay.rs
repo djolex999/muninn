@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::decoder::LiveDecoder;
+use super::decoder::{CallLanguage, LiveDecoder};
 use super::filters::{levels_db, next_window, RollingFilter, SessionGate, LEVEL_STEP};
-use crate::transcribe::{build_prompt, fmt_ts, is_silent, normalize, Language, Segment, Speaker};
+use crate::transcribe::{fmt_ts, is_silent, normalize, Language, Segment, Speaker};
 
 const RATE: usize = 16_000;
 
@@ -58,11 +58,16 @@ struct Run {
     lines: Vec<Segment>,
 }
 
-fn run_track(dec: &mut LiveDecoder, audio: &[f32], speaker: Speaker, mode: &str, prompt: &str) -> Run {
+/// Both tracks' windows in the order a live call has them ready: the language settles on both.
+fn run_call(dec: &mut LiveDecoder, me: &[f32], them: &[f32], mode: &str) -> Run {
     let mut gate = SessionGate::new();
-    let mut filter = RollingFilter::with_prompt(prompt);
+    let mut filters = [RollingFilter::new(), RollingFilter::new()];
     let mut run = Run { secs: Vec::new(), lines: Vec::new() };
-    for (a, b) in windows(audio, mode) {
+    let mut order: Vec<(usize, usize, Speaker)> = windows(me, mode).into_iter().map(|(a, b)| (a, b, Speaker::Me)).collect();
+    order.extend(windows(them, mode).into_iter().map(|(a, b)| (a, b, Speaker::Others)));
+    order.sort_by_key(|w| w.1);
+    for (a, b, speaker) in order {
+        let (audio, filter) = if speaker == Speaker::Me { (me, 0) } else { (them, 1) };
         let mut w = audio[a..b].to_vec();
         if is_silent(&w) || (speaker == Speaker::Me && !gate.apply(&mut w)) {
             continue;
@@ -70,7 +75,7 @@ fn run_track(dec: &mut LiveDecoder, audio: &[f32], speaker: Speaker, mode: &str,
         let t = Instant::now();
         let segs = dec.decode(speaker, &w, a as f64 / RATE as f64).expect("decode");
         run.secs.push(t.elapsed().as_secs_f64());
-        run.lines.extend(filter.push(segs));
+        run.lines.extend(filters[filter].push(segs));
     }
     run
 }
@@ -117,24 +122,20 @@ fn live_replay() {
         let name = Path::new(model).file_stem().unwrap().to_string_lossy().into_owned();
         for mode in env("MUNINN_LIVE_WINDOWS").split(',') {
             let t = Instant::now();
-            let mut dec = LiveDecoder::load(Path::new(model), &vad, lang, &vocabulary, std::sync::Arc::default()).expect("load");
+            let mut dec = LiveDecoder::load(Path::new(model), &vad, CallLanguage::shared(lang), &vocabulary, std::sync::Arc::default()).expect("load");
             let load_s = t.elapsed().as_secs_f64();
-            let prompt = build_prompt(lang, &vocabulary);
-            let mut a = run_track(&mut dec, &me, Speaker::Me, mode, &prompt);
-            let b = run_track(&mut dec, &them, Speaker::Others, mode, &prompt);
+            let mut run = run_call(&mut dec, &me, &them, mode);
             let rss = rss_mb();
             drop(dec);
-            a.secs.extend(b.secs);
-            let total: f64 = a.secs.iter().sum();
-            let n = a.secs.len();
+            let total: f64 = run.secs.iter().sum();
+            let n = run.secs.len();
             let mean = if n == 0 { 0.0 } else { total / n as f64 };
-            let mut lines = a.lines;
-            lines.extend(b.lines);
+            let mut lines = run.lines;
             lines.sort_by(|x, y| x.start_s.total_cmp(&y.start_s));
             let loops = loop_lines(&lines);
             println!(
                 "{name} | {mode} | {load_s:.1} | {n} | {mean:.2} | {:.2} | {:.3} | {rss:.0} | {} | {loops}",
-                p95(&mut a.secs),
+                p95(&mut run.secs),
                 total / audio_s,
                 lines.len()
             );
