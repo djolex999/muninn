@@ -1,6 +1,6 @@
 # "Who was that?" card: naming the voices of a call
 
-Status: draft for approval (2026-12-26). Size: a small change on top of the voice code from M26 and M27.
+Status: approved 2026-12-26. Size: a small change on top of the voice code from M26 and M27.
 
 ## Why
 
@@ -63,7 +63,7 @@ Found in the code while writing this:
   - `skip_voices(note_path, labels)`: a `skipped` flag in the voice sidecar, `#[serde(default)]`, so old files load.
   - `rename_voice` learns to merge; the pipeline puts names back after a Reprocess.
 - **UI:** a `VoiceCard` in the note view, reusing the chip's rename and remember calls. Keyboard: Space plays, Enter saves, Escape leaves the field.
-- **CSP:** add `media-src data:`. First step of the build: check in the signed bundle that WKWebView plays it. If not, play from Rust with `afplay`.
+- **Playing:** the card decodes the bytes with Web Audio, so the CSP stays as it is (changed while planning). Check it in the signed bundle.
 
 ## Privacy
 
