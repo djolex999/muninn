@@ -1,4 +1,5 @@
-import type { PipelineUpdate } from "../bindings";
+import { useQuery } from "@tanstack/react-query";
+import { commands, type PipelineUpdate } from "../bindings";
 import { ModelCard, modelsReady } from "./ModelCard";
 import { THIS_COMPUTER } from "../shared/platform";
 import type { ModelsView } from "./useModels";
@@ -64,6 +65,13 @@ export function Processing({
   onClose,
 }: Props) {
   const stage = update.stage;
+  const donePath = stage.stage === "Done" ? stage.note_path : null;
+  const voices = useQuery({
+    queryKey: ["voice-cards", donePath],
+    queryFn: () => commands.voiceCards(donePath ?? ""),
+    enabled: donePath !== null,
+  });
+  const unnamed = voices.data?.cards.length ?? 0;
   const subtitle = `${update.title} · ${minutes(update.duration_ms)}`;
   const details = report && (
     <details className="job__details">
@@ -80,6 +88,11 @@ export function Processing({
           <h1 className="popover__done">Note ready</h1>
         </div>
         <p className="job__path">{stage.note_path}</p>
+        {unnamed > 0 && (
+          <p className="job__path">
+            {unnamed} {unnamed === 1 ? "voice" : "voices"} to name: open the note.
+          </p>
+        )}
         {details}
         <div className="job__actions">
           <button className="btn btn--ghost job__grow" onClick={() => onOpenNote(stage.note_path)}>

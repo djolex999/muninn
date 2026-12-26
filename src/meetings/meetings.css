@@ -613,7 +613,49 @@
   color: var(--ink-2);
 }
 
+/* "Who was that?": the voices of a call that have no name yet */
+.mt-voice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 24px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.mt-voice__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mt-voice__title {
+  margin: 0;
+  font-size: 14px;
+}
+
+.mt-voice__grow {
+  flex: 1;
+}
+
+.mt-voice__who,
+.mt-voice__hint {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.mt-voice__quote {
+  margin: 0;
+  line-height: 1.4;
+}
+
 @media print {
+  .mt-voice,
   .mt-chips {
     display: none !important;
   }

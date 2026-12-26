@@ -784,4 +784,23 @@ mod tests {
         assert!(store.names().contains(&"Marko".to_owned()));
         assert!(store.is_dismissed("n", 2) && !store.is_dismissed("n", 5));
     }
+
+    /// For `SAME_CALL_MIN_COSINE` (L16): the voices of a recording found again now, against the
+    /// fingerprints saved when its note was made:
+    /// `MUNINN_THEM_WAV=<them.wav> MUNINN_NOTE_ID=<id> cargo test --release real_call_against_its_sidecar -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded call"]
+    fn real_call_against_its_sidecar() {
+        let app = crate::paths::app_support_dir().unwrap().join("com.growthqlab.muninn");
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let (wav, models) = (PathBuf::from(env("MUNINN_THEM_WAV")), app.join("models"));
+        let saved = read_note_voices(&app.join("voices"), &env("MUNINN_NOTE_ID")).expect("sidecar");
+        let (_, fps) = voices::merge_phantom_voices(&wav, &models, voices::diarize(&wav, &models));
+        let fps = fps.expect("fingerprints");
+        for (n, v) in &saved.voices {
+            let row: Vec<String> = fps.iter().map(|(to, e)| format!("{to}:{:.3}", voices::cosine(&v.embedding, e))).collect();
+            println!("was {n}  now {}", row.join(" "));
+        }
+        println!("carried: {:?}", carry(&saved, &fps).iter().map(|c| (c.from, c.to)).collect::<Vec<_>>());
+    }
 }
