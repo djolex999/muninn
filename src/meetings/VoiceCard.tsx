@@ -71,6 +71,7 @@ function Ask({
   noAudio,
   focus,
   onDone,
+  onFailed,
   onSkip,
   skipping,
 }: {
@@ -82,6 +83,7 @@ function Ask({
   /** After the first name the field is ready for the next; on opening a note it takes no focus. */
   focus: boolean;
   onDone: () => Promise<void>;
+  onFailed: (error: unknown) => void;
   onSkip: () => void;
   skipping: boolean;
 }) {
@@ -96,6 +98,7 @@ function Ask({
   const save = useMutation({
     mutationFn: ({ to, merge }: { to: string; merge: boolean }) => commands.renameVoice(path, voice.label, to, remember, merge),
     onSuccess: onDone,
+    onError: onFailed,
   });
   const submit = (typed: string) => {
     const to = typed.trim();
@@ -104,7 +107,19 @@ function Ask({
     if (other !== undefined) setMerging(other);
     else save.mutate({ to, merge: false });
   };
-  const silent = noAudio ?? (recording ? "no sound while recording: it would end up in the call" : null);
+  // Watch mode has no event; it listens to the system audio like a recording does.
+  const watch = useQuery({ queryKey: ["watch-status"], queryFn: () => commands.watchStatus(), refetchInterval: 2000 });
+  const listening = recording
+    ? "no sound while recording, it would end up in the call"
+    : watch.data?.on === true
+      ? "no sound while Watch mode is on, it would end up in a saved moment"
+      : null;
+  const silent = noAudio ?? listening;
+  const stopNow = useRef(stop);
+  stopNow.current = stop;
+  useEffect(() => {
+    if (listening !== null) stopNow.current();
+  }, [listening]);
   const busy = save.isPending || skipping;
   const quote = voice.clips[clip];
 
@@ -218,7 +233,7 @@ function Ask({
           Save
         </button>
       </div>
-      {(save.error ?? play.error) && <p className="mt-error">{describeError(save.error ?? play.error)}</p>}
+      {play.error && <p className="mt-error">{describeError(play.error)}</p>}
     </>
   );
 }
@@ -239,6 +254,8 @@ export function VoiceCard({ note, onChanged }: { note: NoteView_Serialize; onCha
   });
   const cards = asked.data?.cards ?? [];
   const [answered, setAnswered] = useState(0);
+  // Kept here: after a rename that only half worked the card moves on, and must still say so.
+  const [problem, setProblem] = useState<string | null>(null);
   const skip = useMutation({
     mutationFn: (labels: string[]) => commands.skipVoices(path, labels),
     onSuccess: async () => {
@@ -247,7 +264,9 @@ export function VoiceCard({ note, onChanged }: { note: NoteView_Serialize; onCha
     },
   });
   const voice = cards[0];
-  if (voice === undefined || asked.data === undefined || !note.people.includes(voice.label)) return null;
+  if (voice === undefined || asked.data === undefined || !note.people.includes(voice.label)) {
+    return problem === null ? null : <p className="mt-voice mt-error">{problem}</p>;
+  }
   return (
     <section className="mt-voice" aria-label="Who was that?">
       <div className="mt-voice__row">
@@ -268,7 +287,9 @@ export function VoiceCard({ note, onChanged }: { note: NoteView_Serialize; onCha
         </button>
       </div>
       <Ask
-        key={voice.label}
+        // Not the label alone: after a Reprocess "Osoba 1" can be someone else, and a name typed
+        // for the one before must not stay in the field.
+        key={`${voice.label}|${voice.clips.join("|")}`}
         path={path}
         voice={voice}
         people={note.people}
@@ -276,12 +297,18 @@ export function VoiceCard({ note, onChanged }: { note: NoteView_Serialize; onCha
         noAudio={asked.data.no_audio}
         focus={answered > 0}
         onDone={async () => {
+          setProblem(null);
           setAnswered((n) => n + 1);
           await onChanged();
+        }}
+        onFailed={(e) => {
+          setProblem(describeError(e));
+          void onChanged();
         }}
         onSkip={() => skip.mutate([voice.label])}
         skipping={skip.isPending}
       />
+      {problem !== null && <p className="mt-error">{problem}</p>}
       {skip.error && <p className="mt-error">{describeError(skip.error)}</p>}
     </section>
   );

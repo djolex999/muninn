@@ -228,13 +228,23 @@ pub async fn voice_cards(app: AppHandle, state: State<'_, AppState>, note_path: 
     .await
 }
 
-/// Clip `n` of a voice as a base64 WAV of at most `CLIP_MAX_S`. Never while something records:
-/// the system audio tap would put it into the call.
+/// Clip `n` of a voice as a base64 WAV of at most `CLIP_MAX_S`. Never while something listens to the
+/// system audio, a recording or Watch mode: the clip would end up in it. (The card also stops a
+/// clip that is playing when one starts.)
 #[tauri::command]
 #[specta::specta]
-pub async fn voice_clip(state: State<'_, AppState>, note_path: String, label: String, n: u32) -> Result<String, AppError> {
+pub async fn voice_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    note_path: String,
+    label: String,
+    n: u32,
+) -> Result<String, AppError> {
     if state.busy.is_set() || state.recording.lock().map_or(true, |r| r.is_some()) {
         return Err(AppError::Note { message: "not while recording: it would end up in the call".to_owned() });
+    }
+    if crate::watch::is_on(&app) {
+        return Err(AppError::Note { message: "not while Watch mode is on: it would end up in a saved moment".to_owned() });
     }
     let dir = state.settings_snapshot().notes_dir()?;
     crate::meetings::blocking(move || {

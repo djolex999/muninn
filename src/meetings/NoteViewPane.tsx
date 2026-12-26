@@ -657,7 +657,9 @@ function useReprocess(note: NoteView_Serialize) {
           void client.invalidateQueries({ queryKey: [NOTE_KEY] });
           void client.invalidateQueries({ queryKey: [NOTES_KEY] });
           void client.invalidateQueries({ queryKey: [REPROCESS_KEY] });
-          void client.invalidateQueries({ queryKey: [VOICE_CARDS_KEY] });
+          // The voices can have other numbers now: nothing known about the old ones may show.
+          void client.resetQueries({ queryKey: [VOICE_CARDS_KEY] });
+          void client.resetQueries({ queryKey: [VOICE_INFO_KEY] });
         } else if (stage.stage === "Failed") {
           setFailure(stage.message);
         } else if (stage.stage === "Cancelled") {

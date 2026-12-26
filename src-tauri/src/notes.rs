@@ -1713,6 +1713,26 @@ pub fn rename_voices_in_file(path: &Path, names: &[(String, String)]) -> Result<
     write_atomic(path, &text)
 }
 
+/// Who was renamed between two readings of one transcript, as (before, after): a voice named while
+/// a summary was being written. Empty when the lines are not the same ones.
+pub fn renamed_speakers(before: &str, after: &str) -> Vec<(String, String)> {
+    let speakers = |t: &str| crate::meetings::parse_transcript(t).into_iter().map(|l| (l.ts, l.speaker)).collect::<Vec<_>>();
+    let (before, after) = (speakers(before), speakers(after));
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    if before.len() != after.len() {
+        return renamed;
+    }
+    for ((ts, from), (ts_now, to)) in before.into_iter().zip(after) {
+        if ts != ts_now {
+            return Vec::new();
+        }
+        if from != to && !renamed.iter().any(|(f, _)| *f == from) {
+            renamed.push((from, to));
+        }
+    }
+    renamed
+}
+
 /// The name Huginn gave a voice in the summary, `Ime (label)` at the start of a line (an action's
 /// owner). Only there: inside a sentence Serbian bends the name ("sa Nevenom (Osoba 3)").
 pub fn name_given_to(summary: &str, label: &str) -> Option<String> {
@@ -3158,5 +3178,14 @@ Tekst.\n\
         assert!(note.summary_md.contains("- [x] Nevena: platiti"), "{}", note.summary_md);
         assert_eq!(note.meta.people, ["Ja", "Nevena"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_voice_named_during_a_rerun_is_found_by_its_lines() {
+        let before = "[00:00] Osoba 2: a\n[00:05] Ja: b\n[00:09] Osoba 2: c\n[00:12] Osoba 3: d";
+        let after = "[00:00] Marko: a\n[00:05] Ja: b\n[00:09] Marko: c\n[00:12] Osoba 3: d";
+        assert_eq!(renamed_speakers(before, after), [("Osoba 2".to_owned(), "Marko".to_owned())]);
+        assert!(renamed_speakers(before, before).is_empty());
+        assert!(renamed_speakers(before, "[00:00] Marko: a").is_empty(), "another transcript: no guess");
     }
 }

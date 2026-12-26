@@ -164,8 +164,9 @@ export const commands = {
 	/**  The voices of a note that still need a name. Empty when there are none. */
 	voiceCards: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<VoiceCards_Serialize>("voice_cards", { notePath }, options),
 	/**
-	 *  Clip `n` of a voice as a base64 WAV of at most `CLIP_MAX_S`. Never while something records:
-	 *  the system audio tap would put it into the call.
+	 *  Clip `n` of a voice as a base64 WAV of at most `CLIP_MAX_S`. Never while something listens to the
+	 *  system audio, a recording or Watch mode: the clip would end up in it. (The card also stops a
+	 *  clip that is playing when one starts.)
 	 */
 	voiceClip: (notePath: string, label: string, n: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("voice_clip", { notePath, label, n }, options),
 	/**  "Skip": these voices of the note are not asked about again. They can still be named. */

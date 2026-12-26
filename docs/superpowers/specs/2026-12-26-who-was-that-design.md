@@ -37,7 +37,7 @@ At the top of a finished note, one voice at a time, the one who talked most firs
 - **Who is asked about:** voices with a fingerprint and at least 40 words. Checked on the 8 notes with voices: 44 fingerprints, 36 pass, all 36 have a clip of 3 s or more and their audio.
 - **Suggested names** are buttons, never filled in for you. In order: a remembered voice that matches (M27); a name Huginn already wrote in the summary as `Ime (Osoba N)`; the guest, when the invite has one guest and the card has one voice. Guests, remembered people and people from other notes complete the field as you type.
 - **Full names:** the field asks for first and last name, because only full names let Huginn use past notes with that person in a live call.
-- **No clip while something records.** The system audio tap would put it into the call. Play is disabled with the reason.
+- **No clip while something listens.** A recording or Watch mode would pick it up. Play is disabled with the reason, and a clip that is playing stops when a recording starts (its first fraction of a second can still get in).
 - **No recording on disk:** the card still works, with the quote and no Play.
 
 ## Problems this has to fix
@@ -45,8 +45,8 @@ At the top of a finished note, one voice at a time, the one who talked most firs
 Found in the code while writing this:
 
 1. **English notes cannot remember a voice.** They say `Person 3`, while `voice_rename_info` answers with `Osoba 3`, so "Remember this voice" and the suggestions never show (2 of the 8 notes). Fix: compare through `labels::stored_voice_label`, also in `dismiss_voice_suggestion`.
-2. **One person split into two voices cannot be fixed.** Giving the second voice a name already in the note is an error. New: it asks "Merge Osoba 5 into Marko Ilić?" and joins them. Undo is the note's `.bak`.
-3. **Reprocess drops the names.** The new note starts again at `Osoba N`, and its own samples are left out of the suggestions on purpose. New: names are put back where the new fingerprint matches the old one of the same note, one to one. The threshold is measured on two real calls first (L16); below it the voice is asked about again.
+2. **One person split into two voices cannot be fixed.** Giving the second voice a name already in the note is an error. New: it asks "Merge Osoba 5 into Marko Ilić?" and joins them. The way back from a wrong merge is Reprocess: it asks about the merged voice again (also after a right one).
+3. **Reprocess drops the names.** The new note starts again at `Osoba N`, and its own samples are left out of the suggestions on purpose. New: names are put back where the new fingerprint matches the old one of the same note, one to one. The threshold is 0.97, measured on two real calls (`SAME_CALL_MIN_COSINE`); below it the voice is asked about again.
 
 ## Approaches considered
 

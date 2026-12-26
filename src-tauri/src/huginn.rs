@@ -982,7 +982,7 @@ async fn rerun_with(
     let template = chosen.unwrap_or_else(|| Template::from_key(note.meta.template.as_deref()));
     // An in-person note keeps its extra paragraph on a rerun: without it the model would be told
     // "Ja" and "Oni" are separated channels.
-    let summary = if note.meta.mode.as_deref() == Some("in_person") {
+    let mut summary = if note.meta.mode.as_deref() == Some("in_person") {
         let message =
             build_in_person_message(&note.meta.title, &note.transcript, &settings.vocabulary, date);
         summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &message).await?
@@ -1002,6 +1002,10 @@ async fn rerun_with(
         )
         .await?
     };
+    // A voice named while the model was writing: the summary still has the name it was sent.
+    for (from, to) in notes::renamed_speakers(&note.transcript, &notes::read_note(&path)?.transcript) {
+        summary.markdown = notes::rename_voice_in_summary(&summary.markdown, &from, &to);
+    }
     notes::replace_summary(&path, &summary.markdown, summary.engine, huginn_dir)?;
     // After the summary, so a failed summary leaves the note's template as it was. A chosen
     // template is the user's, General included: it is written with `template_by: user`, so a

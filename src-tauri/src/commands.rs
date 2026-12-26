@@ -526,7 +526,7 @@ pub async fn rename_voice(
         let done = notes::rename_voice(&path, &from, &to, merge, Some(&huginn::sidecar_dir(&app)?))?;
         crate::index::reindex_file(&crate::queries::open_index(&app)?, &path)?;
         let voices_dir = voice_store::sidecar_dir(&app)?;
-        let kept = voice_store::relabel(&voices_dir, &done.id, from.trim(), &done.to)
+        let kept = voice_store::relabel(&voices_dir, &done.id, from.trim(), &done.to, merge)
             .and_then(|found| {
                 if found.is_empty() {
                     return Ok(());
