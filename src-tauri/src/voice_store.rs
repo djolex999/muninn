@@ -53,6 +53,13 @@ pub struct NoteVoice {
     pub embedding: Vec<f32>,
     /// What the note calls this voice now: `Osoba 3`, or the name it was renamed to.
     pub label: String,
+    /// "Skip" on the "Who was that?" card: not asked about again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
+    /// Joined to another voice of the note as one person. A reprocess asks about it again, which
+    /// is the way back from a wrong merge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,13 +74,15 @@ impl NoteVoices {
     pub fn from_fingerprints(fps: &BTreeMap<u8, Vec<f32>>) -> Self {
         let voices = fps
             .iter()
-            .map(|(n, e)| (n.to_string(), NoteVoice { embedding: e.clone(), label: format!("Osoba {n}") }))
+            .map(|(n, e)| (n.to_string(), NoteVoice { embedding: e.clone(), label: format!("Osoba {n}"), skipped: false, merged: false }))
             .collect();
         Self { version: VERSION, voices }
     }
 
-    /// The voice number and fingerprint of the voice the note calls `label`.
+    /// The voice number and fingerprint of the voice the note calls `label` (`Person 3` in an
+    /// English note is stored as `Osoba 3`).
     pub fn by_label(&self, label: &str) -> Option<(u8, &NoteVoice)> {
+        let label = crate::labels::stored_voice_label(label);
         self.voices
             .iter()
             .find(|(_, v)| v.label == label)
@@ -103,7 +112,8 @@ pub fn write_note_voices(dir: &Path, id: &str, voices: &NoteVoices) -> Result<()
 /// After a note is written (or reprocessed): its fingerprints, under its id. `None` (diarization
 /// or extraction gave nothing) removes an old sidecar, which would no longer match the note's
 /// voices. Failures are logged and never cost the note.
-pub fn save_for_note(dir: &Path, note_path: &Path, fps: Option<&BTreeMap<u8, Vec<f32>>>) {
+/// `carried`: names and skips a reprocess put back (`carry`).
+pub fn save_for_note(dir: &Path, note_path: &Path, fps: Option<&BTreeMap<u8, Vec<f32>>>, carried: &[Carried]) {
     let id = match notes::read_note(note_path) {
         Ok(note) => note.meta.id,
         Err(e) => {
@@ -113,7 +123,16 @@ pub fn save_for_note(dir: &Path, note_path: &Path, fps: Option<&BTreeMap<u8, Vec
     };
     match fps {
         Some(fps) => {
-            if let Err(e) = write_note_voices(dir, &id, &NoteVoices::from_fingerprints(fps)) {
+            let mut voices = NoteVoices::from_fingerprints(fps);
+            for c in carried {
+                if let Some(v) = voices.voices.get_mut(&c.to.to_string()) {
+                    v.skipped = c.skipped;
+                    if let Some(name) = &c.name {
+                        v.label = name.clone();
+                    }
+                }
+            }
+            if let Err(e) = write_note_voices(dir, &id, &voices) {
                 eprintln!("voice fingerprints not saved: {e}");
             }
         }
@@ -127,19 +146,83 @@ pub fn save_for_note(dir: &Path, note_path: &Path, fps: Option<&BTreeMap<u8, Vec
     }
 }
 
-/// The voice the note called `from` is now called `to`. Returns its number and fingerprint;
-/// `None` when the note has no fingerprint for it (nothing changes then).
-pub fn relabel(dir: &Path, id: &str, from: &str, to: &str) -> Result<Option<(u8, Vec<f32>)>, AppError> {
-    let Some(mut saved) = read_note_voices(dir, id) else { return Ok(None) };
+/// The voices the note called `from` are now called `to` (more than one after a merge). Returns
+/// their numbers and fingerprints; empty when the note has no fingerprint for it (nothing changes
+/// then). `merge`: `to` is another voice of the note.
+pub fn relabel(dir: &Path, id: &str, from: &str, to: &str, merge: bool) -> Result<Vec<(u8, Vec<f32>)>, AppError> {
+    let Some(mut saved) = read_note_voices(dir, id) else { return Ok(Vec::new()) };
     let from = crate::labels::stored_voice_label(from);
-    let Some((n, voice)) = saved.by_label(&from).map(|(n, v)| (n, v.embedding.clone())) else {
-        return Ok(None);
-    };
-    if let Some(v) = saved.voices.get_mut(&n.to_string()) {
+    let mut found = Vec::new();
+    for (n, v) in saved.voices.iter_mut().filter(|(_, v)| v.label == from) {
+        let Ok(n) = n.parse() else { continue };
         v.label = to.to_owned();
+        v.merged |= merge;
+        found.push((n, v.embedding.clone()));
     }
-    write_note_voices(dir, id, &saved)?;
-    Ok(Some((n, voice)))
+    if !found.is_empty() {
+        write_note_voices(dir, id, &saved)?;
+    }
+    Ok(found)
+}
+
+/// "Skip": the card does not ask about these voices of the note again.
+pub fn skip(dir: &Path, id: &str, labels: &[String]) -> Result<(), AppError> {
+    let Some(mut saved) = read_note_voices(dir, id) else { return Ok(()) };
+    let labels: Vec<String> = labels.iter().map(|l| crate::labels::stored_voice_label(l)).collect();
+    for v in saved.voices.values_mut().filter(|v| labels.contains(&v.label)) {
+        v.skipped = true;
+    }
+    write_note_voices(dir, id, &saved)
+}
+
+/// How the note writes the voice stored as `stored`: `Person 3` for `Osoba 3` in an English note.
+pub fn label_in_note(people: &[String], stored: &str) -> String {
+    people.iter().find(|p| crate::labels::stored_voice_label(p) == stored).cloned().unwrap_or_else(|| stored.to_owned())
+}
+
+/// Lowest cosine at which a voice of a reprocessed call is taken to be the same voice as before.
+/// Measured 2026-12-26 with `real_call_against_its_sidecar` at `CLUSTER_THRESHOLD` 0.55, saved
+/// fingerprints against a new split of the same recording: a voice split the same way 1.000 (2 of
+/// 2 voices on the 12-07 call, 4 of 7 on 12-06); the best other voice of the call up to 0.837 and
+/// 0.954. The 3 voices of 12-06 that were split differently reached 0.864 to 0.895: too close to
+/// strangers, so they are asked about again.
+pub const SAME_CALL_MIN_COSINE: f32 = 0.97;
+
+/// One voice of a reprocessed note that was named or skipped before.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Carried {
+    pub from: u8,
+    pub to: u8,
+    pub embedding: Vec<f32>,
+    /// The name it had; `None` when it was only skipped, still `Osoba N`, or merged into another.
+    pub name: Option<String>,
+    pub skipped: bool,
+}
+
+/// Which new voice each old voice of the same call is: the closest pairs first, one to one, at
+/// least `SAME_CALL_MIN_COSINE`. A reprocess can number the voices differently, so the number
+/// says nothing. A voice with no clear match is left out and is asked about again.
+pub fn carry(old: &NoteVoices, new: &BTreeMap<u8, Vec<f32>>) -> Vec<Carried> {
+    let mut pairs: Vec<(f32, u8, u8, &NoteVoice)> = Vec::new();
+    for (n, v) in &old.voices {
+        let Ok(from) = n.parse::<u8>() else { continue };
+        for (to, e) in new {
+            let score = voices::cosine(&v.embedding, e);
+            if score >= SAME_CALL_MIN_COSINE {
+                pairs.push((score, from, *to, v));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<Carried> = Vec::new();
+    for (_, from, to, v) in pairs {
+        if out.iter().any(|c| c.from == from || c.to == to) {
+            continue;
+        }
+        let name = (!is_unnamed(&v.label) && !v.merged).then(|| v.label.clone());
+        out.push(Carried { from, to, embedding: new[&to].clone(), name, skipped: v.skipped });
+    }
+    out
 }
 
 // ---------- the remembered people ----------
@@ -247,6 +330,44 @@ impl Store {
             samples.drain(..extra);
         }
         self.people.retain(|p| !p.samples.is_empty());
+    }
+
+    /// After a reprocess: this note's samples follow their voices to the new numbers and take the
+    /// new fingerprints. A sample whose voice was not found again keeps its fingerprint, under a
+    /// number no voice has, so nobody is forgotten; one whose voice lost its name (a merge, asked
+    /// about again) goes. Dismissed suggestions follow too, or go.
+    pub fn renumber(&mut self, note_id: &str, carried: &[Carried]) {
+        for p in &mut self.people {
+            p.samples.retain(|s| {
+                s.note_id != note_id || !carried.iter().any(|c| c.from == s.voice && c.name.is_none())
+            });
+        }
+        self.people.retain(|p| !p.samples.is_empty());
+        let mut free = u8::MAX;
+        for s in self.people.iter_mut().flat_map(|p| &mut p.samples).filter(|s| s.note_id == note_id) {
+            match carried.iter().find(|c| c.from == s.voice) {
+                Some(c) => {
+                    s.voice = c.to;
+                    s.embedding = c.embedding.clone();
+                }
+                None => {
+                    s.voice = free;
+                    free = free.saturating_sub(1);
+                }
+            }
+        }
+        self.dismissed.retain_mut(|d| {
+            if d.note_id != note_id {
+                return true;
+            }
+            match carried.iter().find(|c| c.from == d.voice) {
+                Some(c) => {
+                    d.voice = c.to;
+                    true
+                }
+                None => false,
+            }
+        });
     }
 
     /// Removes the person and all their samples. True when they were there.
@@ -500,13 +621,13 @@ mod tests {
             text,
             r#"{"version":1,"voices":{"1":{"embedding":[0.0,1.0],"label":"Osoba 1"},"3":{"embedding":[1.0,0.0],"label":"Osoba 3"}}}"#
         );
-        assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Osoba 3", "Nevena").unwrap(), Some((3, vec![1.0, 0.0])));
-        assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Nevena", "Neva").unwrap(), Some((3, vec![1.0, 0.0])));
+        assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Osoba 3", "Nevena", false).unwrap(), vec![(3, vec![1.0, 0.0])]);
+        assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Nevena", "Neva", false).unwrap(), vec![(3, vec![1.0, 0.0])]);
         let saved = read_note_voices(&dir, "2026-11-27-1000-x").unwrap();
         assert_eq!(saved.voices["3"].label, "Neva");
         assert_eq!(saved.voices["1"].label, "Osoba 1");
-        assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Osoba 7", "X").unwrap(), None);
-        assert_eq!(relabel(&dir, "no-such-note", "Osoba 1", "X").unwrap(), None);
+        assert_eq!(relabel(&dir, "2026-11-27-1000-x", "Osoba 7", "X", false).unwrap(), vec![]);
+        assert_eq!(relabel(&dir, "no-such-note", "Osoba 1", "X", false).unwrap(), vec![]);
         assert!(write_note_voices(&dir, "../escape", &NoteVoices::from_fingerprints(&fps)).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -613,6 +734,108 @@ mod tests {
         assert!(!Store::load(&path).unwrap().is_dismissed("n1", 2));
         std::fs::write(&path, r#"{"version":1,"people":[]}"#).unwrap();
         assert_eq!(Store::load(&path).unwrap(), Store::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn call(rows: &[(u8, &str, [f32; 3])]) -> NoteVoices {
+        let voices = rows
+            .iter()
+            .map(|(n, label, e)| (n.to_string(), NoteVoice { embedding: e.to_vec(), label: (*label).to_owned(), skipped: false, merged: false }))
+            .collect();
+        NoteVoices { version: VERSION, voices }
+    }
+
+    #[test]
+    fn relabel_moves_every_voice_with_that_name_and_person_n_is_osoba_n() {
+        let dir = temp_dir("relabel-all");
+        write_note_voices(&dir, "n", &call(&[(1, "Osoba 1", [1.0, 0.0, 0.0]), (2, "Ana", [0.0, 1.0, 0.0]), (4, "Ana", [0.0, 0.0, 1.0])])).unwrap();
+        assert_eq!(relabel(&dir, "n", "Ana", "Ana Ilić", false).unwrap().iter().map(|f| f.0).collect::<Vec<_>>(), [2, 4]);
+        assert_eq!(relabel(&dir, "n", "Person 1", "Marko", false).unwrap().len(), 1);
+        let saved = read_note_voices(&dir, "n").unwrap();
+        assert_eq!(saved.by_label("Marko").unwrap().0, 1);
+        write_note_voices(&dir, "n", &call(&[(3, "Osoba 3", [1.0, 0.0, 0.0])])).unwrap();
+        assert_eq!(read_note_voices(&dir, "n").unwrap().by_label("Person 3").unwrap().0, 3);
+        skip(&dir, "n", &["Person 3".to_owned()]).unwrap();
+        assert!(read_note_voices(&dir, "n").unwrap().voices["3"].skipped);
+        assert_eq!(label_in_note(&["Me".to_owned(), "Person 3".to_owned()], "Osoba 3"), "Person 3");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sidecar_from_before_skip_still_loads() {
+        let old = r#"{"version":1,"voices":{"3":{"embedding":[1.0],"label":"Osoba 3"}}}"#;
+        let v: NoteVoices = serde_json::from_str(old).unwrap();
+        assert!(!v.voices["3"].skipped);
+        assert_eq!(serde_json::to_string(&v).unwrap(), old, "and is written back the same");
+    }
+
+    #[test]
+    fn names_follow_the_voice_when_numbers_swap_and_an_uncertain_voice_gets_none() {
+        let mut old = call(&[(1, "Ana", [1.0, 0.0, 0.0]), (2, "Osoba 2", [0.0, 1.0, 0.0]), (3, "Marko", [0.0, 0.0, 1.0])]);
+        old.voices.get_mut("2").unwrap().skipped = true;
+        // The numbers of 1 and 2 swapped; voice 3 now sounds half like someone else.
+        let new = BTreeMap::from([(1, vec![0.0, 1.0, 0.05]), (2, vec![1.0, 0.05, 0.0]), (3, vec![0.6, 0.0, 0.8])]);
+        let mut got: Vec<(u8, u8, Option<String>, bool)> = carry(&old, &new).into_iter().map(|c| (c.from, c.to, c.name, c.skipped)).collect();
+        got.sort();
+        assert_eq!(got, [(1, 2, Some("Ana".to_owned()), false), (2, 1, None, true)]);
+    }
+
+    #[test]
+    fn remembered_samples_move_with_the_new_number_and_nobody_is_forgotten() {
+        let mut store = Store::default();
+        store.remember("Ana", "n", 1, vec![1.0, 0.0]);
+        store.remember("Marko", "n", 2, vec![0.0, 1.0]);
+        store.remember("Ana", "other", 2, vec![1.0, 0.0]);
+        store.dismiss("n", 1);
+        store.dismiss("n", 5);
+        // Ana is voice 2 now; Marko was not found again.
+        store.renumber("n", &[Carried { from: 1, to: 2, embedding: vec![0.9, 0.1], name: Some("Ana".to_owned()), skipped: false }]);
+        assert_eq!(store.names(), ["Ana", "Marko"]);
+        assert_eq!((store.people[0].samples[0].voice, &store.people[0].samples[0].embedding), (2, &vec![0.9, 0.1]));
+        assert_eq!(store.people[0].samples[1].voice, 2, "another note's sample stays");
+        assert_eq!(store.people[1].samples[0].embedding, [0.0, 1.0]);
+        // Naming the new voice 1 or 2 does not touch Marko's old sample.
+        store.remember("Petar", "n", 1, vec![0.5, 0.5]);
+        assert!(store.names().contains(&"Marko".to_owned()));
+        assert!(store.is_dismissed("n", 2) && !store.is_dismissed("n", 5));
+    }
+
+    /// For `SAME_CALL_MIN_COSINE` (L16): the voices of a recording found again now, against the
+    /// fingerprints saved when its note was made:
+    /// `MUNINN_THEM_WAV=<them.wav> MUNINN_NOTE_ID=<id> cargo test --release real_call_against_its_sidecar -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the real models and a recorded call"]
+    fn real_call_against_its_sidecar() {
+        let app = crate::paths::app_support_dir().unwrap().join("com.growthqlab.muninn");
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let (wav, models) = (PathBuf::from(env("MUNINN_THEM_WAV")), app.join("models"));
+        let saved = read_note_voices(&app.join("voices"), &env("MUNINN_NOTE_ID")).expect("sidecar");
+        let (_, fps) = voices::merge_phantom_voices(&wav, &models, voices::diarize(&wav, &models));
+        let fps = fps.expect("fingerprints");
+        for (n, v) in &saved.voices {
+            let row: Vec<String> = fps.iter().map(|(to, e)| format!("{to}:{:.3}", voices::cosine(&v.embedding, e))).collect();
+            println!("was {n}  now {}", row.join(" "));
+        }
+        println!("carried: {:?}", carry(&saved, &fps).iter().map(|c| (c.from, c.to)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_merged_voice_is_asked_about_again_after_a_reprocess() {
+        let dir = temp_dir("merge-again");
+        write_note_voices(&dir, "n", &call(&[(1, "Marko", [1.0, 0.0, 0.0]), (5, "Osoba 5", [0.0, 1.0, 0.0])])).unwrap();
+        relabel(&dir, "n", "Osoba 5", "Marko", true).unwrap();
+        let saved = read_note_voices(&dir, "n").unwrap();
+        let new = BTreeMap::from([(1, vec![0.0, 1.0, 0.0]), (2, vec![1.0, 0.0, 0.0])]);
+        let carried = carry(&saved, &new);
+        let name = |from: u8| carried.iter().find(|c| c.from == from).unwrap().name.clone();
+        assert_eq!((name(1).as_deref(), name(5)), (Some("Marko"), None));
+
+        // The other person's voiceprint leaves Marko; his own stays, under his new number.
+        let mut store = Store::default();
+        store.remember("Marko", "n", 1, vec![1.0, 0.0, 0.0]);
+        store.remember("Marko", "n", 5, vec![0.0, 1.0, 0.0]);
+        store.renumber("n", &carried);
+        assert_eq!(store.people[0].samples.iter().map(|s| s.voice).collect::<Vec<_>>(), [2]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

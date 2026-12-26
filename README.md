@@ -39,7 +39,7 @@ Named after Odin's raven of memory. Its partner, **Huginn** (thought), is the pa
 
 **Notes**
 - **Local transcription.** Whisper large-v3-turbo through whisper.cpp with Metal, with VAD, silence gates and filters for Whisper's usual junk (loops, "thanks for watching").
-- **Who said what.** On-device voice split (sherpa-onnx) tells the other people on the call apart as person 1, 2, 3. Names from the calendar invite help Huginn name them, but only when the transcript supports it.
+- **Who said what.** On-device voice split (sherpa-onnx) tells the other people on the call apart as person 1, 2, 3. Names from the calendar invite help Huginn name them, but only when the transcript supports it. "Who was that?" on a finished note plays a few seconds of each voice so you can name it; a voice you choose to remember is suggested the next time, and its fingerprint never leaves your computer.
 - **Summary by Huginn.** Claude or a local Ollama model writes the summary, decisions, action items, open questions and a follow-up email. Five templates (general, interview, 1:1, sales, deals): Huginn picks one from the transcript in the same call (the title is the fallback), and a template you pick by hand in the note always wins, also on Reprocess.
 - **Vocabulary.** Names and terms you add go into the Whisper prompt and into the summary prompt as correct spellings.
 - **Notepad.** Type your own notes during the call; "Enhance notes" folds them into the summary.

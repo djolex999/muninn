@@ -920,6 +920,64 @@ fn hand_picked_template(note: &Path) -> Option<huginn::Template> {
     (meta.template_by.as_deref() == Some("user")).then(|| huginn::Template::from_key(meta.template.as_deref()))
 }
 
+/// Matches the voices of a reprocessed note to the old note's and writes the names they had into
+/// the new note and into Huginn's raw summary (a rerun tells hand-added lines apart with it). Any
+/// problem costs only the names: the voices are then asked about again.
+fn names_put_back(
+    app: &AppHandle,
+    old: &Path,
+    new: &Path,
+    fps: Option<&std::collections::BTreeMap<u8, Vec<f32>>>,
+    raw_summary: &std::cell::RefCell<Option<String>>,
+) -> Vec<crate::voice_store::Carried> {
+    let Some(fps) = fps else { return Vec::new() };
+    let put_back = || -> Result<Vec<crate::voice_store::Carried>, AppError> {
+        let old_id = notes::read_note(old)?.meta.id;
+        let Some(before) = crate::voice_store::read_note_voices(&crate::voice_store::sidecar_dir(app)?, &old_id) else {
+            return Ok(Vec::new());
+        };
+        let mut carried = crate::voice_store::carry(&before, fps);
+        let people = notes::read_note(new)?.meta.people;
+        // A lone other voice is written as "Oni": there is no `Osoba N` to give the name to.
+        let in_note = |to: u8| {
+            let stored = format!("Osoba {to}");
+            let label = crate::voice_store::label_in_note(&people, &stored);
+            people.contains(&label).then_some(label)
+        };
+        carried.retain(|c| in_note(c.to).is_some());
+        let names: Vec<(String, String)> =
+            carried.iter().filter_map(|c| Some((in_note(c.to)?, c.name.clone()?))).collect();
+        if !names.is_empty() {
+            notes::rename_voices_in_file(new, &names)?;
+            if let Some(raw) = raw_summary.borrow_mut().as_mut() {
+                for (from, to) in &names {
+                    *raw = notes::rename_voice_in_summary(raw, from, to);
+                }
+            }
+        }
+        Ok(carried)
+    };
+    put_back().unwrap_or_else(|e| {
+        eprintln!("voice names not put back: {e}");
+        Vec::new()
+    })
+}
+
+/// The remembered samples of a reprocessed note follow their voices (`Store::renumber`).
+fn move_remembered(app: &AppHandle, note: &Path, carried: &[crate::voice_store::Carried]) {
+    let moved = || -> Result<(), AppError> {
+        let store = crate::voice_store::store_path(app)?;
+        if !store.exists() {
+            return Ok(());
+        }
+        let id = notes::read_note(note)?.meta.id;
+        crate::voice_store::update(&store, |s| s.renumber(&id, carried))
+    };
+    if let Err(e) = moved() {
+        eprintln!("remembered voices not moved: {e}");
+    }
+}
+
 fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let mut emit = |stage: Stage| publish(app, shared, job, stage);
     // Taken up front: whatever ends this job early (no model, a failure, a cancel) leaves the old
@@ -1056,7 +1114,12 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     };
     match run_job(job, &settings, &mut transcriber, &summarizer, &shaper, &mut emit) {
         Ok(path) => {
-            // A reprocess: the new note takes the old one's place before anyone is told it is done.
+            // A reprocess: names given to the voices before come back first (ticks go by owner).
+            let carried = match &replaces {
+                Some(old) if separate_voices => names_put_back(app, old, &path, fingerprints.borrow().as_ref(), &raw_summary),
+                _ => Vec::new(),
+            };
+            // Then the new note takes the old one's place before anyone is told it is done.
             let (path, replaced) = match replaces {
                 Some(old) => {
                     let outcome = settings.notes_dir().and_then(|dir| {
@@ -1091,9 +1154,12 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             // The voice fingerprints, under the same id; a reprocess overwrites (or removes) them.
             if separate_voices {
                 match crate::voice_store::sidecar_dir(app) {
-                    Ok(dir) => crate::voice_store::save_for_note(&dir, &path, fingerprints.borrow().as_ref()),
+                    Ok(dir) => crate::voice_store::save_for_note(&dir, &path, fingerprints.borrow().as_ref(), &carried),
                     Err(e) => eprintln!("voice fingerprints not saved: {e}"),
                 }
+            }
+            if replaced && separate_voices {
+                move_remembered(app, &path, &carried);
             }
             // Huginn's live nudges, under the same id (only a fresh meeting has any).
             let nudges = shared.nudges.lock().ok().and_then(|mut m| m.remove(&job.me_path));

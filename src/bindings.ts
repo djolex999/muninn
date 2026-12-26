@@ -161,12 +161,23 @@ export const commands = {
 	 */
 	pickFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_folder", undefined, options),
 	voiceRenameInfo: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<VoiceRenameInfo>("voice_rename_info", { notePath }, options),
+	/**  The voices of a note that still need a name. Empty when there are none. */
+	voiceCards: (notePath: string, options?: InvokeOptions) => __TAURI_INVOKE<VoiceCards_Serialize>("voice_cards", { notePath }, options),
+	/**
+	 *  Clip `n` of a voice as a base64 WAV of at most `CLIP_MAX_S`. Never while something listens to the
+	 *  system audio, a recording or Watch mode: the clip would end up in it. (The card also stops a
+	 *  clip that is playing when one starts.)
+	 */
+	voiceClip: (notePath: string, label: string, n: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("voice_clip", { notePath, label, n }, options),
+	/**  "Skip": these voices of the note are not asked about again. They can still be named. */
+	skipVoices: (notePath: string, labels: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("skip_voices", { notePath, labels }, options),
 	/**
 	 *  Renames a separated voice across the note (`Osoba 3` to `Nevena`, see `notes::rename_voice`),
 	 *  then its label in the voice sidecar. With `remember` the call's fingerprint is kept under the
 	 *  new name; without it, this call's sample of the voice is dropped from the remembered voices.
+	 *  `merge`: the name is another voice of this note, and both are one person.
 	 */
-	renameVoice: (notePath: string, from: string, to: string, remember: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_voice", { notePath, from, to, remember }, options),
+	renameVoice: (notePath: string, from: string, to: string, remember: boolean, merge: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_voice", { notePath, from, to, remember, merge }, options),
 	/**  The (x) on a name suggestion (M27): that voice of this note is not suggested again. */
 	dismissVoiceSuggestion: (notePath: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_voice_suggestion", { notePath, label }, options),
 	/**  Settings > Remembered voices. */
@@ -1676,6 +1687,36 @@ export type VirStatus_Serialize = {
 export type VocabularyStatus = {
 	total: number,
 	in_transcription: number,
+};
+
+export type VoiceCard = {
+	/**  As the note writes it: `Osoba 3` or `Person 3`. */
+	label: string,
+	seconds: number,
+	/**  The words of each clip, best clip first; its place is the `n` of `voice_clip`. */
+	clips: string[],
+	/**  Names to offer as buttons, the likeliest first. Hints: nothing is renamed without a click. */
+	suggestions: string[],
+};
+
+export type VoiceCards = VoiceCards_Serialize | VoiceCards_Deserialize;
+
+export type VoiceCards_Deserialize = {
+	/**  The one who talked most first. */
+	cards: VoiceCard[],
+	/**  Everyone known, to complete the name while typing. */
+	known: string[],
+	/**  Why there is nothing to play; the card still names by the quote. */
+	no_audio?: string | null,
+};
+
+export type VoiceCards_Serialize = {
+	/**  The one who talked most first. */
+	cards: VoiceCard[],
+	/**  Everyone known, to complete the name while typing. */
+	known: string[],
+	/**  Why there is nothing to play; the card still names by the quote. */
+	no_audio: string | null,
 };
 
 /**

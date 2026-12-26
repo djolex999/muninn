@@ -18,6 +18,7 @@ import { hasTickedAction, RERUN_WARNING, SAFE_MARKDOWN_COMPONENTS } from "../not
 import { macOr } from "../shared/platform";
 import { NOTES_KEY } from "../shared/useNotes";
 import { ProjectPicker } from "./ProjectPicker";
+import { VoiceCard, VOICE_CARDS_KEY } from "./VoiceCard";
 import { isFollowUp, splitSections } from "./sections";
 
 const TRASH_NAME = macOr("Trash", "Recycle Bin");
@@ -385,14 +386,14 @@ function VoiceChip({
     await client.invalidateQueries({ queryKey: [NOTES_KEY] });
   };
   const rename = useMutation({
-    mutationFn: () => commands.renameVoice(path, label, value.trim(), fingerprinted && remember),
+    mutationFn: () => commands.renameVoice(path, label, value.trim(), fingerprinted && remember, false),
     onSuccess: async () => {
       setEditing(false);
       await refresh();
     },
   });
   const accept = useMutation({
-    mutationFn: (name: string) => commands.renameVoice(path, label, name, true),
+    mutationFn: (name: string) => commands.renameVoice(path, label, name, true, false),
     onSuccess: refresh,
   });
   const dismiss = useMutation({
@@ -656,6 +657,9 @@ function useReprocess(note: NoteView_Serialize) {
           void client.invalidateQueries({ queryKey: [NOTE_KEY] });
           void client.invalidateQueries({ queryKey: [NOTES_KEY] });
           void client.invalidateQueries({ queryKey: [REPROCESS_KEY] });
+          // The voices can have other numbers now: nothing known about the old ones may show.
+          void client.resetQueries({ queryKey: [VOICE_CARDS_KEY] });
+          void client.resetQueries({ queryKey: [VOICE_INFO_KEY] });
         } else if (stage.stage === "Failed") {
           setFailure(stage.message);
         } else if (stage.stage === "Cancelled") {
@@ -964,6 +968,7 @@ export function NoteViewPane({
   path: string;
   onOpenPerson?: (name: string) => void;
 }) {
+  const client = useQueryClient();
   const note = useQuery({
     queryKey: [NOTE_KEY, path],
     queryFn: () => commands.getNote(path),
@@ -982,6 +987,14 @@ export function NoteViewPane({
   return (
     <main className="mt-note">
       <Header note={n} onSuggest={setSuggested} onOpenPerson={onOpenPerson} />
+      <VoiceCard
+        note={n}
+        onChanged={async () => {
+          await client.invalidateQueries({ queryKey: [NOTE_KEY, n.raw_path] });
+          await client.invalidateQueries({ queryKey: [VOICE_INFO_KEY, n.raw_path] });
+          await client.invalidateQueries({ queryKey: [NOTES_KEY] });
+        }}
+      />
       <div className="mt-note__body" lang={n.language === "en" ? "en" : "sr"}>
         {suggest !== null && suggest.data.hints.length > 0 && (
           <HintsBox
