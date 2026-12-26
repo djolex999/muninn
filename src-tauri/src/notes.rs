@@ -1465,23 +1465,26 @@ pub fn rename_speaker(path: &Path, from: &str, to: &str) -> Result<(), AppError>
 // ---------- renaming a separated voice (M26) ----------
 
 /// The name a voice can be renamed to: `to` cleaned like an invite name, 1 to 40 characters, not
-/// `Ja` / `Oni`, not another current entry of `people`, and not `from` itself.
-pub fn valid_voice_name(to: &str, from: &str, people: &[String]) -> Result<String, AppError> {
+/// a word for you or for everyone, and not `from` itself. Another person of this note is refused,
+/// unless `merge` says the two voices are one person: then the name comes back as it is spelled
+/// there.
+pub fn valid_voice_name(to: &str, from: &str, people: &[String], merge: bool) -> Result<String, AppError> {
     let cleaned = crate::detect::clean_invited_name(to);
     if cleaned.is_empty() {
         return Err(note_err("type a name (letters, digits, spaces, . - ')"));
     }
     let cleaned = valid_speaker_name(&cleaned)?;
-    if ["Ja", "Oni"].iter().any(|r| r.eq_ignore_ascii_case(&cleaned)) {
-        return Err(note_err(format!("`{cleaned}` is reserved: Ja is you, Oni is everyone on the call")));
+    if ["Ja", "Oni", "Me", "Them"].iter().any(|r| r.eq_ignore_ascii_case(&cleaned)) {
+        return Err(note_err(format!("`{cleaned}` is reserved: it means you, or everyone on the call")));
     }
     if cleaned == from {
         return Err(note_err(format!("this voice is already called `{from}`")));
     }
-    if people.iter().any(|p| p != from && p.to_lowercase() == cleaned.to_lowercase()) {
-        return Err(note_err(format!("`{cleaned}` is already another person in this note")));
+    match people.iter().find(|p| *p != from && p.to_lowercase() == cleaned.to_lowercase()) {
+        Some(other) if merge && !labels::is_voice_label(other) => Ok(other.clone()),
+        Some(_) => Err(note_err(format!("`{cleaned}` is already another person in this note"))),
+        None => Ok(cleaned),
     }
-    Ok(cleaned)
 }
 
 fn is_name_char(c: char) -> bool {
@@ -1676,18 +1679,18 @@ pub struct VoiceRenamed {
 /// Renames the voice `from` to `to` in the note at `path` (see `rename_voice_text`), and in
 /// Huginn's sidecar for the note when `huginn_dir` has one, so a later rerun does not take the
 /// renamed lines for hand-added ones. Under the note-write lock; the note as it was is first
-/// copied to `backup_path`. On an error the note is untouched.
-pub fn rename_voice(path: &Path, from: &str, to: &str, huginn_dir: Option<&Path>) -> Result<VoiceRenamed, AppError> {
+/// copied to `backup_path`. On an error the note is untouched. `merge`: see `valid_voice_name`.
+pub fn rename_voice(path: &Path, from: &str, to: &str, merge: bool, huginn_dir: Option<&Path>) -> Result<VoiceRenamed, AppError> {
     let _guard = lock_note_writes();
     let text = std::fs::read_to_string(path)
         .map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
     let note = parse_note_loose(&text)?;
     let from = from.trim();
     // `Oni` is everyone on an unseparated call and an action owner, not one voice.
-    if from == "Ja" || from == "Oni" || !note.meta.people.iter().any(|p| p == from) {
+    if ["Ja", "Oni", "Me", "Them"].contains(&from) || !note.meta.people.iter().any(|p| p == from) {
         return Err(note_err(format!("`{from}` is not one of the other voices in this note")));
     }
-    let to = valid_voice_name(to, from, &note.meta.people)?;
+    let to = valid_voice_name(to, from, &note.meta.people, merge)?;
     let updated = rename_voice_text(&text, from, &to)?;
     write_atomic(&backup_path(path)?, &text)?;
     write_atomic(path, &updated)?;
@@ -1697,6 +1700,28 @@ pub fn rename_voice(path: &Path, from: &str, to: &str, huginn_dir: Option<&Path>
         }
     }
     Ok(VoiceRenamed { id: note.meta.id, to })
+}
+
+/// The names a reprocess puts back (label to name), in the note it just wrote, before it takes the
+/// old note's place: ticks are carried by owner, so the owners must have their names by then.
+pub fn rename_voices_in_file(path: &Path, names: &[(String, String)]) -> Result<(), AppError> {
+    let _guard = lock_note_writes();
+    let mut text = std::fs::read_to_string(path).map_err(|e| AppError::io(format!("{}: {e}", path.display())))?;
+    for (from, to) in names {
+        text = rename_voice_text(&text, from, to)?;
+    }
+    write_atomic(path, &text)
+}
+
+/// The name Huginn gave a voice in the summary, `Ime (label)` at the start of a line (an action's
+/// owner). Only there: inside a sentence Serbian bends the name ("sa Nevenom (Osoba 3)").
+pub fn name_given_to(summary: &str, label: &str) -> Option<String> {
+    let pattern = format!(" ({label})");
+    summary.lines().find_map(|line| {
+        let at = line.find(&pattern)?;
+        let from = content_start(line);
+        name_start(&line[..at], from).filter(|s| *s == from).map(|s| line[s..at].to_owned())
+    })
 }
 
 /// `text` with the frontmatter `title:` value and the first `# ` heading after the frontmatter set
@@ -3051,17 +3076,17 @@ Tekst.\n\
         let path = dir.join("n.md");
         std::fs::write(&path, voice_note()).unwrap();
         for bad in ["", "   ", "\"\n", "Ja", "oni", "Osoba 30", "osoba 30", "Osoba 3"] {
-            assert!(rename_voice(&path, "Osoba 3", bad, None).is_err(), "{bad:?} must be refused");
+            assert!(rename_voice(&path, "Osoba 3", bad, false, None).is_err(), "{bad:?} must be refused");
         }
-        assert!(rename_voice(&path, "Osoba 9", "Nevena", None).is_err(), "not in people");
-        assert!(rename_voice(&path, "Ja", "Nevena", None).is_err(), "Ja is not a voice");
+        assert!(rename_voice(&path, "Osoba 9", "Nevena", false, None).is_err(), "not in people");
+        assert!(rename_voice(&path, "Ja", "Nevena", false, None).is_err(), "Ja is not a voice");
         let oni = dir.join("oni.md");
         std::fs::write(&oni, render_note(&meta_with(None), "## Sažetak\n\nx", "[00:00] Oni: a")).unwrap();
-        assert!(rename_voice(&oni, "Oni", "Nevena", None).is_err(), "Oni is everyone, not one voice");
+        assert!(rename_voice(&oni, "Oni", "Nevena", false, None).is_err(), "Oni is everyone, not one voice");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), voice_note());
         assert!(!backup_path(&path).unwrap().exists());
         // A name is cleaned like an invite name.
-        let done = rename_voice(&path, "Osoba 3", "  Nevena\n ", None).unwrap();
+        let done = rename_voice(&path, "Osoba 3", "  Nevena\n ", false, None).unwrap();
         assert_eq!(done.to, "Nevena");
         assert_eq!(std::fs::read_to_string(backup_path(&path).unwrap()).unwrap(), voice_note());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3073,7 +3098,7 @@ Tekst.\n\
         let side = dir.join("huginn");
         let path = write_note(&dir, started(), &voice_meta(), VOICE_SUMMARY, VOICE_TRANSCRIPT).unwrap();
         write_sidecar_for_note(&side, &path, VOICE_SUMMARY).unwrap();
-        let done = rename_voice(&path, "Osoba 3", "Nevena", Some(&side)).unwrap();
+        let done = rename_voice(&path, "Osoba 3", "Nevena", false, Some(&side)).unwrap();
         let raw = read_sidecar(&side, &done.id).unwrap();
         assert!(raw.contains("- [ ] Nevena: Pošalje ponudu") && !raw.contains("(Osoba 3)"), "{raw}");
 
@@ -3084,6 +3109,54 @@ Tekst.\n\
         for line in fresh.lines().filter(|l| l.starts_with("- ")) {
             assert_eq!(summary.matches(line).count(), 1, "`{line}` once in:\n{summary}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_voice_of_one_person_merges_only_when_asked() {
+        let people: Vec<String> = ["Me", "Nevena", "Person 3", "Person 4"].map(str::to_owned).to_vec();
+        assert!(valid_voice_name("nevena", "Person 3", &people, false).is_err());
+        assert_eq!(valid_voice_name("nevena", "Person 3", &people, true).unwrap(), "Nevena");
+        assert!(valid_voice_name("Person 4", "Person 3", &people, true).is_err(), "a voice nobody named is no one yet");
+        for me in ["Me", "me", "Them", "Ja", "Oni"] {
+            assert!(valid_voice_name(me, "Person 3", &people, true).is_err(), "{me} must never take a voice");
+        }
+
+        let mut meta = meta_with(Some("claude"));
+        meta.people = ["Ja", "Nevena", "Osoba 3"].map(str::to_owned).to_vec();
+        let text = render_note(&meta, "## Akcije\n- [ ] Osoba 3: poslati\n- [ ] Nevena: platiti\n", "[00:00] Nevena: a\n[00:05] Osoba 3: b");
+        let dir = temp_dir("merge-voice");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.md");
+        std::fs::write(&path, &text).unwrap();
+        assert!(rename_voice(&path, "Osoba 3", "Nevena", false, None).is_err());
+        rename_voice(&path, "Osoba 3", "Nevena", true, None).unwrap();
+        let note = read_note(&path).unwrap();
+        assert_eq!(note.meta.people, ["Ja", "Nevena"]);
+        assert!(note.summary_md.contains("- [ ] Nevena: poslati") && note.transcript.contains("[00:05] Nevena: b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_in_the_summary_counts_only_at_the_start_of_a_line() {
+        let md = "## Sažetak\nDogovor sa Nevenom (Osoba 3) i Petrom (Osoba 30).\n\n## Akcije\n- [ ] Nevena Petrović (Osoba 3): poslati\n";
+        assert_eq!(name_given_to(md, "Osoba 3").as_deref(), Some("Nevena Petrović"));
+        assert_eq!(name_given_to(md, "Osoba 30"), None);
+    }
+
+    #[test]
+    fn a_reprocess_puts_the_names_back_before_ticks_are_carried() {
+        let (dir, old, new) = replace_fixture("replace-names");
+        let mut meta = meta_with(Some("claude"));
+        meta.people = ["Ja", "Nevena"].map(str::to_owned).to_vec();
+        std::fs::write(&old, render_note(&meta, "## Akcije\n- [x] Nevena: platiti\n", "[00:00] Nevena: a")).unwrap();
+        meta.people = ["Ja", "Osoba 2"].map(str::to_owned).to_vec();
+        std::fs::write(&new, render_note(&meta, "## Akcije\n- [ ] Osoba 2: platiti\n", "[00:00] Osoba 2: a")).unwrap();
+        rename_voices_in_file(&new, &[("Osoba 2".to_owned(), "Nevena".to_owned())]).unwrap();
+        let path = replace_note(&old, &new, &|p| std::fs::remove_file(p).map_err(AppError::io), None).unwrap();
+        let note = read_note(&path).unwrap();
+        assert!(note.summary_md.contains("- [x] Nevena: platiti"), "{}", note.summary_md);
+        assert_eq!(note.meta.people, ["Ja", "Nevena"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

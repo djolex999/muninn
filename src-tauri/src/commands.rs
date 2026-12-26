@@ -485,7 +485,10 @@ pub async fn voice_rename_info(
                     .map(|s| voice_store::suggestions_for_note(&store, &note.meta.id, s))
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|s| VoiceSuggestion { label: format!("Osoba {}", s.voice), name: s.name })
+                    .map(|s| VoiceSuggestion {
+                        label: voice_store::label_in_note(&note.meta.people, &format!("Osoba {}", s.voice)),
+                        name: s.name,
+                    })
                     .collect();
                 (store.names(), suggested)
             }
@@ -494,7 +497,9 @@ pub async fn voice_rename_info(
                 (Vec::new(), Vec::new())
             }
         };
-        let fingerprinted = saved.map(|v| v.voices.into_values().map(|v| v.label).collect()).unwrap_or_default();
+        let fingerprinted = saved
+            .map(|v| v.voices.into_values().map(|v| voice_store::label_in_note(&note.meta.people, &v.label)).collect())
+            .unwrap_or_default();
         Ok(VoiceRenameInfo { fingerprinted, invited: note.meta.invited, remembered, suggested })
     })
     .await
@@ -503,6 +508,7 @@ pub async fn voice_rename_info(
 /// Renames a separated voice across the note (`Osoba 3` to `Nevena`, see `notes::rename_voice`),
 /// then its label in the voice sidecar. With `remember` the call's fingerprint is kept under the
 /// new name; without it, this call's sample of the voice is dropped from the remembered voices.
+/// `merge`: the name is another voice of this note, and both are one person.
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_voice(
@@ -512,23 +518,28 @@ pub async fn rename_voice(
     from: String,
     to: String,
     remember: bool,
+    merge: bool,
 ) -> Result<(), AppError> {
     let dir = state.settings_snapshot().notes_dir()?;
     blocking(move || {
         let path = huginn::note_inside(&dir, Path::new(&note_path))?;
-        let done = notes::rename_voice(&path, &from, &to, Some(&huginn::sidecar_dir(&app)?))?;
+        let done = notes::rename_voice(&path, &from, &to, merge, Some(&huginn::sidecar_dir(&app)?))?;
         crate::index::reindex_file(&crate::queries::open_index(&app)?, &path)?;
         let voices_dir = voice_store::sidecar_dir(&app)?;
         let kept = voice_store::relabel(&voices_dir, &done.id, from.trim(), &done.to)
-            .and_then(|found| match found {
-                Some((voice, embedding)) => voice_store::update(&voice_store::store_path(&app)?, |s| {
-                    if remember {
-                        s.remember(&done.to, &done.id, voice, embedding);
-                    } else {
-                        s.forget_sample(&done.id, voice);
+            .and_then(|found| {
+                if found.is_empty() {
+                    return Ok(());
+                }
+                voice_store::update(&voice_store::store_path(&app)?, |s| {
+                    for (voice, embedding) in found {
+                        if remember {
+                            s.remember(&done.to, &done.id, voice, embedding);
+                        } else {
+                            s.forget_sample(&done.id, voice);
+                        }
                     }
-                }),
-                None => Ok(()),
+                })
             });
         kept.map_err(|e| AppError::Internal {
             message: format!("the note now says {}, but the voice could not be remembered: {e}", done.to),
