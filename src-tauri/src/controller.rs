@@ -721,13 +721,13 @@ fn stop_for_exit(app: &AppHandle) {
 /// Queues the notes the last session did not finish, and says so.
 pub fn resume_pending(app: &AppHandle) {
     let (queued, dropped) = app.state::<AppState>().pipeline.resume();
-    for title in queued {
-        notify(app, &format!("Finishing the note for “{title}”, interrupted last time."));
+    for label in queued {
+        notify(app, &format!("Finishing the note for {label}, interrupted last time."));
     }
-    for title in dropped {
+    for label in dropped {
         notify(
             app,
-            &format!("Gave up on the note for “{title}”. To try again, right-click the Muninn icon: Make a note from a recording."),
+            &format!("Gave up on the note for {label}. To try again, right-click the Muninn icon: Make a note from a recording."),
         );
     }
 }

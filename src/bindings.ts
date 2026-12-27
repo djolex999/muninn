@@ -341,6 +341,7 @@ export const events = {
 	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
 	mapUpdated: makeEvent<MapUpdated, MapUpdated>("map-updated"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
+	noteMoved: makeEvent<NoteMoved, NoteMoved>("note-moved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
 	notepadRequested: makeEvent<NotepadRequested_Serialize, NotepadRequested_Deserialize>("notepad-requested"),
@@ -1061,6 +1062,12 @@ export type NoteList_Serialize = {
 	in_obsidian_vault: boolean | null,
 };
 
+/**  A note got a new file name: every window swaps the path it holds. */
+export type NoteMoved = {
+	old: string,
+	new: string,
+};
+
 /**
  *  Asks an open Meetings window to show a note (a window that is not open yet reads the pending
  *  note when it starts).
@@ -1073,6 +1080,8 @@ export type NoteView = NoteView_Serialize | NoteView_Deserialize;
 
 export type NoteView_Deserialize = {
 	title: string,
+	/**  The title is Huginn's (`title_by: huginn`), not the user's or the calendar's. */
+	title_by_huginn: boolean,
 	date_iso: string,
 	duration_min: number,
 	language: string,
@@ -1093,6 +1102,8 @@ export type NoteView_Deserialize = {
 
 export type NoteView_Serialize = {
 	title: string,
+	/**  The title is Huginn's (`title_by: huginn`), not the user's or the calendar's. */
+	title_by_huginn: boolean,
 	date_iso: string,
 	duration_min: number,
 	language: string,
@@ -1357,6 +1368,8 @@ export type RememberedVoice = {
 
 export type RerunResult = {
 	engine: string,
+	/**  Where the note is now: a note nobody named gets a title, and with it a new file name. */
+	note_path: string,
 };
 
 export type SearchHit = {

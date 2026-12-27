@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, events, type PipelineUpdate } from "../bindings";
+import { followMove } from "../shared/useNotes";
 import { useEvent, useRecordingNow } from "./hooks";
 import { LivePad } from "./LivePad";
 import { NoteDoc } from "./NoteDoc";
@@ -59,6 +60,7 @@ export function Notepad() {
     };
   }, []);
   useEvent(events.notepadRequested, (p) => setNotePath(p.path));
+  useEvent(events.noteMoved, (moved) => setNotePath((path) => path && followMove(path, moved)));
 
   // A recording that ends while this window shows it hands over to the pipeline stage.
   useEffect(() => {

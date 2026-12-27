@@ -26,6 +26,7 @@ consent: verbal | n/a           # in_person: verbal + consent_at
 consent_at: "00:07"
 audio_deleted: true
 url: null                       # moments: source URL
+title_by: huginn                # optional, last: Huginn made the title up, nobody typed it
 ---
 ```
 

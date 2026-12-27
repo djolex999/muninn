@@ -589,7 +589,12 @@ function NoteTitle({ note }: { note: NoteView_Serialize }) {
         />
       ) : (
         <h1 className="mt-note__title">
-          <button type="button" className="mt-note__title-btn" onClick={start} title="Rename">
+          <button
+            type="button"
+            className="mt-note__title-btn"
+            onClick={start}
+            title={note.title_by_huginn ? "Named by Huginn. Click to rename." : "Rename"}
+          >
             {note.title}
           </button>
         </h1>
@@ -653,7 +658,8 @@ function useReprocess(note: NoteView_Serialize) {
         }
         setProgress(null);
         if (stage.stage === "Done") {
-          // The new note has the old one's file name: reload it, and the list.
+          // The new note has the old one's file name, or a new one that `NoteMoved` brings: reload
+          // it, and the list.
           void client.invalidateQueries({ queryKey: [NOTE_KEY] });
           void client.invalidateQueries({ queryKey: [NOTES_KEY] });
           void client.invalidateQueries({ queryKey: [REPROCESS_KEY] });
@@ -734,8 +740,9 @@ function Header({
   // writes to the note together with the new summary.
   const rerun = useMutation({
     mutationFn: (template: Template | null) => commands.rerunSummary(note.raw_path, template),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] });
+    onSuccess: async ({ note_path }) => {
+      // A note that got a title has a new file name: `NoteMoved` brings it to the windows.
+      if (note_path === note.raw_path) await client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] });
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });
     },
   });
@@ -802,7 +809,7 @@ function Header({
         </div>
       </div>
       <div className="mt-note__actions">
-        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming !== null}>
+        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming !== null || reprocess.running}>
           {rerun.isPending ? (
             <>
               <span className="mt-spinner" aria-hidden="true" />
@@ -818,7 +825,7 @@ function Header({
             <select
               className="mt-btn"
               value={shownTemplate}
-              disabled={rerun.isPending || confirming !== null}
+              disabled={rerun.isPending || confirming !== null || reprocess.running}
               onChange={(e) => startRerun(e.target.value as Template)}
               title="Huginn picks the kind of meeting from what was said. Picking one here reruns the summary and keeps your choice, also on Reprocess."
             >

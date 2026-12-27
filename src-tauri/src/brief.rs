@@ -102,6 +102,8 @@ pub struct BriefNote {
     pub title: String,
     pub date_iso: String,
     pub date_ts: i64,
+    /// The user or the calendar gave the title. False for Huginn's, and when the file is unreadable.
+    pub own_title: bool,
     /// The `people` frontmatter entries.
     pub people: Vec<String>,
     /// Summary and transcript, for "mentions an attendee's first name".
@@ -258,7 +260,8 @@ fn build_live_brief(event: &CalEvent, me: &str, notes: &[BriefNote], open: &[Com
         .filter(|k| k.contains(' '))
         .collect();
     let related = notes.iter().filter(|n| {
-        same_title(&n.title, &event.title) || n.people.iter().any(|p| guests.contains(&crate::people::person_key(p)))
+        // A title Huginn made up ("Rok i cena") can be another client's too.
+        (n.own_title && same_title(&n.title, &event.title)) || n.people.iter().any(|p| guests.contains(&crate::people::person_key(p)))
     });
     assemble(event, related.collect(), &[], open)
 }
@@ -419,11 +422,12 @@ fn load_notes(conn: &Connection) -> Result<Vec<BriefNote>, AppError> {
     let mut out = Vec::new();
     for row in rows {
         let (path, title, date_iso, date_ts, summary, transcript) = row.map_err(db_err)?;
-        let people = std::fs::read_to_string(&path)
+        let meta = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| crate::notes::parse_note_loose(&text).ok())
-            .map(|note| note.meta.people)
-            .unwrap_or_default();
+            .map(|note| note.meta);
+        let own_title = meta.as_ref().is_some_and(|m| m.title_by.is_none());
+        let people = meta.map(|m| m.people).unwrap_or_default();
         out.push(BriefNote {
             questions: open_questions(&summary),
             text: format!("{summary}\n{transcript}"),
@@ -431,6 +435,7 @@ fn load_notes(conn: &Connection) -> Result<Vec<BriefNote>, AppError> {
             title,
             date_iso,
             date_ts,
+            own_title,
             people,
         });
     }
@@ -689,6 +694,7 @@ mod tests {
             title: title.to_owned(),
             date_iso: format!("d{age_days}"),
             date_ts: NOW - age_days * 86_400,
+            own_title: true,
             people: Vec::new(),
             text: String::new(),
             questions: Vec::new(),
@@ -1007,5 +1013,39 @@ consent_at: null\naudio_deleted: false\nurl: null\n---\n\n## Sažetak\n\nPričal
                 assert!(build_live_brief(&e, "Djole", &notes, &[]).notes.is_empty(), "{title} {guests:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_title_huginn_made_up_never_opens_a_note_in_a_live_call() {
+        let e = event("e", "Rok i cena", 0);
+        let typed = note("typed", "Rok i cena", 1);
+        let made_up = BriefNote { own_title: false, ..note("made-up", "Rok i cena", 2) };
+        let mut met = BriefNote { own_title: false, ..note("met", "Nešto treće", 3) };
+        met.people = vec!["Marko Ilić".to_owned()];
+        let paths = |b: Brief| b.notes.into_iter().map(|n| n.path).collect::<Vec<_>>();
+        let notes = [typed, made_up, met];
+        assert_eq!(paths(build_live_brief(&e, "Djole", &notes, &[])), ["typed"]);
+        let with_guest = CalEvent { attendees: vec!["Marko Ilić".to_owned()], ..e };
+        assert_eq!(paths(build_live_brief(&with_guest, "Djole", &notes, &[])), ["typed", "met"], "a guest's full name still counts");
+    }
+
+    #[test]
+    fn the_index_tells_a_made_up_title_from_a_typed_one() {
+        let dir = std::env::temp_dir().join(format!("muninn-brief-title-by-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = crate::index::open(&dir.join("index.sqlite")).unwrap();
+        let started = chrono::DateTime::parse_from_rfc3339("2026-12-20T10:00:00+01:00").unwrap();
+        for (title, by) in [("Rok i cena", Some("huginn")), ("Ponuda za sajt", None)] {
+            let mut meta = crate::notes::NoteMeta::meeting(title, started, 5, "sr", Some("claude"), false);
+            meta.title_by = by.map(str::to_owned);
+            let path = crate::notes::write_note(&dir, started, &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap();
+            crate::index::reindex_file(&conn, &path).unwrap();
+        }
+        let own = |title: &str| load_notes(&conn).unwrap().into_iter().find(|n| n.title == title).unwrap().own_title;
+        assert!(!own("Rok i cena"));
+        assert!(own("Ponuda za sajt"));
+        std::fs::remove_file(dir.join("2026-12-20 1000 Ponuda za sajt.md")).unwrap();
+        assert!(!own("Ponuda za sajt"), "a file that cannot be read is not trusted");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

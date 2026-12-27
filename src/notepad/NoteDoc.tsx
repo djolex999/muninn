@@ -187,8 +187,9 @@ export function NoteDoc({ path }: { path: string }) {
 
   const rerun = useMutation({
     mutationFn: () => commands.rerunSummary(path, null),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
+    onSuccess: async ({ note_path }) => {
+      // A note that got a title has a new file name: `NoteMoved` brings it to the windows.
+      if (note_path === path) await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });
       setView("enhanced");
     },

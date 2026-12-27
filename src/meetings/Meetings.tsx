@@ -10,7 +10,7 @@ import {
 import { Commitments } from "../commitments/Commitments";
 import { Digest } from "../digest/Digest";
 import { hasModKey } from "../shared/platform";
-import { useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
+import { followMove, useNotes, useRefreshNotesOnDone } from "../shared/useNotes";
 import { AskPane } from "./AskPane";
 import { BriefPane } from "./BriefPane";
 import { GraphPane } from "./GraphPane";
@@ -69,7 +69,7 @@ export function Meetings() {
   // The person the People section shows; null is the one met most recently.
   const [person, setPerson] = useState<string | null>(null);
   const notes = useNotes(query);
-  useRefreshNotesOnDone();
+  useRefreshNotesOnDone((moved) => setSelected((path) => path && followMove(path, moved)));
 
   // A brief the notification or the popover asked for: read at start, and again when this window
   // is already open.

@@ -65,7 +65,13 @@ pub struct NoteMeta {
     /// Which words the note's headings and speakers use. Optional key `labels: en` right after
     /// `template_by`; absent means Serbian, so a Serbian note is byte for byte what it was.
     pub labels: Labels,
+    /// `huginn` when the title is Huginn's, not the user's or the calendar's: such a title never
+    /// brings the note into a live call (`brief::build_live_brief`). Optional key, the last one.
+    pub title_by: Option<String>,
 }
+
+/// The `title_by` value of a title Huginn made up.
+pub const TITLE_BY_HUGINN: &str = "huginn";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
@@ -246,6 +252,21 @@ pub fn clean_title(title: &str) -> String {
     }
 }
 
+/// The titles a recording gets when nobody named it (popover, shortcut, "Snimam?" prompt), and the
+/// ones calendars use for nothing in particular.
+const UNNAMED_WORDS: [&str; 5] = ["sastanak", "meeting", "razgovor", "call", "poziv"];
+
+/// True for a title that says nothing: only `UNNAMED_WORDS`, with or without a number. Such a
+/// title is the only kind Huginn may replace. "HR", "1:1" and "Sastanak Acme" are names.
+pub fn is_unnamed(title: &str) -> bool {
+    let title = clean_title(title).to_lowercase();
+    let mut words = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()))
+        .peekable();
+    words.peek().is_some() && words.all(|w| UNNAMED_WORDS.contains(&w))
+}
+
 /// meet.py: `re.sub(r"[^\w\- ]", "", title).strip() or "Sastanak"` (length-capped for the
 /// file system).
 pub fn safe_file_title(title: &str) -> String {
@@ -339,6 +360,7 @@ impl NoteMeta {
             template: None,
             template_by: None,
             labels: Labels::Sr,
+            title_by: None,
         }
     }
 }
@@ -376,6 +398,7 @@ impl NoteMeta {
             template: None,
             template_by: None,
             labels: Labels::Sr,
+            title_by: None,
         }
     }
 
@@ -501,6 +524,10 @@ fn render_note_with_section(
     // The English label set (labels.rs), after `template_by`: absent for Serbian.
     let invited = match meta.labels.key() {
         Some(k) => format!("{invited}labels: {k}\n"),
+        None => invited,
+    };
+    let invited = match meta.title_by.as_deref() {
+        Some(by) => format!("{invited}title_by: {by}\n"),
         None => invited,
     };
     format!(
@@ -779,6 +806,7 @@ fn meta_from(map: &HashMap<String, Value>, loose: bool) -> Result<NoteMeta, AppE
         template: opt("template"),
         template_by: opt("template_by"),
         labels: Labels::from_key(opt("labels").as_deref()),
+        title_by: opt("title_by"),
     })
 }
 
@@ -1280,7 +1308,8 @@ pub fn set_project_text(text: &str, project: Option<&str>) -> Result<String, App
 /// Puts the note a reprocess just wrote (`new_path`) in the place of the finished one
 /// (`old_path`): the new text, with the old note's `id` and `project`, its ticked actions (where
 /// owner and text still match) and its `## Moje beleške` lines. The old file goes through
-/// `remove_old` (the Trash in the app), then the merged note takes the old file name.
+/// `remove_old` (the Trash in the app), then the merged note takes the old file name, except when
+/// Huginn just named a note that had no name: then it keeps its new one.
 ///
 /// `huginn_dir` as for `replace_summary`. Under the note-write lock. Nothing is lost on an error: before the old note is removed a
 /// failure leaves both files as they were (`new_path` is put back as written); after it, the merged
@@ -1307,6 +1336,13 @@ pub fn replace_note(
         meta.id = old.meta.id.clone();
     }
     meta.project = old.meta.project.clone();
+    // Huginn names only a note without a name. Any other keeps the title it has now, which the
+    // user may have changed since the job was queued, and whose it is.
+    let just_named = meta.title_by.is_some() && is_unnamed(&old.meta.title);
+    if !just_named && !old.meta.title.is_empty() {
+        meta.title.clone_from(&old.meta.title);
+        meta.title_by.clone_from(&old.meta.title_by);
+    }
     let summary = carry_ticks(&old.summary_md, &new.summary_md);
     // The same merge as a rerun: the old note's own lines, told apart by its sidecar.
     let sidecar = huginn_dir.and_then(|dir| read_sidecar(dir, &old.meta.id));
@@ -1322,6 +1358,9 @@ pub fn replace_note(
     if let Err(e) = remove_old(old_path) {
         let _ = write_atomic(new_path, &new_text);
         return Err(e);
+    }
+    if just_named {
+        return Ok(new_path.to_owned());
     }
     std::fs::rename(new_path, old_path).map_err(|e| {
         note_err(format!(
@@ -1745,9 +1784,10 @@ pub fn name_given_to(summary: &str, label: &str) -> Option<String> {
 }
 
 /// `text` with the frontmatter `title:` value and the first `# ` heading after the frontmatter set
-/// to `title` (already cleaned by the caller). Every other byte stays as it was, the `id` included.
+/// to `title` (already cleaned by the caller). `by_huginn` writes `title_by: huginn` as the last
+/// key; otherwise that key goes. Every other byte stays as it was, the `id` included.
 /// Errors when the note has no closed frontmatter or no `title:` line there.
-pub fn retitle_text(text: &str, title: &str) -> Result<String, AppError> {
+pub fn retitle_text(text: &str, title: &str, by_huginn: bool) -> Result<String, AppError> {
     let close = text
         .strip_prefix("---\n")
         .and_then(|rest| rest.find("\n---\n"))
@@ -1755,17 +1795,22 @@ pub fn retitle_text(text: &str, title: &str) -> Result<String, AppError> {
     let front_end = 4 + close + 1;
     let body_start = front_end + "---\n".len();
 
-    // Byte range of the `title:` line, end of line included.
-    let mut title_line = None;
-    let mut at = 0;
+    let mut front = String::with_capacity(front_end + title.len());
+    let mut titled = false;
     for line in text[..front_end].split_inclusive('\n') {
-        if line.starts_with("title:") {
-            title_line = Some((at, at + line.len()));
-            break;
+        if line.starts_with("title:") && !titled {
+            titled = true;
+            front.push_str(&format!("title: {}{}", yaml_str(title), &line[line.trim_end_matches(['\n', '\r']).len()..]));
+        } else if !line.starts_with("title_by:") {
+            front.push_str(line);
         }
-        at += line.len();
     }
-    let (t_start, t_end) = title_line.ok_or_else(|| note_err("note has no `title:` line"))?;
+    if !titled {
+        return Err(note_err("note has no `title:` line"));
+    }
+    if by_huginn {
+        front.push_str(&format!("title_by: {TITLE_BY_HUGINN}\n"));
+    }
 
     // Byte range of the first `# ` heading in the body (a note without one keeps none).
     let mut heading = None;
@@ -1782,16 +1827,14 @@ pub fn retitle_text(text: &str, title: &str) -> Result<String, AppError> {
         let line = &text[range.0..range.1];
         &line[line.trim_end_matches(['\n', '\r']).len()..]
     };
-    let mut out = String::with_capacity(text.len() + title.len());
-    out.push_str(&text[..t_start]);
-    out.push_str(&format!("title: {}{}", yaml_str(title), eol((t_start, t_end))));
+    let mut out = front;
     match heading {
         Some((h_start, h_end)) => {
-            out.push_str(&text[t_end..h_start]);
+            out.push_str(&text[front_end..h_start]);
             out.push_str(&format!("# {title}{}", eol((h_start, h_end))));
             out.push_str(&text[h_end..]);
         }
-        None => out.push_str(&text[t_end..]),
+        None => out.push_str(&text[front_end..]),
     }
     Ok(out)
 }
@@ -2983,7 +3026,7 @@ Tekst.\n\
         assert!(leftovers(&side).is_empty(), "no temp file is left");
 
         // A rename changes the title and the file name, never the id.
-        let renamed = retitle_text(&std::fs::read_to_string(&path).unwrap(), "Nešto drugo").unwrap();
+        let renamed = retitle_text(&std::fs::read_to_string(&path).unwrap(), "Nešto drugo", false).unwrap();
         let moved = dir.join("2026-11-17 1405 Nešto drugo.md");
         std::fs::write(&moved, renamed).unwrap();
         assert_eq!(read_note(&moved).unwrap().meta.id, id);
@@ -3187,5 +3230,72 @@ Tekst.\n\
         assert_eq!(renamed_speakers(before, after), [("Osoba 2".to_owned(), "Marko".to_owned())]);
         assert!(renamed_speakers(before, before).is_empty());
         assert!(renamed_speakers(before, "[00:00] Marko: a").is_empty(), "another transcript: no guess");
+    }
+
+    #[test]
+    fn only_a_title_that_says_nothing_is_unnamed() {
+        for t in ["Sastanak", "sastanak 2", "Meeting", "MEETING", "Razgovor", "Call", "Poziv - 3", "", "Sastanak / Meeting"] {
+            assert!(is_unnamed(t), "{t:?}");
+        }
+        for t in ["HR", "1:1", "Sastanak Acme", "Šef", "Meeting notes", "42", "Razgovori", "Sync"] {
+            assert!(!is_unnamed(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn huginns_title_is_marked_and_a_typed_one_takes_the_mark_off() {
+        let plain = render_note(&meta_with(Some("claude")), "## Sažetak\n\nX", "[00:00] Ja: a");
+        assert!(!plain.contains("title_by"), "a note without the mark is as it was");
+        let marked = retitle_text(&plain, "Rok i cena", true).unwrap();
+        assert!(marked.contains("title_by: huginn\n---\n"), "{marked}");
+        assert!(marked.contains("# Rok i cena\n"));
+        let note = parse_note(&marked).unwrap();
+        assert_eq!((note.meta.title.as_str(), note.meta.title_by.as_deref()), ("Rok i cena", Some("huginn")));
+        assert_eq!(render_note(&note.meta, "## Sažetak\n\nX", "[00:00] Ja: a"), marked, "written the same both ways");
+        assert_eq!(retitle_text(&marked, "Rok i cena", true).unwrap(), marked, "never twice");
+        let typed = retitle_text(&marked, &parse_note(&plain).unwrap().meta.title, false).unwrap();
+        assert_eq!(typed, plain, "everything else stays");
+    }
+
+    #[test]
+    fn a_reprocess_names_an_unnamed_note_and_keeps_the_mark_of_a_named_one() {
+        let dir = temp_dir("replace-title");
+        let remove = |p: &Path| std::fs::remove_file(p).map_err(AppError::io);
+        let write = |title: &str, by: Option<&str>| {
+            let mut meta = NoteMeta::meeting(title, started(), 5, "sr", Some("claude"), false);
+            meta.title_by = by.map(str::to_owned);
+            write_note(&dir, started(), &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap()
+        };
+        let old = write("Sastanak", None);
+        let id = read_note(&old).unwrap().meta.id;
+        let named = replace_note(&old, &write("Rok i cena", Some("huginn")), &remove, None).unwrap();
+        assert_eq!(named.file_name().unwrap(), note_file_name("Rok i cena", started()).as_str());
+        assert!(!old.exists());
+        let meta = read_note(&named).unwrap().meta;
+        assert_eq!((meta.id, meta.title_by.as_deref()), (id, Some("huginn")));
+
+        // Reprocessed again: the job has the note's title now, so Huginn is not asked for one.
+        let again = replace_note(&named, &write("Rok i cena", None), &remove, None).unwrap();
+        assert_eq!(again, named);
+        assert_eq!(read_note(&again).unwrap().meta.title_by.as_deref(), Some("huginn"), "still not the user's");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_title_changed_while_its_note_was_reprocessed_stays() {
+        let dir = temp_dir("replace-title-edited");
+        let remove = |p: &Path| std::fs::remove_file(p).map_err(AppError::io);
+        let write = |title: &str, by: Option<&str>| {
+            let mut meta = NoteMeta::meeting(title, started(), 5, "sr", Some("claude"), false);
+            meta.title_by = by.map(str::to_owned);
+            write_note(&dir, started(), &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap()
+        };
+        // Same file name, other title: the user added a question mark.
+        let old = write("Rok i cena?", None);
+        let path = replace_note(&old, &write("Rok i cena", Some("huginn")), &remove, None).unwrap();
+        assert_eq!(path, old);
+        let meta = read_note(&path).unwrap().meta;
+        assert_eq!((meta.title.as_str(), meta.title_by), ("Rok i cena?", None));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
