@@ -86,6 +86,19 @@ pub struct Job {
     pub title_made_up: bool,
 }
 
+impl Job {
+    /// The title for a system notification, which anyone can read on a shared screen: `None` for
+    /// one Huginn made from what was said.
+    fn public_title(&self) -> Option<&str> {
+        (!self.title_made_up).then_some(self.title.as_str())
+    }
+
+    /// The same inside a sentence.
+    fn public_label(&self) -> String {
+        self.public_title().map_or_else(|| "an earlier call".to_owned(), |t| format!("“{t}”"))
+    }
+}
+
 /// `NoteMeta::title_by` for a job's note: Huginn's new title, or the made-up one it came with.
 fn title_by(new_title: Option<&str>, job: &Job) -> Option<String> {
     (new_title.is_some() || job.title_made_up).then(|| notes::TITLE_BY_HUGINN.to_owned())
@@ -778,7 +791,8 @@ impl Pipeline {
         }
     }
 
-    /// Queues again every job the last session did not finish. Returns the titles queued and the
+    /// Queues again every job the last session did not finish. Returns, as notifications may show
+    /// them (`Job::public_label`), the ones queued and the
     /// ones given up on (started `MAX_STARTS` times without ending, or the audio is gone).
     pub fn resume(&self) -> (Vec<String>, Vec<String>) {
         let (mut queued, mut dropped) = (Vec::new(), Vec::new());
@@ -792,10 +806,11 @@ impl Pipeline {
             if gone || starts >= pending::MAX_STARTS {
                 self.forget(&job.me_path);
                 if !gone {
-                    dropped.push(job.title);
+                    dropped.push(job.public_label());
                 }
                 continue;
             }
+            let label = job.public_label();
             // 0: written while still recording (`expect`), so the header is what there is.
             let duration_ms = match job.duration_ms {
                 0 => wav_duration_ms(&job.me_path).unwrap_or(0),
@@ -809,7 +824,6 @@ impl Pipeline {
             self.set_invited(job.me_path.clone(), job.invited);
             self.set_made_up(job.me_path.clone(), &job.title, job.title_made_up);
             self.set_nudges(job.me_path.clone(), nudges);
-            let title = job.title.clone();
             let outcome = self.queue(
                 job.kind,
                 job.title,
@@ -820,7 +834,7 @@ impl Pipeline {
                 starts,
             );
             match outcome {
-                Ok(_) => queued.push(title),
+                Ok(_) => queued.push(label),
                 Err(e) => eprintln!("pending job not queued: {e}"),
             }
         }
@@ -932,19 +946,26 @@ fn publish(app: &AppHandle, shared: &Shared, job: &Job, stage: Stage) {
     // A UI that missed an event resyncs from `last`: ignore emit failures.
     let _ = update.emit(app);
     let notice = shared.notices.lock().ok().and_then(|mut n| n.remove(&job.id));
-    if let Some(body) = notification_body(&update.title, &update.stage, notice.as_deref()) {
+    if let Some(body) = notification_body(job.public_title(), &update.stage, notice.as_deref()) {
         notify(app, &body);
     }
 }
 
 /// The notification text for the stages that end a job with a note or an error. A `notice` is
 /// one extra line on "Note ready" (something that went wrong quietly on the way).
-fn notification_body(title: &str, stage: &Stage, notice: Option<&str>) -> Option<String> {
+fn notification_body(title: Option<&str>, stage: &Stage, notice: Option<&str>) -> Option<String> {
     match stage {
-        Stage::Done { .. } => Some(match notice {
-            Some(line) => format!("Note ready: {title}\n{line}"),
-            None => format!("Note ready: {title}"),
-        }),
+        Stage::Done { .. } => {
+            let ready = title.map_or_else(|| "Note ready".to_owned(), |t| format!("Note ready: {t}"));
+            Some(match notice {
+                Some(line) => format!("{ready}\n{line}"),
+                None => ready,
+            })
+        }
+        // A note's file name is its title: the popover has the whole message.
+        Stage::Failed { message } if message.contains(".md") => {
+            Some("Could not finish the note. Open Muninn to see why.".to_owned())
+        }
         Stage::Failed { message } => Some(format!("Could not make the note: {message}")),
         _ => None,
     }
@@ -1869,15 +1890,31 @@ mod tests {
     #[test]
     fn only_done_and_failed_notify() {
         let done = Stage::Done { note_path: "/x.md".to_owned() };
-        assert_eq!(notification_body("Rivian prep", &done, None).as_deref(), Some("Note ready: Rivian prep"));
+        assert_eq!(notification_body(Some("Rivian prep"), &done, None).as_deref(), Some("Note ready: Rivian prep"));
         let failed = Stage::Failed { message: "no speech".to_owned() };
         assert_eq!(
-            notification_body("Rivian prep", &failed, None).as_deref(),
+            notification_body(Some("Rivian prep"), &failed, None).as_deref(),
             Some("Could not make the note: no speech")
         );
         for s in [Stage::AudioSaved, Stage::Summarizing, Stage::WritingNote, Stage::Cancelled, Stage::ModelMissing] {
-            assert_eq!(notification_body("t", &s, Some("x")), None);
+            assert_eq!(notification_body(Some("t"), &s, Some("x")), None);
         }
+    }
+
+    #[test]
+    fn a_made_up_title_never_reaches_a_notification() {
+        let dir = temp_dir("public-title");
+        let typed = Job { title: "Rok i cena".to_owned(), ..job(&dir, true) };
+        let made_up = Job { title_made_up: true, ..typed.clone() };
+        let done = Stage::Done { note_path: "/n/Rok i cena.md".to_owned() };
+        assert_eq!(notification_body(typed.public_title(), &done, None).as_deref(), Some("Note ready: Rok i cena"));
+        assert_eq!(notification_body(made_up.public_title(), &done, None).as_deref(), Some("Note ready"));
+        assert_eq!(notification_body(made_up.public_title(), &done, Some("x")).as_deref(), Some("Note ready\nx"));
+        assert_eq!((typed.public_label(), made_up.public_label()), ("“Rok i cena”".to_owned(), "an earlier call".to_owned()));
+        // The new note could not take the old one's place: the error has its path.
+        let failed = Stage::Failed { message: "The new note was written (/n/Rok i cena.md), but".to_owned() };
+        assert!(!notification_body(Some("Sastanak"), &failed, None).unwrap().contains("Rok"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // The unreadable-sidecar case used to reach `eprintln!` only.
@@ -1894,7 +1931,7 @@ mod tests {
         assert!(notice.contains(&*sidecar.to_string_lossy()), "says where the lines are: {notice}");
 
         let done = Stage::Done { note_path: "/x.md".to_owned() };
-        let body = notification_body("Rivian prep", &done, Some(&notice)).unwrap();
+        let body = notification_body(Some("Rivian prep"), &done, Some(&notice)).unwrap();
         assert!(body.starts_with("Note ready: Rivian prep\n") && body.contains("could not be read"), "{body}");
 
         // The note is still made, and the sidecar stays on disk.
@@ -2482,7 +2519,7 @@ mod tests {
 
         // Second session.
         let (second, rx) = pipeline_over(&pending_dir);
-        assert_eq!(second.resume(), (vec!["Call".to_owned()], Vec::new()));
+        assert_eq!(second.resume(), (vec!["“Call”".to_owned()], Vec::new()));
         let again = rx.recv().unwrap();
         assert_eq!(pending::load(&pending_dir, &me).unwrap().starts, 0);
         assert_eq!((again.kind, again.started, again.duration_ms), (job.kind, started, 1000));
@@ -2524,7 +2561,7 @@ mod tests {
         record.starts = pending::MAX_STARTS;
         pending::save(&pending_dir, &record);
         rx.recv().unwrap();
-        assert_eq!(pipeline.resume(), (Vec::new(), vec!["I".to_owned()]));
+        assert_eq!(pipeline.resume(), (Vec::new(), vec!["“I”".to_owned()]));
         assert!(rx.try_recv().is_err());
         assert!(pending::load(&pending_dir, &me).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2562,7 +2599,7 @@ mod tests {
         first.expect(JobKind::Idea, "Never".to_owned(), &dir.join("2026-12-21_2200_me.wav"));
 
         let (second, rx) = pipeline_over(&pending_dir);
-        assert_eq!(second.resume(), (vec!["Call".to_owned()], Vec::new()));
+        assert_eq!(second.resume(), (vec!["“Call”".to_owned()], Vec::new()));
         let job = rx.try_recv().unwrap();
         assert_eq!((job.duration_ms, job.them_path), (2000, dir.join("2026-12-21_2047_them.wav")));
         assert_eq!(job.started, started_from_raw_name(&me).unwrap());
