@@ -393,7 +393,15 @@ pub async fn rerun_summary(
     let huginn_dir = huginn::sidecar_dir(&app)?;
     // The key is read only when the engine is Claude. That read may block this worker thread
     // on a Keychain prompt; the other runtime threads keep running.
-    huginn::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path), &huginn_dir, template).await
+    let (done, renamed) =
+        huginn::rerun(&settings, &keychain::get_key, &PathBuf::from(note_path), &huginn_dir, template).await?;
+    if let Some(renamed) = renamed {
+        // The summary and the title are saved: a problem here must not read as a failed rerun.
+        if let Err(e) = crate::meetings::follow_rename(&app, renamed).await {
+            eprintln!("title: {e}");
+        }
+    }
+    Ok(done)
 }
 
 /// Huginn's suggestions for the empty sections of a note. Read-only: the note is not touched.

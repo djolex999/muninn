@@ -15,6 +15,7 @@ use specta::Type;
 
 use crate::error::AppError;
 use crate::labels::{self, Labels, Section};
+use crate::meetings::Renamed;
 use crate::notes::{self, ParsedNoteLine};
 use crate::queries::{AskContext, AskSource};
 use crate::settings::{Settings, Summarizer};
@@ -66,6 +67,9 @@ pub struct Summary {
     /// `markdown`). `None` when the template was given, the line was missing or named no template,
     /// and for anything that is not a meeting summary.
     pub template: Option<Template>,
+    /// Huginn's title for a meeting nobody named (the `Naslov:` line, already taken off
+    /// `markdown`). `None` when the meeting has a title or the reply had no usable one.
+    pub title: Option<String>,
 }
 
 /// Looks up the Claude API key (the Keychain in the app, a closure in tests).
@@ -126,6 +130,7 @@ pub fn build_user_message_for(
             msg.push_str(&pick_template_block());
         }
     }
+    msg.push_str(title_block(title));
     msg.push_str(&summary_length_rule(transcript));
     msg
 }
@@ -236,6 +241,58 @@ pub fn split_template_line(reply: &str) -> (Option<Template>, String) {
     };
     let value = value.trim().trim_end_matches('.').trim_matches(|c| c == '"' || c == '\'');
     (Template::from_reply(value.trim()), rest[first.len()..].trim_start().to_owned())
+}
+
+const TITLE_BLOCK: &str = "\n\nSastanak nema pravi naslov, ovaj iznad je samo zamena. Zato pre prve sekcije (posle linije \"Vrsta\", ako je tražena) napiši i jednu liniju \"Naslov: X\", gde je X 2 do 6 reči o glavnoj temi, na jeziku kojim se govorilo, bez tačke na kraju. Ime firme ili projekta upotrebi samo ako je izgovoreno. Bez datuma, bez oznaka \"Osoba N\" i bez reči Sastanak ili Meeting. Ako iz transkripta nije jasno o čemu je bilo reči, napiši \"Naslov: nema\".";
+
+/// Asks for a title, only when the meeting has none of its own (`notes::is_unnamed`).
+fn title_block(title: &str) -> &'static str {
+    if notes::is_unnamed(title) { TITLE_BLOCK } else { "" }
+}
+
+/// Longest title taken from a reply: more is a sentence, not a title.
+const TITLE_MAX_CHARS: usize = 60;
+
+/// Takes the `Naslov: ...` line off a reply to `TITLE_BLOCK`. It is looked for in the first two
+/// lines with text, so before or after `Vrsta:`; marks and case do not matter.
+fn take_title_line(reply: &str) -> (Option<String>, String) {
+    let mut at = 0;
+    for line in reply.split_inclusive('\n').filter(|l| !l.trim().is_empty()).take(2) {
+        // Blank lines are skipped by the filter: find this line from where the last one ended.
+        let start = at + reply[at..].find(line).unwrap_or(0);
+        at = start + line.len();
+        let clean: String = line.chars().filter(|c| !matches!(c, '*' | '`' | '#')).collect();
+        if let Some((key, value)) = clean.split_once(':') {
+            if ["naslov", "title"].contains(&key.trim().to_lowercase().as_str()) {
+                return (usable_title(value), format!("{}{}", &reply[..start], &reply[at..]).trim_start().to_owned());
+            }
+        }
+    }
+    (None, reply.to_owned())
+}
+
+/// A title worth putting on a note, or `None`: nothing said, too long, a voice label, no letters.
+fn usable_title(raw: &str) -> Option<String> {
+    let raw: String = raw.replace(['\u{2014}', '\u{2013}'], "-").chars().filter(|c| !c.is_control()).collect();
+    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '„' | '“' | '”' | '.'));
+    let title = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = title.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let voice = words.windows(2).any(|w| matches!(w[0], "osoba" | "person") && w[1].chars().all(|c| c.is_ascii_digit()));
+    let nothing = ["nema", "none", "n a"].contains(&words.join(" ").as_str());
+    let usable = title.chars().any(char::is_alphabetic)
+        && title.chars().count() <= TITLE_MAX_CHARS
+        && !voice
+        && !nothing
+        && !notes::is_unnamed(&title);
+    usable.then_some(title)
+}
+
+/// Moves the title of a meeting that had none from the reply's `Naslov:` line to `summary.title`.
+fn read_title(asked_for: &str, summary: &mut Summary) {
+    if notes::is_unnamed(asked_for) {
+        (summary.title, summary.markdown) = take_title_line(&summary.markdown);
+    }
 }
 
 /// Key phrases per template, as lowercase words. A phrase matches only as whole consecutive
@@ -661,6 +718,7 @@ async fn summarize_in_at(
         s.markdown = labels::relabel(&s.markdown, labels);
         s
     };
+    read_title(title, &mut summary);
     if template.is_none() {
         let (picked, markdown) = split_template_line(&summary.markdown);
         summary.template = picked;
@@ -749,6 +807,7 @@ async fn summarize_with_image_at(
         markdown,
         engine: settings.summarizer.as_str(),
         template: None,
+        title: None,
     })
 }
 
@@ -820,6 +879,7 @@ pub fn build_in_person_message(
     let mut msg = base_message(title, transcript, vocabulary, today);
     msg.push_str("\n\n");
     msg.push_str(IN_PERSON_PARAGRAPH);
+    msg.push_str(title_block(title));
     msg.push_str(&summary_length_rule(transcript));
     msg
 }
@@ -868,7 +928,11 @@ pub async fn shape(
     };
     // Only a moment carries a picture, whatever the caller passed.
     let image_b64 = image_b64.filter(|_| what == Shape::Moment);
-    summarize_with_image_at(CLAUDE_BASE_URL, settings, key_lookup, system, &message, image_b64).await
+    let mut summary = summarize_with_image_at(CLAUDE_BASE_URL, settings, key_lookup, system, &message, image_b64).await?;
+    if what == Shape::InPerson {
+        read_title(title, &mut summary);
+    }
+    Ok(summary)
 }
 
 /// Takes the `Naslov: ...` line off the front of an idea reply. Without one the title is
@@ -892,6 +956,8 @@ pub fn split_idea_title(reply: &str) -> (String, String) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct RerunResult {
     pub engine: String,
+    /// Where the note is now: a note nobody named gets a title, and with it a new file name.
+    pub note_path: String,
 }
 
 /// `note_path` as a canonical path, if it is a `.md` file inside the notes folder.
@@ -939,7 +1005,7 @@ pub async fn rerun(
     note_path: &Path,
     huginn_dir: &Path,
     chosen: Option<Template>,
-) -> Result<RerunResult, AppError> {
+) -> Result<(RerunResult, Option<Renamed>), AppError> {
     rerun_with(CLAUDE_BASE_URL, settings, key_lookup, note_path, Some(huginn_dir), chosen).await
 }
 
@@ -952,7 +1018,7 @@ async fn rerun_at(
     note_path: &Path,
     huginn_dir: Option<&Path>,
 ) -> Result<RerunResult, AppError> {
-    rerun_with(claude_base_url, settings, key_lookup, note_path, huginn_dir, None).await
+    rerun_with(claude_base_url, settings, key_lookup, note_path, huginn_dir, None).await.map(|(done, _)| done)
 }
 
 async fn rerun_with(
@@ -962,8 +1028,9 @@ async fn rerun_with(
     note_path: &Path,
     huginn_dir: Option<&Path>,
     chosen: Option<Template>,
-) -> Result<RerunResult, AppError> {
-    let path = note_inside(&settings.notes_dir()?, note_path)?;
+) -> Result<(RerunResult, Option<Renamed>), AppError> {
+    let dir = settings.notes_dir()?;
+    let path = note_inside(&dir, note_path)?;
     let note = notes::read_note(&path)?;
     if note.transcript.trim().is_empty() {
         return Err(summary_err("the note has no transcript to summarize"));
@@ -985,7 +1052,9 @@ async fn rerun_with(
     let mut summary = if note.meta.mode.as_deref() == Some("in_person") {
         let message =
             build_in_person_message(&note.meta.title, &note.transcript, &settings.vocabulary, date);
-        summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &message).await?
+        let mut summary = summarize_with_at(claude_base_url, settings, key_lookup, SYSTEM_PROMPT, &message).await?;
+        read_title(&note.meta.title, &mut summary);
+        summary
     } else {
         summarize_in_at(
             claude_base_url,
@@ -1016,9 +1085,20 @@ async fn rerun_with(
     if let Some(dir) = huginn_dir {
         save_sidecar(dir, &path, &summary.markdown);
     }
-    Ok(RerunResult {
-        engine: summary.engine.to_owned(),
-    })
+    // Last, because the file moves. The new summary is saved, so a title that cannot be given
+    // (another note has that name) only costs the title.
+    let renamed = summary.title.as_deref().and_then(|title| {
+        crate::meetings::name_note_in(&dir, &path, title)
+            .map_err(|e| eprintln!("title: {e}"))
+            .ok()
+            .filter(|r| r.written)
+    });
+    // Spelled like the path that was asked for, not the canonical one, so the list finds it.
+    let now_at = match renamed.as_ref().and_then(|r| r.new.file_name()) {
+        Some(name) => note_path.with_file_name(name),
+        None => note_path.to_owned(),
+    };
+    Ok((RerunResult { engine: summary.engine.to_owned(), note_path: now_at.to_string_lossy().into_owned() }, renamed))
 }
 
 /// Body of the summary section when the summary step failed: the note is still written, with
@@ -3158,7 +3238,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let key = || Ok(Some(" sk-k \n".to_owned()));
         let vocab = vec!["Muninn".to_owned()];
         let out = block_on(summarize_at(&url, &settings, &key, "Naslov", "[00:00] Ja: a", &vocab, day(), &[], &[], Some(Template::General))).unwrap();
-        assert_eq!(out, Summary { markdown: "## Sažetak\nOK".to_owned(), engine: "claude", template: None });
+        assert_eq!(out, Summary { markdown: "## Sažetak\nOK".to_owned(), engine: "claude", template: None, title: None });
         let req = rx.recv().unwrap();
         assert_eq!(req.header("x-api-key"), Some("sk-k"));
         assert_eq!(
@@ -3242,7 +3322,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
         let key = || Ok(Some("sk-k".to_owned()));
         let out = block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
-        assert_eq!(out, RerunResult { engine: "claude".to_owned() });
+        assert_eq!(out, RerunResult { engine: "claude".to_owned(), note_path: path.to_string_lossy().into_owned() });
 
         // "Danas je" is the meeting day (2026-11-17), not today's date.
         let sent = rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned();
@@ -4871,5 +4951,82 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let (url, _rx) = fake_server(200, body);
         let err = block_on(live_chat_at(&url, &Settings::default(), &key, &live_ctx(), &[], "hi")).unwrap_err();
         assert!(err.to_string().contains("ran out of room"), "{err}");
+    }
+
+    // ---------- titles ----------
+
+    #[test]
+    fn only_a_meeting_without_a_title_is_asked_for_one() {
+        let ask = |title: &str| build_user_message_for(title, "[12:00] Ja: Cao", &[], day(), &[], &[], None);
+        assert!(!ask("Rivian prep").contains(TITLE_BLOCK));
+        assert!(ask("Sastanak").contains(TITLE_BLOCK));
+        assert_eq!(ask("Sastanak").replace(TITLE_BLOCK, "").replacen("Sastanak", "Rivian prep", 1), ask("Rivian prep"));
+        assert!(build_in_person_message("Razgovor", "[12:00] Ja: Cao", &[], day()).contains(TITLE_BLOCK));
+        assert!(!build_in_person_message("Kafa sa Anom", "[12:00] Ja: Cao", &[], day()).contains(TITLE_BLOCK));
+        assert!(!TITLE_BLOCK.contains('\u{2014}'), "no em dash in prompts");
+    }
+
+    #[test]
+    fn the_title_line_is_read_before_or_after_the_kind_and_always_taken_off() {
+        let body = "## Sažetak\nDobro.";
+        for (reply, want, left) in [
+            (format!("Vrsta: sales\nNaslov: Rok i cena\n\n{body}"), Some("Rok i cena"), format!("Vrsta: sales\n\n{body}")),
+            (format!("\n**Naslov:** \"Rok i cena.\"\n\nVrsta: sales\n\n{body}"), Some("Rok i cena"), format!("Vrsta: sales\n\n{body}")),
+            (format!("Title: Site launch: scope\n\n{body}"), Some("Site launch: scope"), body.to_owned()),
+            (format!("Naslov: nema\n\n{body}"), None, body.to_owned()),
+            (body.to_owned(), None, body.to_owned()),
+            (format!("{body}\n\nNaslov: u tekstu"), None, format!("{body}\n\nNaslov: u tekstu")),
+        ] {
+            assert_eq!(take_title_line(&reply), (want.map(str::to_owned), left), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_that_says_nothing_or_too_much_is_not_used() {
+        for raw in ["", " . ", "Nema", "N/A", "Sastanak", "Meeting 2", "Dogovor sa Osoba 2", "2026-12-20", &"reč ".repeat(20)] {
+            assert_eq!(usable_title(raw), None, "{raw:?}");
+        }
+        assert_eq!(usable_title(" „Šema baze \u{2014} dogovor“ ").as_deref(), Some("Šema baze - dogovor"));
+    }
+
+    #[test]
+    fn a_rerun_names_an_unnamed_note_moves_the_file_and_never_renames_it_again() {
+        let dir = temp_dir("rerun-title");
+        let named = failed_note(&dir);
+        let path = crate::meetings::rename_note_in(&dir, &named, "Sastanak").unwrap().new;
+        let id = notes::read_note(&path).unwrap().meta.id;
+        let reply = r###"{"content":[{"type":"text","text":"Naslov: Rok i cena\n\n## Sažetak\nDobro."}]}"###;
+        let key = || Ok(Some("sk-k".to_owned()));
+        let (url, _rx) = fake_server(200, reply);
+        let done = block_on(rerun_at(&url, &settings_in(&dir), &key, &path, None)).unwrap();
+        let now_at = PathBuf::from(&done.note_path);
+        assert!(!path.exists() && now_at.file_name().unwrap().to_string_lossy().ends_with(" Rok i cena.md"));
+        let note = notes::read_note(&now_at).unwrap();
+        assert_eq!((note.meta.id, note.meta.title_by.as_deref()), (id, Some("huginn")));
+        assert!(note.summary_md.contains("Dobro.") && !note.summary_md.contains("Naslov:"));
+
+        let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nOpet."}]}"###);
+        let again = block_on(rerun_at(&url, &settings_in(&dir), &key, &now_at, None)).unwrap();
+        assert_eq!(again.note_path, done.note_path);
+        assert!(!rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().contains(TITLE_BLOCK));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_title_that_is_taken_or_came_too_late_leaves_both_notes_alone() {
+        let dir = temp_dir("rerun-title-taken");
+        let named = failed_note(&dir);
+        let other = crate::meetings::rename_note_in(&dir, &named, "Rok i cena").unwrap().new;
+        let before = std::fs::read(&other).unwrap();
+        let path = failed_note(&dir);
+        let path = crate::meetings::rename_note_in(&dir, &path, "Sastanak").unwrap().new;
+        assert!(crate::meetings::name_note_in(&dir, &path, "Rok i cena").is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), before);
+        assert!(path.exists());
+        // The user named it while Huginn was writing.
+        let mine = crate::meetings::rename_note_in(&dir, &path, "Moj naslov").unwrap().new;
+        assert!(!crate::meetings::name_note_in(&dir, &mine, "Nešto drugo").unwrap().written);
+        assert_eq!(notes::read_note(&mine).unwrap().meta.title, "Moj naslov");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

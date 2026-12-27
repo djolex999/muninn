@@ -90,7 +90,7 @@ export function Notepad() {
   });
 
   if (rec?.active) return <LivePad title={rec.title} />;
-  if (notePath !== null) return <NoteDoc key={notePath} path={notePath} />;
+  if (notePath !== null) return <NoteDoc key={notePath} path={notePath} onMoved={setNotePath} />;
   if (watching) {
     return (
       <div className="np np--center">

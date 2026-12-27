@@ -63,6 +63,8 @@ pub struct TranscriptLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct NoteView {
     pub title: String,
+    /// The title is Huginn's (`title_by: huginn`), not the user's or the calendar's.
+    pub title_by_huginn: bool,
     pub date_iso: String,
     pub duration_min: u32,
     pub language: String,
@@ -239,6 +241,7 @@ pub fn get_note_in(dir: &Path, path: &Path) -> Result<NoteView, AppError> {
     Ok(NoteView {
         date_iso: date_of(&note, &path).to_rfc3339(),
         title,
+        title_by_huginn: note.meta.title_by.as_deref() == Some(notes::TITLE_BY_HUGINN),
         duration_min: note.meta.duration_min,
         language: note.meta.language,
         summary_engine: note.meta.summary_engine,
@@ -477,6 +480,16 @@ pub struct Renamed {
 /// summarizing this note while it is renamed fails when it tries to write (the old path is gone)
 /// and leaves everything as it is.
 pub fn rename_note_in(dir: &Path, path: &Path, new_title: &str) -> Result<Renamed, AppError> {
+    retitle_in(dir, path, new_title, false)
+}
+
+/// `rename_note_in` with Huginn's title, for a note that still has none of its own: a title the
+/// user gave it in the meantime stays.
+pub fn name_note_in(dir: &Path, path: &Path, title: &str) -> Result<Renamed, AppError> {
+    retitle_in(dir, path, title, true)
+}
+
+fn retitle_in(dir: &Path, path: &Path, new_title: &str, by_huginn: bool) -> Result<Renamed, AppError> {
     if new_title.trim().is_empty() {
         return Err(AppError::Note { message: "the title is empty".to_owned() });
     }
@@ -487,10 +500,11 @@ pub fn rename_note_in(dir: &Path, path: &Path, new_title: &str) -> Result<Rename
         .map_err(|e| AppError::io(format!("{}: {e}", checked.display())))?;
     let note = notes::parse_note_loose(&text)?;
     let unchanged = Renamed { old: checked.clone(), new: checked.clone(), written: false };
-    if title == title_of(&note, &checked) {
+    let current_title = title_of(&note, &checked);
+    if title == current_title || (by_huginn && !notes::is_unnamed(&current_title)) {
         return Ok(unchanged);
     }
-    let updated = notes::retitle_text(&text, &title)?;
+    let updated = notes::retitle_text(&text, &title, by_huginn)?;
     let name = notes::note_file_name(&title, date_of(&note, &checked));
     let current = checked.file_name().map(|n| n.to_string_lossy().into_owned());
     let target = checked.with_file_name(&name);
@@ -534,7 +548,7 @@ fn vir_ref(path: &Path) -> Result<Option<NoteRef>, AppError> {
 }
 
 /// Hands an edited note to Vir again. The edit is already saved, so a problem here is only logged.
-fn tell_vir(app: &AppHandle, path: &Path, moved_from: Option<&Path>) {
+pub(crate) fn tell_vir(app: &AppHandle, path: &Path, moved_from: Option<&Path>) {
     match vir_ref(path) {
         Ok(Some(note)) => crate::vir_hook::after_change(app, note, moved_from),
         Ok(None) => {}
@@ -592,6 +606,29 @@ pub async fn list_projects(app: AppHandle) -> Result<Vec<String>, AppError> {
     blocking(move || crate::index::projects(&crate::index::open(&db)?)).await
 }
 
+/// After a note got a new title: its index row moves with the file and Vir hears about it.
+pub(crate) async fn follow_rename(app: &AppHandle, renamed: Renamed) -> Result<(), AppError> {
+    let db = crate::index::db_path(app)?;
+    let app = app.clone();
+    blocking(move || {
+        let moved = crate::index::open(&db).and_then(|conn| {
+            if renamed.old == renamed.new {
+                crate::index::reindex_file(&conn, &renamed.new)
+            } else {
+                crate::index::move_file(&conn, &renamed.old, &renamed.new)
+            }
+        });
+        // The note is already renamed: a failed index update is repaired by a full reindex.
+        if let Err(e) = moved {
+            eprintln!("index: rename not indexed, reindexing: {e}");
+            crate::index::reindex_in_background(&app);
+        }
+        tell_vir(&app, &renamed.new, (renamed.old != renamed.new).then_some(renamed.old.as_path()));
+        Ok(())
+    })
+    .await
+}
+
 /// Renames a note (see `rename_note_in`), refreshes the index for the old and new path right
 /// away, hands the note to Vir again, and returns the new path.
 #[tauri::command]
@@ -603,40 +640,13 @@ pub async fn rename_note(
     new_title: String,
 ) -> Result<String, AppError> {
     let dir = notes_dir(&state)?;
-    let db = crate::index::db_path(&app)?;
     let given = PathBuf::from(&path);
-    let renamed = blocking(move || {
-        let renamed = rename_note_in(&dir, Path::new(&path), &new_title)?;
-        if renamed.written {
-            let moved = crate::index::open(&db).and_then(|conn| {
-                if renamed.old == renamed.new {
-                    crate::index::reindex_file(&conn, &renamed.new)
-                } else {
-                    crate::index::move_file(&conn, &renamed.old, &renamed.new)
-                }
-            });
-            // The note is already renamed: a failed index update is repaired by a full reindex.
-            if let Err(e) = moved {
-                eprintln!("index: rename not indexed, reindexing: {e}");
-                return Ok((renamed, false));
-            }
-        }
-        Ok((renamed, true))
-    })
-    .await?;
-    if !renamed.1 {
-        crate::index::reindex_in_background(&app);
-    }
-    if renamed.0.written {
-        let (app, done) = (app.clone(), renamed.0.clone());
-        blocking(move || {
-            tell_vir(&app, &done.new, (done.old != done.new).then_some(done.old.as_path()));
-            Ok(())
-        })
-        .await?;
+    let renamed = blocking(move || rename_note_in(&dir, Path::new(&path), &new_title)).await?;
+    if renamed.written {
+        follow_rename(&app, renamed.clone()).await?;
     }
     // Spelled like the path the list uses (not the canonical one), so the list finds it again.
-    let new_name = renamed.0.new.file_name().ok_or_else(|| AppError::Internal {
+    let new_name = renamed.new.file_name().ok_or_else(|| AppError::Internal {
         message: "the renamed note has no file name".to_owned(),
     })?;
     Ok(given.with_file_name(new_name).to_string_lossy().into_owned())

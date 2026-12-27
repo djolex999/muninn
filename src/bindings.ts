@@ -1073,6 +1073,8 @@ export type NoteView = NoteView_Serialize | NoteView_Deserialize;
 
 export type NoteView_Deserialize = {
 	title: string,
+	/**  The title is Huginn's (`title_by: huginn`), not the user's or the calendar's. */
+	title_by_huginn: boolean,
 	date_iso: string,
 	duration_min: number,
 	language: string,
@@ -1093,6 +1095,8 @@ export type NoteView_Deserialize = {
 
 export type NoteView_Serialize = {
 	title: string,
+	/**  The title is Huginn's (`title_by: huginn`), not the user's or the calendar's. */
+	title_by_huginn: boolean,
 	date_iso: string,
 	duration_min: number,
 	language: string,
@@ -1357,6 +1361,8 @@ export type RememberedVoice = {
 
 export type RerunResult = {
 	engine: string,
+	/**  Where the note is now: a note nobody named gets a title, and with it a new file name. */
+	note_path: string,
 };
 
 export type SearchHit = {

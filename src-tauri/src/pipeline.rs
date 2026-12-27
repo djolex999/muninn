@@ -204,20 +204,21 @@ fn run_in_person(
     let transcript = transcribe::render_transcript(&segments);
 
     emit(Stage::Summarizing);
-    let (summary_md, engine) = match shape(Shape::InPerson, &job.title, &transcript) {
-        Ok(s) => (s.markdown, s.engine),
-        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str()),
+    let (summary_md, engine, title) = match shape(Shape::InPerson, &job.title, &transcript) {
+        Ok(s) => (s.markdown, s.engine, s.title),
+        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str(), None),
     };
 
     emit(Stage::WritingNote);
-    let meta = NoteMeta::in_person(
-        &job.title,
+    let mut meta = NoteMeta::in_person(
+        title.as_deref().unwrap_or(&job.title),
         job.started,
         minutes_up(job.duration_ms),
         settings.language.label(),
         Some(engine),
         consent_at,
     );
+    meta.title_by = title.map(|_| notes::TITLE_BY_HUGINN.to_owned());
     notes::write_note(&settings.notes_dir()?, job.started, &meta, &summary_md, &transcript)
 }
 
@@ -364,15 +365,15 @@ fn run_meeting(
 
     emit(Stage::Summarizing);
     // A failed summary still produces a note; its `summary_engine` is the engine that was tried.
-    let (summary_md, engine, picked) = match summarize(&job.title, &transcript, &my_notes) {
-        Ok(s) => (s.markdown, s.engine, s.template),
-        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str(), None),
+    let (summary_md, engine, picked, title) = match summarize(&job.title, &transcript, &my_notes) {
+        Ok(s) => (s.markdown, s.engine, s.template, s.title),
+        Err(e) => (huginn::failure_text(&e.to_string()), settings.summarizer.as_str(), None, None),
     };
 
     emit(Stage::WritingNote);
     let duration_min = (f64::from(job.duration_ms) / 60_000.0).round() as u32;
     let mut meta = NoteMeta::meeting(
-        &job.title,
+        title.as_deref().unwrap_or(&job.title),
         job.started,
         duration_min,
         settings.language.label(),
@@ -380,6 +381,7 @@ fn run_meeting(
         false,
     )
     .with_labels(labels);
+    meta.title_by = title.map(|_| notes::TITLE_BY_HUGINN.to_owned());
     // Separated voices (M15) replace the single "Oni" in the people list.
     if let Some(people) = voices::people(&segments, labels) {
         meta.people = people;
@@ -1120,6 +1122,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
                 _ => Vec::new(),
             };
             // Then the new note takes the old one's place before anyone is told it is done.
+            let old_path = replaces.clone();
             let (path, replaced) = match replaces {
                 Some(old) => {
                     let outcome = settings.notes_dir().and_then(|dir| {
@@ -1178,6 +1181,10 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
                 note_path: path.to_string_lossy().into_owned(),
             });
             crate::index::reindex_in_background(app);
+            // A note Huginn just named took a new file name.
+            if let Some(old) = old_path.filter(|old| *old != path) {
+                crate::meetings::tell_vir(app, &path, Some(&old));
+            }
             // Optional and off this thread: a missing or broken `vir` can never touch the note.
             // A voice comment only extends a moment note that was already handed over; a replaced
             // note was handed over when it was first made.
@@ -1362,7 +1369,7 @@ mod tests {
                 Speaker::Me => Ok(vec![seg(5.0, Speaker::Me, "Hello")]),
                 _ => Ok(vec![seg(0.0, Speaker::Others, "Hi there")]),
             },
-            &|_, _, _| Ok(Summary { markdown: "## Summary\n\nShort.\n\n## Actions\n\n- [ ] Me: reply".to_owned(), engine: "claude", template: None }),
+            &|_, _, _| Ok(Summary { markdown: "## Summary\n\nShort.\n\n## Actions\n\n- [ ] Me: reply".to_owned(), engine: "claude", template: None, title: None }),
             &mut |_| {},
         )
         .unwrap();
@@ -1411,6 +1418,7 @@ mod tests {
             markdown: "## Sažetak\n\nTekst.".to_owned(),
             engine: "claude",
             template: None,
+            title: None,
         }
     }
 
@@ -2090,6 +2098,7 @@ mod tests {
                     markdown: "Naslov: Naplata po satu\n\n## What\nX\n\n## Next step\nNema.".to_owned(),
                     engine: "claude",
                     template: None,
+                    title: None,
                 })
             },
             &mut |s| stages.push(s),
@@ -2197,7 +2206,7 @@ mod tests {
             &no_summary,
             &|what, title, transcript| {
                 assert_eq!((what, title, transcript), (Shape::Moment, "Karpathy talk", ""));
-                Ok(Summary { markdown: "Slajd o agentima.".to_owned(), engine: "claude", template: None })
+                Ok(Summary { markdown: "Slajd o agentima.".to_owned(), engine: "claude", template: None, title: None })
             },
             &mut |s| stages.push(s),
         )
@@ -2227,7 +2236,7 @@ mod tests {
             &no_summary,
             &|what, title, _| {
                 assert_eq!((what, title), (Shape::Moment, "Karpathy talk"));
-                Ok(Summary { markdown: "Govori o agentima.".to_owned(), engine: "claude", template: None })
+                Ok(Summary { markdown: "Govori o agentima.".to_owned(), engine: "claude", template: None, title: None })
             },
             &mut |_| {},
         )
@@ -2558,5 +2567,30 @@ mod tests {
         let people = voices::people(&segments, labels);
         println!("{} lines; people {people:?}", segments.len());
         std::fs::write(out, transcribe::render_transcript_in(&segments, labels)).expect("write");
+    }
+
+    #[test]
+    fn a_call_nobody_named_is_written_under_huginns_title() {
+        let (a, b, c) = (temp_dir("title-a"), temp_dir("title-b"), temp_dir("title-c"));
+        let titled = || Ok(Summary { title: Some("Rok i cena".to_owned()), ..ok_summary() });
+        let call = Job { title: "Sastanak".to_owned(), ..job(&a, true) };
+        let path = run_job(&call, &settings(&a), &mut fake, &|_, _, _| titled(), &mut |_| {}).unwrap();
+        assert!(path.file_name().unwrap().to_string_lossy().ends_with(" Rok i cena.md"));
+        let meta = notes::read_note(&path).unwrap().meta;
+        assert_eq!((meta.title.as_str(), meta.title_by.as_deref()), ("Rok i cena", Some("huginn")));
+
+        let room = Job { title: "Razgovor".to_owned(), ..in_person_job(&b) };
+        let mut heard = |_: Speaker, _: &Path, _: &mut dyn FnMut(u8)| Ok(vec![seg(0.5, Speaker::Room, "Cena je ista.")]);
+        let path = super::run_job(&room, &settings(&b), &mut heard, &|_, _, _| panic!("not a meeting"), &|_, _, _| titled(), &mut |_| {}).unwrap();
+        assert_eq!(notes::read_note(&path).unwrap().meta.title_by.as_deref(), Some("huginn"));
+
+        // No summary, no title: the note keeps the name it started with.
+        let call = Job { title: "Sastanak".to_owned(), ..job(&c, true) };
+        let path = run_job(&call, &settings(&c), &mut fake, &|_, _, _| Err(AppError::io("offline")), &mut |_| {}).unwrap();
+        let meta = notes::read_note(&path).unwrap().meta;
+        assert_eq!((meta.title.as_str(), meta.title_by), ("Sastanak", None));
+        for d in [a, b, c] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 }
