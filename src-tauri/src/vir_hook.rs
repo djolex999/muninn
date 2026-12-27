@@ -659,12 +659,19 @@ fn hook(app: &AppHandle, note: &NoteRef, moved_from: Option<&str>) {
     after_change_with(&policy, note, moved_from, &conn, now_ts(), &real_runner(app), &|n| ask(app, n));
 }
 
+/// The question is a system notification, so on a shared screen anyone can read it: a title Huginn
+/// made from what was said stays out of it. So does one whose note cannot be read.
+fn ask_title(note: &NoteRef) -> String {
+    let own_title = crate::notes::read_note(Path::new(&note.path)).is_ok_and(|n| n.meta.title_by.is_none());
+    if own_title { format!("Send {} to Vir?", note.title) } else { "Send this note to Vir?".to_owned() }
+}
+
 fn ask(app: &AppHandle, note: &NoteRef) {
     prompt::show(
         app,
         PromptSpec {
             kind: PromptKind::VirAsk,
-            title: format!("Send {} to Vir?", note.title),
+            title: ask_title(note),
             body: "The note is already saved in Muninn.".to_owned(),
             event_title: None,
             source: "vir".to_owned(),
@@ -1210,5 +1217,20 @@ mod tests {
         assert_eq!(calls.len(), 1, "exactly one call site in the pipeline");
         let done = prod.find("emit(Stage::Done {").expect("the Done emit");
         assert!(calls[0] > done, "after_note must come after the Stage::Done emit");
+    }
+
+    #[test]
+    fn the_question_names_a_note_only_by_a_title_somebody_gave_it() {
+        let dir = std::env::temp_dir().join(format!("muninn-vir-ask-{}", std::process::id()));
+        let started = chrono::DateTime::parse_from_rfc3339("2026-12-20T10:00:00+01:00").unwrap();
+        let mut meta = crate::notes::NoteMeta::meeting("Rok i cena", started, 5, "sr", Some("claude"), false);
+        let mut ask = |by: Option<&str>| {
+            meta.title_by = by.map(str::to_owned);
+            let path = crate::notes::write_note(&dir, started, &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap();
+            ask_title(&NoteRef { path: path.to_string_lossy().into_owned(), title: "Rok i cena".to_owned(), kind: "meeting".to_owned() })
+        };
+        assert_eq!(ask(None), "Send Rok i cena to Vir?");
+        assert_eq!(ask(Some("huginn")), "Send this note to Vir?");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

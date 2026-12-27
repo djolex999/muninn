@@ -278,7 +278,8 @@ fn usable_title(raw: &str) -> Option<String> {
     let title = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = title.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let voice = words.windows(2).any(|w| matches!(w[0], "osoba" | "person") && w[1].chars().all(|c| c.is_ascii_digit()));
+    // "Osoba 2" in any case: Osobe 2, Osobi 2, Osobom 2.
+    let voice = words.windows(2).any(|w| (w[0].starts_with("osob") || w[0] == "person") && w[1].chars().all(|c| c.is_ascii_digit()));
     let nothing = ["nema", "none", "n a"].contains(&words.join(" ").as_str());
     let usable = title.chars().any(char::is_alphabetic)
         && title.chars().count() <= TITLE_MAX_CHARS
@@ -1005,8 +1006,9 @@ pub async fn rerun(
     note_path: &Path,
     huginn_dir: &Path,
     chosen: Option<Template>,
+    reprocessing: &(dyn Fn(&Path) -> bool + Sync),
 ) -> Result<(RerunResult, Option<Renamed>), AppError> {
-    rerun_with(CLAUDE_BASE_URL, settings, key_lookup, note_path, Some(huginn_dir), chosen).await
+    rerun_with(CLAUDE_BASE_URL, settings, key_lookup, note_path, Some(huginn_dir), chosen, reprocessing).await
 }
 
 /// `rerun_with` that keeps the note's own template.
@@ -1018,7 +1020,7 @@ async fn rerun_at(
     note_path: &Path,
     huginn_dir: Option<&Path>,
 ) -> Result<RerunResult, AppError> {
-    rerun_with(claude_base_url, settings, key_lookup, note_path, huginn_dir, None).await.map(|(done, _)| done)
+    rerun_with(claude_base_url, settings, key_lookup, note_path, huginn_dir, None, &|_| false).await.map(|(done, _)| done)
 }
 
 async fn rerun_with(
@@ -1028,9 +1030,14 @@ async fn rerun_with(
     note_path: &Path,
     huginn_dir: Option<&Path>,
     chosen: Option<Template>,
+    reprocessing: &(dyn Fn(&Path) -> bool + Sync),
 ) -> Result<(RerunResult, Option<Renamed>), AppError> {
     let dir = settings.notes_dir()?;
     let path = note_inside(&dir, note_path)?;
+    // The new note is about to replace this one, and it finds it by its file name.
+    if reprocessing(&path) {
+        return Err(summary_err("this note is being reprocessed, which writes a new summary too"));
+    }
     let note = notes::read_note(&path)?;
     if note.transcript.trim().is_empty() {
         return Err(summary_err("the note has no transcript to summarize"));
@@ -1087,7 +1094,8 @@ async fn rerun_with(
     }
     // Last, because the file moves. The new summary is saved, so a title that cannot be given
     // (another note has that name) only costs the title.
-    let renamed = summary.title.as_deref().and_then(|title| {
+    // Nor while a Reprocess that started meanwhile looks for the note under this name.
+    let renamed = summary.title.as_deref().filter(|_| !reprocessing(&path)).and_then(|title| {
         crate::meetings::name_note_in(&dir, &path, title)
             .map_err(|e| eprintln!("title: {e}"))
             .ok()
@@ -3470,7 +3478,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
     fn rerun_message(dir: &Path, path: &Path, chosen: Option<Template>) -> String {
         let (url, rx) = fake_server(200, r###"{"content":[{"type":"text","text":"## Sažetak\nDobro."}]}"###);
         let key = || Ok(Some("sk-k".to_owned()));
-        block_on(rerun_with(&url, &settings_in(dir), &key, path, None, chosen)).unwrap();
+        block_on(rerun_with(&url, &settings_in(dir), &key, path, None, chosen, &|_| false)).unwrap();
         rx.recv().unwrap().json()["messages"][0]["content"].as_str().unwrap().to_owned()
     }
 
@@ -3525,7 +3533,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let path = failed_note(&dir);
         let (url, _rx) = fake_server(500, r###"{"error":{"message":"boom"}}"###);
         let key = || Ok(Some("sk-k".to_owned()));
-        assert!(block_on(rerun_with(&url, &settings_in(&dir), &key, &path, None, Some(Template::Sales))).is_err());
+        assert!(block_on(rerun_with(&url, &settings_in(&dir), &key, &path, None, Some(Template::Sales), &|_| false)).is_err());
         assert_eq!(notes::read_note(&path).unwrap().meta.template, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -4983,7 +4991,7 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
 
     #[test]
     fn a_title_that_says_nothing_or_too_much_is_not_used() {
-        for raw in ["", " . ", "Nema", "N/A", "Sastanak", "Meeting 2", "Dogovor sa Osoba 2", "2026-12-20", &"reč ".repeat(20)] {
+        for raw in ["", " . ", "Nema", "N/A", "Sastanak", "Meeting 2", "Dogovor sa Osoba 2", "Dogovor sa Osobom 2", "Ponuda Osobe 2", "Call with Person 3", "2026-12-20", &"reč ".repeat(20)] {
             assert_eq!(usable_title(raw), None, "{raw:?}");
         }
         assert_eq!(usable_title(" „Šema baze \u{2014} dogovor“ ").as_deref(), Some("Šema baze - dogovor"));
@@ -5027,6 +5035,26 @@ L4: [1:02:05] {question} hibrid ili kancelarija?\n\n\
         let mine = crate::meetings::rename_note_in(&dir, &path, "Moj naslov").unwrap().new;
         assert!(!crate::meetings::name_note_in(&dir, &mine, "Nešto drugo").unwrap().written);
         assert_eq!(notes::read_note(&mine).unwrap().meta.title, "Moj naslov");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_being_reprocessed_is_neither_rerun_nor_renamed() {
+        let dir = temp_dir("rerun-reprocess");
+        let path = failed_note(&dir);
+        let path = crate::meetings::rename_note_in(&dir, &path, "Sastanak").unwrap().new;
+        let key = || Ok(Some("sk-k".to_owned()));
+        let err = block_on(rerun_with("http://127.0.0.1:9", &settings_in(&dir), &key, &path, None, None, &|_| true)).unwrap_err();
+        assert!(err.to_string().contains("being reprocessed"), "{err}");
+
+        // A Reprocess that starts while Huginn writes: the summary is saved, the file stays put.
+        let (url, _rx) = fake_server(200, r###"{"content":[{"type":"text","text":"Naslov: Rok i cena\n\n## Sažetak\nDobro."}]}"###);
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let later = |_: &Path| asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+        let (done, renamed) = block_on(rerun_with(&url, &settings_in(&dir), &key, &path, None, None, &later)).unwrap();
+        assert!(renamed.is_none() && path.exists());
+        assert_eq!(PathBuf::from(done.note_path), path);
+        assert!(notes::read_note(&path).unwrap().summary_md.contains("Dobro."));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

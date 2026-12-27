@@ -9,7 +9,7 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone};
 use chrono_tz::Europe::Belgrade;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tauri_specta::Event;
 
@@ -88,6 +88,22 @@ pub struct NoteView {
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct NoteRequested {
     pub path: String,
+}
+
+/// A note got a new file name: every window swaps the path it holds.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct NoteMoved {
+    pub old: String,
+    pub new: String,
+}
+
+/// Tells the windows, and the popover's "Open note", that a note has a new file name.
+pub(crate) fn announce_move(app: &AppHandle, old: &Path, new: &Path) {
+    app.state::<AppState>().pipeline.note_moved(old, new);
+    let moved = NoteMoved { old: old.to_string_lossy().into_owned(), new: new.to_string_lossy().into_owned() };
+    if let Err(e) = moved.emit(app) {
+        eprintln!("note moved event: {e}");
+    }
 }
 
 // ---------- parsing helpers ----------
@@ -622,6 +638,9 @@ pub(crate) async fn follow_rename(app: &AppHandle, renamed: Renamed) -> Result<(
         if let Err(e) = moved {
             eprintln!("index: rename not indexed, reindexing: {e}");
             crate::index::reindex_in_background(&app);
+        }
+        if renamed.old != renamed.new {
+            announce_move(&app, &renamed.old, &renamed.new);
         }
         tell_vir(&app, &renamed.new, (renamed.old != renamed.new).then_some(renamed.old.as_path()));
         Ok(())

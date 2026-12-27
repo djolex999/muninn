@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, events, type PipelineUpdate, type Stage } from "../bindings";
+import { useEvent } from "../notepad/hooks";
+import { followMove } from "../shared/useNotes";
 import { describeError } from "./useRecorder";
 
 /** Stages that wait for the user (a result, an error, or a missing model) rather than progress. */
@@ -55,6 +57,12 @@ export function usePipeline(): PipelineView {
       unlisten?.();
     };
   }, []);
+
+  useEvent(events.noteMoved, (moved) =>
+    setUpdate((u) =>
+      u?.stage.stage === "Done" ? { ...u, stage: { ...u.stage, note_path: followMove(u.stage.note_path, moved) } } : u,
+    ),
+  );
 
   const cancel = useCallback(async () => {
     await commands.cancelPipeline();

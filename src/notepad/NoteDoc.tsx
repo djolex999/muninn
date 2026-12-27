@@ -178,7 +178,7 @@ function Transcript({ note, hit }: { note: NoteView_Serialize; hit: number | nul
 }
 
 /** A finished note as a document: my lines first, Muninn's additions in grey. */
-export function NoteDoc({ path, onMoved }: { path: string; onMoved: (path: string) => void }) {
+export function NoteDoc({ path }: { path: string }) {
   const client = useQueryClient();
   const note = useQuery({ queryKey: [NOTE_KEY, path], queryFn: () => commands.getNote(path) });
   const [view, setView] = useState<View>("enhanced");
@@ -188,13 +188,9 @@ export function NoteDoc({ path, onMoved }: { path: string; onMoved: (path: strin
   const rerun = useMutation({
     mutationFn: () => commands.rerunSummary(path, null),
     onSuccess: async ({ note_path }) => {
+      // A note that got a title has a new file name: `NoteMoved` brings it to the windows.
+      if (note_path === path) await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });
-      // A note without a title got one, and a new file name with it.
-      if (note_path !== path) {
-        onMoved(note_path);
-        return;
-      }
-      await client.invalidateQueries({ queryKey: [NOTE_KEY, path] });
       setView("enhanced");
     },
   });

@@ -341,6 +341,7 @@ export const events = {
 	livePaused: makeEvent<LivePaused, LivePaused>("live-paused"),
 	mapUpdated: makeEvent<MapUpdated, MapUpdated>("map-updated"),
 	momentSaved: makeEvent<MomentSaved_Serialize, MomentSaved_Deserialize>("moment-saved"),
+	noteMoved: makeEvent<NoteMoved, NoteMoved>("note-moved"),
 	noteRequested: makeEvent<NoteRequested, NoteRequested>("note-requested"),
 	notepadChanged: makeEvent<NotepadChanged, NotepadChanged>("notepad-changed"),
 	notepadRequested: makeEvent<NotepadRequested_Serialize, NotepadRequested_Deserialize>("notepad-requested"),
@@ -1059,6 +1060,12 @@ export type NoteList_Serialize = {
 	 *  vault list cannot be read (not installed, or never opened).
 	 */
 	in_obsidian_vault: boolean | null,
+};
+
+/**  A note got a new file name: every window swaps the path it holds. */
+export type NoteMoved = {
+	old: string,
+	new: string,
 };
 
 /**

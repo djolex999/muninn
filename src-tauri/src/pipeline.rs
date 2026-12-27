@@ -80,6 +80,15 @@ pub struct Job {
     /// The label set of the note this job replaces (a Reprocess keeps its words). `None`: the set
     /// follows the language setting (`job_labels`).
     pub labels: Option<labels::Labels>,
+    /// `title` is one Huginn made up earlier for this recording (a Reprocess of such a note), so
+    /// the new note is marked too, whatever becomes of the old one (`NoteMeta::title_by`).
+    #[serde(default)]
+    pub title_made_up: bool,
+}
+
+/// `NoteMeta::title_by` for a job's note: Huginn's new title, or the made-up one it came with.
+fn title_by(new_title: Option<&str>, job: &Job) -> Option<String> {
+    (new_title.is_some() || job.title_made_up).then(|| notes::TITLE_BY_HUGINN.to_owned())
 }
 
 /// The words the note of this job is written in: the replaced note's own set, else English when
@@ -218,7 +227,7 @@ fn run_in_person(
         Some(engine),
         consent_at,
     );
-    meta.title_by = title.map(|_| notes::TITLE_BY_HUGINN.to_owned());
+    meta.title_by = title_by(title.as_deref(), job);
     notes::write_note(&settings.notes_dir()?, job.started, &meta, &summary_md, &transcript)
 }
 
@@ -381,7 +390,7 @@ fn run_meeting(
         false,
     )
     .with_labels(labels);
-    meta.title_by = title.map(|_| notes::TITLE_BY_HUGINN.to_owned());
+    meta.title_by = title_by(title.as_deref(), job);
     // Separated voices (M15) replace the single "Oni" in the people list.
     if let Some(people) = voices::people(&segments, labels) {
         meta.people = people;
@@ -471,6 +480,11 @@ struct Shared {
     /// Finished notes waiting to be replaced: queued `me_path` to the old note. Set by
     /// `replace_note`, taken when that job ends (a failed or cancelled job leaves the old note alone).
     replacements: Mutex<HashMap<PathBuf, PathBuf>>,
+    /// The note the running job will replace. Locked after `replacements`, never before.
+    replacing: Mutex<Option<PathBuf>>,
+    /// Titles Huginn made up, per `me_path`: "Process again" after a cancelled Reprocess brings
+    /// only the title back, and it must keep its mark (`Job::title_made_up`).
+    made_up: Mutex<HashMap<PathBuf, String>>,
     /// One line per job id that the "Note ready" notification must carry (a quiet partial
     /// failure, such as unreadable notepad lines). Taken when the job's `Done` is published.
     notices: Mutex<HashMap<u32, String>>,
@@ -496,6 +510,8 @@ impl Shared {
             invited: Mutex::new(HashMap::new()),
             nudges: Mutex::new(HashMap::new()),
             replacements: Mutex::new(HashMap::new()),
+            replacing: Mutex::new(None),
+            made_up: Mutex::new(HashMap::new()),
             notices: Mutex::new(HashMap::new()),
             pending: pending_dir.map(Mutex::new),
         }
@@ -555,6 +571,9 @@ fn work_loop(
                 pending::remove(&dir, &job.me_path);
             }
         }
+        if let Ok(mut replacing) = shared.replacing.lock() {
+            *replacing = None;
+        }
         shared.busy.store(false, Ordering::SeqCst);
         if let Err(payload) = outcome {
             let detail = payload
@@ -603,6 +622,36 @@ impl Pipeline {
                 map.remove(&me_path);
             } else {
                 map.insert(me_path, names);
+            }
+        }
+    }
+
+    /// Remembers whether `title` is one Huginn made up for the recording at `me_path`.
+    fn set_made_up(&self, me_path: PathBuf, title: &str, made_up: bool) {
+        if let Ok(mut map) = self.shared.made_up.lock() {
+            if made_up {
+                map.insert(me_path, title.to_owned());
+            } else {
+                map.remove(&me_path);
+            }
+        }
+    }
+
+    /// True while a Reprocess of the note at `path` waits or runs: the note must keep its file
+    /// name until then, or the new one cannot replace it.
+    pub fn is_replacing(&self, path: &Path) -> bool {
+        let Ok(waiting) = self.shared.replacements.lock() else { return false };
+        waiting.values().any(|old| old == path)
+            || self.shared.replacing.lock().is_ok_and(|now| now.as_deref() == Some(path))
+    }
+
+    /// The note of the last job moved: "Open note" in the popover must find it.
+    pub fn note_moved(&self, old: &Path, new: &Path) {
+        if let Ok(mut last) = self.shared.last.lock() {
+            if let Some(Stage::Done { note_path }) = last.as_mut().map(|u| &mut u.stage) {
+                if Path::new(note_path.as_str()) == old {
+                    *note_path = new.to_string_lossy().into_owned();
+                }
             }
         }
     }
@@ -658,6 +707,8 @@ impl Pipeline {
         } else {
             Vec::new()
         };
+        let title_made_up =
+            self.shared.made_up.lock().is_ok_and(|map| map.get(&me_path).is_some_and(|made_up| *made_up == title));
         let job = Job {
             id,
             kind,
@@ -669,6 +720,7 @@ impl Pipeline {
             invited,
             template: None,
             labels: None,
+            title_made_up,
         };
         // On disk before the worker can see it.
         if let Some(dir) = self.shared.journal() {
@@ -707,6 +759,7 @@ impl Pipeline {
             invited: Vec::new(),
             template: None,
             labels: None,
+            title_made_up: false,
         };
         if let Some(dir) = self.shared.journal() {
             pending::save(&dir, &pending::Record { job, replaces: None, nudges: Vec::new(), starts: 0 });
@@ -754,6 +807,7 @@ impl Pipeline {
                 }
             }
             self.set_invited(job.me_path.clone(), job.invited);
+            self.set_made_up(job.me_path.clone(), &job.title, job.title_made_up);
             self.set_nudges(job.me_path.clone(), nudges);
             let title = job.title.clone();
             let outcome = self.queue(
@@ -834,8 +888,10 @@ impl Pipeline {
         }
         // The names the old note was made with (M24): a reprocess summarizes with the same invite.
         // An unreadable old note simply has none; `replace_note` in notes.rs fails on it later.
-        let invited = notes::read_note(&old_note).map(|n| n.meta.invited).unwrap_or_default();
+        let (invited, title_by) =
+            notes::read_note(&old_note).map(|n| (n.meta.invited, n.meta.title_by)).unwrap_or_default();
         self.set_invited(me_path.clone(), invited);
+        self.set_made_up(me_path.clone(), &title, title_by.is_some());
         pending.insert(me_path.clone(), old_note);
         drop(pending);
         self.enqueue(kind, title, started, duration_ms, me_path.clone(), them_path)
@@ -984,7 +1040,13 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
     let mut emit = |stage: Stage| publish(app, shared, job, stage);
     // Taken up front: whatever ends this job early (no model, a failure, a cancel) leaves the old
     // note alone and frees the recording for another reprocess.
-    let replaces = shared.replacements.lock().ok().and_then(|mut r| r.remove(&job.me_path));
+    let replaces = shared.replacements.lock().ok().and_then(|mut waiting| {
+        let old = waiting.remove(&job.me_path);
+        if let Ok(mut replacing) = shared.replacing.lock() {
+            replacing.clone_from(&old);
+        }
+        old
+    });
     let job = &Job {
         template: replaces.as_deref().and_then(hand_picked_template),
         labels: replaces.as_deref().and_then(|p| notes::read_note(p).ok()).map(|n| n.meta.labels),
@@ -1183,6 +1245,7 @@ fn process(app: &AppHandle, shared: &Shared, job: &Job) {
             crate::index::reindex_in_background(app);
             // A note Huginn just named took a new file name.
             if let Some(old) = old_path.filter(|old| *old != path) {
+                crate::meetings::announce_move(app, &old, &path);
                 crate::meetings::tell_vir(app, &path, Some(&old));
             }
             // Optional and off this thread: a missing or broken `vir` can never touch the note.
@@ -1353,6 +1416,7 @@ mod tests {
             invited: Vec::new(),
             template: None,
             labels: None,
+            title_made_up: false,
         }
     }
 
@@ -2045,6 +2109,7 @@ mod tests {
             invited: Vec::new(),
             template: None,
             labels: None,
+            title_made_up: false,
         }
     }
 
@@ -2073,6 +2138,7 @@ mod tests {
             invited: Vec::new(),
             template: None,
             labels: None,
+            title_made_up: false,
         }
     }
 
@@ -2592,5 +2658,64 @@ mod tests {
         for d in [a, b, c] {
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn a_made_up_title_keeps_its_mark_through_a_cancelled_reprocess() {
+        let dir = temp_dir("made-up");
+        let (pipeline, rx) = test_pipeline();
+        let me = dir.join("2026-11-19_0900_me.wav");
+        let them = dir.join("2026-11-19_0900_them.wav");
+        write_wav(&me, 16_000);
+        let started = started_from_raw_name(&me).unwrap();
+        let mut meta = NoteMeta::meeting("Rok i cena", started, 1, "sr", Some("claude"), false);
+        meta.title_by = Some(notes::TITLE_BY_HUGINN.to_owned());
+        let old = notes::write_note(&dir, started, &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap();
+
+        assert!(!pipeline.is_replacing(&old));
+        pipeline.replace_note(old.clone(), me.clone(), them.clone(), "Rok i cena".to_owned(), JobKind::Meeting).unwrap();
+        assert!(pipeline.is_replacing(&old), "waiting in the queue counts");
+        assert!(rx.recv().unwrap().title_made_up);
+
+        // Cancelled: the job is gone, and "Process again" brings only the title.
+        pipeline.shared.replacements.lock().unwrap().clear();
+        *pipeline.shared.replacing.lock().unwrap() = Some(old.clone());
+        assert!(pipeline.is_replacing(&old), "so does running");
+        *pipeline.shared.replacing.lock().unwrap() = None;
+        pipeline.reprocess(me.clone(), them.clone(), "Rok i cena".to_owned()).unwrap();
+        let again = Job { title_made_up: rx.recv().unwrap().title_made_up, title: "Rok i cena".to_owned(), ..job(&dir, true) };
+        let path = run_job(&again, &settings(&dir), &mut fake, &|_, _, _| Ok(ok_summary()), &mut |_| {}).unwrap();
+        assert_eq!(notes::read_note(&path).unwrap().meta.title_by.as_deref(), Some("huginn"), "marked before it replaces anything");
+
+        // A title the user typed instead is theirs.
+        pipeline.reprocess(me, them, "Moj naslov".to_owned()).unwrap();
+        assert!(!rx.recv().unwrap().title_made_up);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_job_saved_by_an_older_version_still_loads() {
+        let dir = temp_dir("old-job");
+        let mut old = serde_json::to_value(job(&dir, true)).unwrap();
+        old.as_object_mut().unwrap().remove("title_made_up").unwrap();
+        assert!(!serde_json::from_value::<Job>(old).unwrap().title_made_up);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_note_finds_the_last_note_under_its_new_name() {
+        let (pipeline, _rx) = test_pipeline();
+        let update = PipelineUpdate {
+            job_id: 1,
+            title: "Sastanak".to_owned(),
+            duration_ms: 1,
+            me_path: String::new(),
+            them_path: String::new(),
+            stage: Stage::Done { note_path: "/n/a.md".to_owned() },
+        };
+        *pipeline.shared.last.lock().unwrap() = Some(update);
+        pipeline.note_moved(Path::new("/n/other.md"), Path::new("/n/x.md"));
+        pipeline.note_moved(Path::new("/n/a.md"), Path::new("/n/b.md"));
+        assert_eq!(pipeline.last_update().unwrap().stage, Stage::Done { note_path: "/n/b.md".to_owned() });
     }
 }

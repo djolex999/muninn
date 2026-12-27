@@ -1336,8 +1336,11 @@ pub fn replace_note(
         meta.id = old.meta.id.clone();
     }
     meta.project = old.meta.project.clone();
-    // The same title again: whose it was does not change.
-    if meta.title == old.meta.title {
+    // Huginn names only a note without a name. Any other keeps the title it has now, which the
+    // user may have changed since the job was queued, and whose it is.
+    let just_named = meta.title_by.is_some() && is_unnamed(&old.meta.title);
+    if !just_named && !old.meta.title.is_empty() {
+        meta.title.clone_from(&old.meta.title);
         meta.title_by.clone_from(&old.meta.title_by);
     }
     let summary = carry_ticks(&old.summary_md, &new.summary_md);
@@ -1356,7 +1359,7 @@ pub fn replace_note(
         let _ = write_atomic(new_path, &new_text);
         return Err(e);
     }
-    if meta.title_by.is_some() && meta.title != old.meta.title && is_unnamed(&old.meta.title) {
+    if just_named {
         return Ok(new_path.to_owned());
     }
     std::fs::rename(new_path, old_path).map_err(|e| {
@@ -3275,6 +3278,24 @@ Tekst.\n\
         let again = replace_note(&named, &write("Rok i cena", None), &remove, None).unwrap();
         assert_eq!(again, named);
         assert_eq!(read_note(&again).unwrap().meta.title_by.as_deref(), Some("huginn"), "still not the user's");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_title_changed_while_its_note_was_reprocessed_stays() {
+        let dir = temp_dir("replace-title-edited");
+        let remove = |p: &Path| std::fs::remove_file(p).map_err(AppError::io);
+        let write = |title: &str, by: Option<&str>| {
+            let mut meta = NoteMeta::meeting(title, started(), 5, "sr", Some("claude"), false);
+            meta.title_by = by.map(str::to_owned);
+            write_note(&dir, started(), &meta, "## Sažetak\n\nx", "[00:00] Ja: a").unwrap()
+        };
+        // Same file name, other title: the user added a question mark.
+        let old = write("Rok i cena?", None);
+        let path = replace_note(&old, &write("Rok i cena", Some("huginn")), &remove, None).unwrap();
+        assert_eq!(path, old);
+        let meta = read_note(&path).unwrap().meta;
+        assert_eq!((meta.title.as_str(), meta.title_by), ("Rok i cena?", None));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

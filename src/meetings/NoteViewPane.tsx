@@ -606,12 +606,6 @@ function NoteTitle({ note }: { note: NoteView_Serialize }) {
 
 const REPROCESS_KEY = "reprocess-blocked";
 
-/** The same note under another title: file names start with `YYYY-MM-DD HHMM`. */
-function sameNote(a: string, b: string): boolean {
-  const stamp = (path: string) => (path.split(/[\\/]/).pop() ?? "").slice(0, 15);
-  return stamp(a) === stamp(b);
-}
-
 /** What the header shows while a reprocess job runs; null for a stage that ends it. */
 function progressText(stage: Stage): string | null {
   switch (stage.stage) {
@@ -664,11 +658,8 @@ function useReprocess(note: NoteView_Serialize) {
         }
         setProgress(null);
         if (stage.stage === "Done") {
-          // The new note has the old one's file name, unless it had no title and got one: reload
-          // it, and the list. Followed only from the note that was reprocessed.
-          if (stage.note_path !== note.raw_path && sameNote(stage.note_path, note.raw_path)) {
-            void commands.openMeetings(stage.note_path);
-          }
+          // The new note has the old one's file name, or a new one that `NoteMoved` brings: reload
+          // it, and the list.
           void client.invalidateQueries({ queryKey: [NOTE_KEY] });
           void client.invalidateQueries({ queryKey: [NOTES_KEY] });
           void client.invalidateQueries({ queryKey: [REPROCESS_KEY] });
@@ -691,7 +682,7 @@ function useReprocess(note: NoteView_Serialize) {
       cancelled = true;
       unlisten?.();
     };
-  }, [running, client, note.raw_path]);
+  }, [running, client]);
   return { blocked: blocked.data ?? null, progress, failure, start, running };
 }
 
@@ -750,14 +741,9 @@ function Header({
   const rerun = useMutation({
     mutationFn: (template: Template | null) => commands.rerunSummary(note.raw_path, template),
     onSuccess: async ({ note_path }) => {
+      // A note that got a title has a new file name: `NoteMoved` brings it to the windows.
+      if (note_path === note.raw_path) await client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] });
       await client.invalidateQueries({ queryKey: [NOTES_KEY] });
-      if (note_path === note.raw_path) {
-        await client.invalidateQueries({ queryKey: [NOTE_KEY, note.raw_path] });
-      } else {
-        // The note got a title, and a new file name with it.
-        client.removeQueries({ queryKey: [NOTE_KEY, note.raw_path] });
-        await commands.openMeetings(note_path);
-      }
     },
   });
   const [confirming, setConfirming] = useState<{ template: Template | null } | null>(null);
@@ -823,7 +809,7 @@ function Header({
         </div>
       </div>
       <div className="mt-note__actions">
-        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming !== null}>
+        <button className="mt-btn" onClick={onRerun} disabled={rerun.isPending || confirming !== null || reprocess.running}>
           {rerun.isPending ? (
             <>
               <span className="mt-spinner" aria-hidden="true" />
@@ -839,7 +825,7 @@ function Header({
             <select
               className="mt-btn"
               value={shownTemplate}
-              disabled={rerun.isPending || confirming !== null}
+              disabled={rerun.isPending || confirming !== null || reprocess.running}
               onChange={(e) => startRerun(e.target.value as Template)}
               title="Huginn picks the kind of meeting from what was said. Picking one here reruns the summary and keeps your choice, also on Reprocess."
             >

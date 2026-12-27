@@ -204,6 +204,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             live::worker::LivePartial,
             live::worker::LiveNotice,
             controller::RecordingChanged,
+            meetings::NoteMoved,
             meetings::NoteRequested,
             models::DownloadProgress,
             moment::MomentSaved,
