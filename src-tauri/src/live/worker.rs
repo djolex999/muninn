@@ -159,8 +159,6 @@ impl Decode for LiveDecoder {
 pub struct Hooks<D: Decode> {
     pub me: PathBuf,
     pub them: PathBuf,
-    /// The Whisper initial prompt (for the prompt-echo filter).
-    pub prompt: String,
     /// Loads the model; it must stop decoding when the given flag is set.
     pub load: Box<dyn FnMut(Arc<AtomicBool>) -> Result<D, AppError> + Send>,
     /// True while the note pipeline runs a job: live must hold no model then.
@@ -183,14 +181,14 @@ struct Track {
 }
 
 impl Track {
-    fn new(speaker: Speaker, path: PathBuf, prompt: &str) -> Self {
+    fn new(speaker: Speaker, path: PathBuf) -> Self {
         Self {
             speaker,
             tail: WavTail::new(path),
             pending: Vec::new(),
             pending_at: 0,
             gate: (speaker == Speaker::Me).then(SessionGate::new),
-            filter: RollingFilter::with_prompt(prompt),
+            filter: RollingFilter::new(),
         }
     }
 
@@ -293,8 +291,8 @@ pub fn spawn<D: Decode + 'static>(hooks: Hooks<D>) -> LiveHandle {
 
 fn run<D: Decode>(mut h: Hooks<D>, stop: &AtomicBool, abort: &Arc<AtomicBool>, buffer: &LiveBuffer) {
     let mut tracks = [
-        Track::new(Speaker::Me, h.me.clone(), &h.prompt),
-        Track::new(Speaker::Others, h.them.clone(), &h.prompt),
+        Track::new(Speaker::Me, h.me.clone()),
+        Track::new(Speaker::Others, h.them.clone()),
     ];
     let mut decoder: Option<D> = None;
     let mut paused_from: Option<u32> = None;
@@ -454,7 +452,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("k_me.wav"),
             them: dir.join("k_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |_| Ok(OneLine(Arc::new(AtomicUsize::new(0))))),
             busy: Arc::new(|| false),
             now_ms: Box::new(|| 0),
@@ -540,7 +537,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("x_me.wav"),
             them: dir.join("x_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |_abort| Ok(OneLine(Arc::clone(&c)))),
             busy: Arc::new(|| false),
             now_ms: Box::new(|| 0),
@@ -566,7 +562,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("y_me.wav"),
             them: dir.join("y_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::default() })),
             busy: Arc::new(|| false),
             now_ms: Box::new(|| 0),
@@ -592,7 +587,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("z_me.wav"),
             them: dir.join("z_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |_| {
                 l.fetch_add(1, Ordering::SeqCst);
                 Ok(OneLine(Arc::new(AtomicUsize::new(0))))
@@ -623,7 +617,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("l_me.wav"),
             them: dir.join("l_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |_| {
                 ld.store(true, Ordering::SeqCst);
                 Ok(OneLine(Arc::new(AtomicUsize::new(0))))
@@ -651,7 +644,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("m_me.wav"),
             them: dir.join("m_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::clone(&dr) })),
             busy: Arc::new(move || b.load(Ordering::SeqCst)),
             now_ms: Box::new(|| 0),
@@ -676,7 +668,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("d_me.wav"),
             them: dir.join("d_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::clone(&dr) })),
             busy: Arc::new(|| false),
             now_ms: Box::new(|| 0),
@@ -698,7 +689,6 @@ mod tests {
         let handle = spawn(Hooks {
             me: dir.join("s_me.wav"),
             them: dir.join("s_them.wav"),
-            prompt: String::new(),
             load: Box::new(move |abort| Ok(Slow { abort, entered: Arc::clone(&en), dropped: Arc::default() })),
             busy: Arc::new(|| false),
             now_ms: Box::new(|| 0),

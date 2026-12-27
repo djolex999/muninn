@@ -99,31 +99,28 @@ const ECHO_MIN_WORDS: usize = 4;
 const ECHO_MIN_HITS: usize = 3;
 const ECHO_SHARE: f32 = 0.7;
 
-/// Drops hallucinations, repeats, loops and prompt echoes from live windows, remembering earlier
-/// windows.
+/// Drops the lines of one window that repeat `prompt`, the one that window was decoded with.
+pub fn drop_prompt_echoes(segs: &mut Vec<Segment>, prompt: &str) {
+    let prompt = normalize(prompt);
+    let prompt_words: std::collections::HashSet<&str> = prompt.split(' ').collect();
+    segs.retain(|seg| {
+        let norm = normalize(&seg.text);
+        let words: Vec<&str> = norm.split(' ').collect();
+        let hits = words.iter().filter(|w| prompt_words.contains(**w)).count();
+        words.len() < ECHO_MIN_WORDS || hits < ECHO_MIN_HITS || (hits as f32) < ECHO_SHARE * words.len() as f32
+    });
+}
+
+/// Drops hallucinations, repeats and loops from live windows, remembering earlier windows.
 #[derive(Debug, Default)]
 pub struct RollingFilter {
     /// Normalized text and end time of recent lines, dropped ones included, so a loop stays out.
     seen: Vec<(String, f64)>,
-    /// Normalized words of the Whisper initial prompt.
-    prompt_words: std::collections::HashSet<String>,
 }
 
 impl RollingFilter {
-    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// A filter that also drops lines echoing `prompt` (the Whisper initial prompt).
-    pub fn with_prompt(prompt: &str) -> Self {
-        Self { seen: Vec::new(), prompt_words: normalize(prompt).split(' ').map(str::to_owned).collect() }
-    }
-
-    fn echoes_prompt(&self, norm: &str) -> bool {
-        let words: Vec<&str> = norm.split(' ').collect();
-        let hits = words.iter().filter(|w| self.prompt_words.contains(**w)).count();
-        words.len() >= ECHO_MIN_WORDS && hits >= ECHO_MIN_HITS && hits as f32 >= ECHO_SHARE * words.len() as f32
     }
 
     /// The lines of `new` worth showing.
@@ -132,7 +129,7 @@ impl RollingFilter {
         let mut out = Vec::new();
         for seg in batch {
             let norm = normalize(&seg.text);
-            if norm.is_empty() || self.echoes_prompt(&norm) {
+            if norm.is_empty() {
                 continue;
             }
             let repeat = if norm.chars().count() >= REPEAT_MIN_CHARS {
@@ -280,17 +277,22 @@ mod tests {
     const PROMPT: &str = "Sastanak na srpskom, ekavicom i latinicom. Proveravam, vreme, primer, rešenje. Pominju se Next.js, Supabase, deploy, klijent, rok.";
 
     #[test]
-    fn rolling_filter_drops_an_echo_of_the_whisper_prompt() {
-        let mut f = RollingFilter::with_prompt(PROMPT);
-        assert!(f.push(vec![seg(0.0, "Top 10. js, Supabase, deploy, klijent, rok.")]).is_empty());
-        assert!(f.push(vec![seg(20.0, "Pominju se Next.js, Supabase.")]).is_empty());
+    fn an_echo_of_the_whisper_prompt_is_dropped() {
+        let mut segs = vec![seg(0.0, "Top 10. js, Supabase, deploy, klijent, rok."), seg(20.0, "Pominju se Next.js, Supabase.")];
+        drop_prompt_echoes(&mut segs, PROMPT);
+        assert!(segs.is_empty());
     }
 
     #[test]
-    fn rolling_filter_keeps_real_speech_with_a_few_prompt_words() {
-        let mut f = RollingFilter::with_prompt(PROMPT);
-        assert_eq!(f.push(vec![seg(0.0, "Deploy na Supabase radimo sutra.")]).len(), 1);
-        assert_eq!(f.push(vec![seg(10.0, "deploy na Supabase")]).len(), 1);
+    fn real_speech_with_a_few_prompt_words_is_kept() {
+        // The last one shares "a" with the English prompt too, which was not this window's.
+        let mut segs = vec![
+            seg(0.0, "Deploy na Supabase radimo sutra."),
+            seg(10.0, "deploy na Supabase"),
+            seg(20.0, "A na primer ovo?"),
+        ];
+        drop_prompt_echoes(&mut segs, PROMPT);
+        assert_eq!(segs.len(), 3);
     }
 
     #[test]

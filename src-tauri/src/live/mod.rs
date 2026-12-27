@@ -54,8 +54,8 @@ use crate::error::AppError;
 use crate::models;
 use crate::settings::{LiveSource, Settings};
 use crate::state::AppState;
-use crate::transcribe::{build_prompt, Language};
-use decoder::LiveDecoder;
+use crate::transcribe::Language;
+use decoder::{CallLanguage, LiveDecoder};
 use cloud::CloudHandle;
 use worker::{them_path, Emitted, Hooks, LiveBuffer, LiveHandle, LiveNotice, POLL};
 
@@ -75,13 +75,12 @@ fn start_local(
         }
     }
     let (model, vad) = (dir.join(LIVE_MODEL.name), dir.join(models::VAD.name));
-    let (lang, vocabulary) = (settings.language, settings.vocabulary.clone());
+    let (lang, vocabulary) = (CallLanguage::shared(settings.language), settings.vocabulary.clone());
     let (busy_app, emit_app) = (app.clone(), app.clone());
     Ok(worker::spawn(Hooks {
         them: them_path(&me),
         me,
-        prompt: build_prompt(lang, &vocabulary),
-        load: Box::new(move |abort| LiveDecoder::load(&model, &vad, lang, &vocabulary, abort)),
+        load: Box::new(move |abort| LiveDecoder::load(&model, &vad, Arc::clone(&lang), &vocabulary, abort)),
         busy: Arc::new(move || busy_app.state::<AppState>().pipeline.is_busy()),
         now_ms: Box::new(move || clock.elapsed_ms()),
         emit: Box::new(move |e| send(&emit_app, e)),
